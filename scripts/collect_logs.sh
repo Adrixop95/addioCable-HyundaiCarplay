@@ -351,14 +351,51 @@ start_times() {
 	function reach(b, t) { if (t > LT[b]) LT[b] = t }
 	function span(t) { return t < 100 ? sprintf("%.1f s", t) : sprintf("%.0f min", t / 60) }
 	function problem(when, text) { print "- " when "  " text; np++ }
-	function crash(when, l,    name, k, i) {	# "[ 7606.805426] mediamanager[4048]: segfault at 0 ip ..."
+	function crash(when, l,    name, note, k) {	# "[ 7606.805426] mediamanager[4048]: segfault at 0 ip ..."
 		if (l ~ /^\[ *[0-9]+\.[0-9]+\] [A-Za-z0-9_.:-]+\[[0-9]+\]: segfault /) {
-			name = substr(l, index(l, "] ") + 2); sub(/\[.*/, "", name); name = name " crashed"
+			name = substr(l, index(l, "] ") + 2); sub(/\[.*/, "", name); note = name == "mediamanager" ? ", a stock program for USB music, not part of CarPlay" : ""; name = name " crashed"
 		} else if (l ~ /^\[ *[0-9]+\.[0-9]+\] Out of memory/) name = "a program was killed, the unit was out of memory"
 		else return
 		k = stamp(l) name	# the kernel log and the flight recorder have the same line
 		if (k in CS) return
-		CS[k] = 1; CW[++cn] = when; CT[cn] = name sprintf(" (%.0f s after power-on)", stamp(l))
+		CS[k] = 1; CW[++cn] = when; CT[cn] = name sprintf(" (%.0f s after power-on)", stamp(l)) note
+	}
+	# The flight recorder copies the "audio glitch" lines of the shim, then a CPU line. One gap can have
+	# several of them: its start (now - age of the newest packet) stays the same.
+	function gap(l,    t, age, st, k) {
+		t = stamp(l); age = l; sub(/^.*, newest packet /, "", age); age = age / 1000
+		if (age < 3 || age > 600) return
+		st = t - age; k = GN[rn] + 0
+		if (!k || st > GS[rn, k] + 1 || st < GS[rn, k] - 1) { k = ++GN[rn]; GS[rn, k] = st }
+		GA[rn, k] = age; GT[rn, k] = t; GW[rn, k] = nw; GC[rn, k] = ""; gn = 2
+	}
+	function recorder(l,    a, i) {
+		if (l ~ /^\[20[0-9-]+ [0-9:]+ \| up [0-9.]+s\]/) {
+			split(l, a, " ")
+			if (a[5] + 0 < ru) rn++	# the uptime went back: the next boot
+			ru = a[5] + 0; nw = substr(l, 2, 16); gn = index(l, "] NOTE=GLITCH_LINES") ? 1 : 0
+			if (index(l, "] EVENT=WIFI_STA_DISASSOC")) WD[rn, ++WN[rn]] = ru
+			else if ((i = index(l, "] EVENT=KERNEL_ALERT | ")) && l ~ /WLC_E_(DEAUTH|DISASSOC)/) WD[rn, ++WN[rn]] = stamp(substr(l, i + 23))
+		} else if (gn && l ~ /^  \[ *[0-9]+\.[0-9]+\] audio glitch: .*, newest packet [0-9]+ ms ago/) gap(substr(l, 3))
+		else if (gn == 2 && l ~ /^  \[up [0-9]+\] [0-9]+ s: CPU [0-9]+% of /) { split(l, a, " "); GC[rn, GN[rn]] = a[6] + 0 }
+	}
+	# The phone leaving at the end of a drive makes a gap too: then its Wi-Fi link ends at about that time.
+	function left(b, k,    i) {
+		for (i = 1; i <= WN[b]; i++) if (WD[b, i] > GS[b, k] - 10 && WD[b, i] < GT[b, k] + 60) return 1
+		return 0
+	}
+	function gaps_of(b,    i, k, n) {	# one line per drive, for its longest gap
+		for (i = 1; i <= GN[b]; i++) if (!left(b, i)) { n++; if (!k || GA[b, i] > GA[b, k]) k = i }
+		if (!n) return
+		problem(GW[b, k], sprintf("no audio packets from the phone for %.1f s (at %.0f s)", GA[b, k], GT[b, k]) (n > 1 ? ", the longest of " n " such gaps" : "") (GC[b, k] == "" ? "" : ", CPU " GC[b, k] "% busy" (GC[b, k] < 25 ? ": it was the phone or the radio link, not a busy unit" : "")))
+	}
+	function usb(l,    p, id) {	# "[ 9.1] usb 1-1.2: New USB device found, idVendor=2357, idProduct=0138"
+		if (l !~ /^\[ *[0-9]+\.[0-9]+\] usb [0-9.-]+: /) return
+		p = substr(l, index(l, "] usb ") + 6); sub(/: .*$/, "", p)
+		if (l ~ /: New USB device found, idVendor=[0-9a-f]+, idProduct=[0-9a-f]+/) {
+			id = l; sub(/^.*idVendor=/, "", id); sub(/, idProduct=/, ":", id); id = substr(id, 1, 9)
+			if (id in UW) UP[p] = 1; else delete UP[p]
+		} else if (index(l, ": USB disconnect") && (p in UP)) { delete UP[p]; if (!un++) ut = stamp(l) }
 	}
 	function value(b, k) { return ((b, k) in M) ? sprintf("%.1f", M[b, k]) : "-" }
 	function secs(hms) { return substr(hms, 1, 2) * 3600 + substr(hms, 4, 2) * 60 + substr(hms, 7, 2) }
@@ -383,6 +420,7 @@ start_times() {
 			if (m ~ /^Wi-Fi driver loaded/) first(b, "driver", up)
 			else if (m ~ /^AP on air/) first(b, "hotspot", up)
 			else if (m ~ /^(the saved AP config|5 GHz AP on .*) did not come up/ || m ~ /^AP FAILED to come up/) { if (!AF[b]++) AT[b] = up }
+			else if (m ~ /^USB Wi-Fi: the adapter is connected but did not start/) UF[b] = 1
 			else if (m ~ /^the last [0-9]+ boots did not come up.* starting stock/) OFF[b] = 1
 			else if (m ~ /^iap2bt started, pid [0-9]+$/) { p = substr(m, 21); P[b, p] = up }
 			else if (m ~ /^bootrun done - iap2bt milestones/ && p != "") {
@@ -469,7 +507,7 @@ start_times() {
 		return "boot " (i ? DD[i] " " : "") sprintf("%02d:%02d", int(s / 3600), int(s % 3600 / 60))
 	}
 	BEGIN {
-		om = ENVIRON["ST_OM"]; run = ENVIRON["ST_RUN"]; now = ENVIRON["ST_NOW"]
+		rn = 0; om = ENVIRON["ST_OM"]; run = ENVIRON["ST_RUN"]; now = ENVIRON["ST_NOW"]
 		read_dir(om, run)
 		for (h = 1; h <= 3; h++) read_dir(om "/history/prev-" h, "")
 		for (h = 1; h <= 3; h++) {
@@ -480,15 +518,32 @@ start_times() {
 			close(d "/saved_at.txt")
 		}
 		f = om "/flight-recorder.log"
-		while (n++ < 40000 && (getline s < f) > 0)
+		while (n++ < 40000 && (getline s < f) > 0) {
+			recorder(s)
 			if (s ~ /^\[20[0-9-]+ [0-9:]+ \| up [0-9.]+s\]/) { split(s, a, " "); dated(substr(a[1], 2) " " a[2], a[5] + 0)
 				i = index(s, "] EVENT=KERNEL_ALERT | "); if (i) crash(substr(s, 2, 16), substr(s, i + 23)) }
+		}
 		close(f)
 		u = ""
 		if ((getline u < "/proc/uptime") > 0) { split(u, a, " "); dated(now, a[1]) }
 
 		c = on ? ORDER[1] : 0
-		while (("dmesg 2>/dev/null" | getline s) > 0) if (index(s, "segfault") || index(s, "Out of memory")) crash(c ? substr(heading(c), 6) : "this boot", s)
+		f = om "/iap2/usb-wifi/etc/usb-wifi"
+		while ((getline s < f) > 0) { split(s, a, " "); UW[a[1]] = 1 }
+		close(f)
+		# Written again at each boot of a unit without Wi-Fi of its own; without an adapter it is the only log.
+		f = om "/iap2-usb-watch.log"; n = 0
+		while (n++ < 5000 && (getline s < f) > 0) {
+			if (s !~ /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9] up [0-9]+s\] /) continue
+			split(s, a, " "); CK["usb"] = wrap(secs(substr(a[1], 2)) - a[3]); m = substr(s, index(s, "] ") + 2)
+			if (m ~ /^waiting for one supported adapter \(sees: none\)/) uw = "no supported USB Wi-Fi adapter was found, wireless needs one in this car"
+			else if (m ~ /^waiting for one supported adapter \(sees: multiple\)/) uw = "more than one USB Wi-Fi adapter was found, only one may be connected"
+			else if (m ~ /^last [0-9]+ boots did not come up/) uw = "addioCable stayed off, because the boots before did not come up"
+			else if (m ~ /^adapter check failed/) uw = "the check of the USB Wi-Fi adapter failed"
+			else uw = ""
+		}
+		close(f)
+		while (("dmesg 2>/dev/null" | getline s) > 0) if (index(s, "] usb ")) usb(s); else if (index(s, "segfault") || index(s, "Out of memory")) crash(c ? substr(heading(c), 6) : "this boot", s)
 		f = ENVIRON["ST_FW"] "/cpu-top.log"
 		while (c && (getline s < f) > 0)
 			if (s ~ /^\[up [0-9]+\] [0-9]+ s: CPU [0-9]+% of [0-9]+ cores busy, percent of one core: [A-Za-z0-9_.:-]+ [0-9]+/) {
@@ -499,9 +554,12 @@ start_times() {
 
 		for (b in OPEN) DE[b, OPEN[b]] = LT[b]	# still on: the CarPlay log can go on longer than iap2bt.log
 		print "== Problems found (newest boot first) =="
+		if (uw != "") problem(substr(heading("usb"), 6), uw)
+		if (un) problem(c ? substr(heading(c), 6) : "this boot", "the USB Wi-Fi adapter was disconnected" (un > 1 ? " " un " times, first" : "") sprintf(" %.0f s after power-on", ut))
 		for (o = 1; o <= on && o <= 10; o++) {
 			b = ORDER[o]; w = substr(heading(b), 6)
 			if (OFF[b]) problem(w, "addioCable stayed off, because the boots before did not come up")
+			if (UF[b]) problem(w, "the USB Wi-Fi adapter is connected, but did not start")
 			if (AF[b] && !((b, "hotspot") in M)) problem(w, "the hotspot never came up: " AF[b] (AF[b] == 1 ? " try" : " tries") " failed, the first at " sprintf("%.1f s", AT[b]))
 			else if (AF[b]) problem(w, "the hotspot came up only at " value(b, "hotspot") " s, after " AF[b] " failed " (AF[b] == 1 ? "try" : "tries"))
 			if (BT[b] && !DN[b] && !AF[b] && (b, "seen") in M && LT[b] - M[b, "seen"] > 60)
@@ -513,6 +571,7 @@ start_times() {
 			}
 			if (AM[b]) problem(w, AM[b] " audio packets could not be decoded")
 		}
+		for (b = rn; b >= 0 && b > rn - 10; b--) gaps_of(b)
 		for (i = cn; i > 0 && i > cn - 8; i--) problem(CW[i], CT[i])
 		if (!np) print "none"
 		print "Only known patterns are searched, so \"none\" does not prove that all was well. A gap can also be the"

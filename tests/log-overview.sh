@@ -76,9 +76,46 @@ SEG='[ 7606.805426] mediamanager[4048]: segfault at 0 ip 00007feb3da511c7 error 
 printf '%s\n[ 7700.000000] Out of memory: Kill process 77 (Secret) score 9\n[ 7800.000000] Secret $(x)[1]: segfault at 0\n' "$SEG" > "$tmp/dmesg.txt"
 printf '[2026-12-26 15:07:08 | up 7616.48s] EVENT=KERNEL_ALERT | %s\n' "$SEG" > "$om/flight-recorder.log"
 overview; problems 2
-has '- 2026-12-26 15:07  mediamanager crashed (7607 s after power-on)'
+has '- 2026-12-26 15:07  mediamanager crashed (7607 s after power-on), a stock program for USB music, not part of CarPlay'
 grep -q '^- .*  a program was killed, the unit was out of memory (7700 s after power-on)$' "$tmp/out" || fail "out of memory"
 ! grep -qiE 'secret|AA_BB|0123abcd|7feb' "$tmp/out" || fail "private data"
+
+# A car that needs a USB Wi-Fi adapter: none there, one that does not start, one that is lost while driving.
+new
+mkdir -p "$om/iap2/usb-wifi/etc"; echo '2357:0138 88x2bu rtl88x2bu' > "$om/iap2/usb-wifi/etc/usb-wifi"
+echo '[14:00:25 up 25s] waiting for one supported adapter (sees: none) at 0s' > "$om/iap2-usb-watch.log"
+overview; problems 1; has '- 14:00  no supported USB Wi-Fi adapter was found, wireless needs one in this car'
+echo '[14:01:25 up 85s] supported adapter present at 60s - starting' >> "$om/iap2-usb-watch.log"
+overview; problems 0
+boot_log 14:00 47 > "$om/iap2-bridge-boot.log"
+echo '[14:00:30 up 30.00] USB Wi-Fi: the adapter is connected but did not start - unplug it' >> "$om/iap2-bridge-boot.log"
+cat > "$tmp/dmesg.txt" <<'LOG'
+[    3.100000] usb 1-1.1: New USB device found, idVendor=0781, idProduct=5581
+[    3.200000] usb 1-1.2: New USB device found, idVendor=2357, idProduct=0138
+[  500.000000] usb 1-1.1: USB disconnect, device number 3
+LOG
+overview; problems 1; has '- 14:00  the USB Wi-Fi adapter is connected, but did not start'
+echo '[  812.400000] usb 1-1.2: USB disconnect, device number 4' >> "$tmp/dmesg.txt"
+overview; problems 2; has '- 14:00  the USB Wi-Fi adapter was disconnected 812 s after power-on'
+
+# Gaps in the audio. The phone leaving is none, and neither is a short one.
+glitch(){  # date and time, uptime, age of the newest packet in ms, CPU
+    printf '[%s | up %s.50s] NOTE=GLITCH_LINES | load 1 1 1\n' "$1" "$2"
+    printf '  [%5s.000] audio glitch: count 1 -> 2, margin -9 ms, newest packet %s ms ago, read gap 10.0 ms (prev 10.0), 0 jumps\n' "$2" "$3"
+    printf '  [up %s] 60 s: CPU %s%% of 2 cores busy, percent of one core: iap2bt 9\n' "$2" "$4"
+}
+new
+{ glitch '2026-12-26 09:10:00' 600 4000 90; glitch '2026-12-26 09:10:01' 601 5000 90; glitch '2026-12-26 09:12:00' 720 400 20
+  glitch '2026-12-26 10:05:00' 300 3500 12; glitch '2026-12-26 10:06:40' 400 6200 18
+  glitch '2026-12-26 11:05:00' 200 8000 18
+  echo '[2026-12-26 11:05:09 | up 209.00s] EVENT=KERNEL_ALERT | [  205.000000] CFG80211-ERROR) wl_notify_connect_status_ap : event WLC_E_DEAUTH(5) status 0 reason 4'
+  glitch '2026-12-26 12:03:00' 100 3300 40; glitch '2026-12-26 12:08:00' 400 9000 40
+  echo '[2026-12-26 12:08:20 | up 420.00s] EVENT=WIFI_STA_DISASSOC | Wi-Fi disassociated'
+} > "$om/flight-recorder.log"
+overview; problems 3
+has '- 2026-12-26 12:03  no audio packets from the phone for 3.3 s (at 100 s), CPU 40% busy'
+has '- 2026-12-26 10:06  no audio packets from the phone for 6.2 s (at 400 s), the longest of 2 such gaps, CPU 18% busy: it was the phone or the radio link, not a busy unit'
+has '- 2026-12-26 09:10  no audio packets from the phone for 5.0 s (at 601 s), CPU 90% busy'
 
 # Nothing there, and damaged logs.
 new; overview; problems 0; has none
