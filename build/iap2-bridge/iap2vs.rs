@@ -612,7 +612,7 @@ fn petrol_labels(lang: Lang) -> [&'static str; 4] {
         Lang::Tr => ["Motor soğutma suyu", "Şanzıman", "Ortalama tüketim", "Sonraki bakıma kalan"],
         Lang::Pl => ["Płyn chłodniczy", "Skrzynia biegów", "Średnie spalanie", "Do przeglądu"],
         Lang::Es => ["Refrigerante", "Caja de cambios", "Consumo medio", "Próxima revisión en"],
-        Lang::Sk => ["Chladiaca kvapalina", "Prevodovka", "Priem. spotreba", "Servis o"],
+        Lang::Sk => ["Chladiaca kvapalina", "Prevodovka", "Priem. spotreba", "Ďalší servis o"],
     }
 }
 
@@ -1010,11 +1010,11 @@ fn comfort_rows(p: &Profile) -> Vec<SettingRow> {
         Lang::Sk => [
             "Klimatizácia",
             "Klimatizácia zapnutá",
-            "Odmrazovanie vpredu (MAX)",
+            "Rozmrazovanie čelného skla (MAX)",
             "Prúdenie: tvár",
             "Prúdenie: tvár + nohy",
             "Prúdenie: nohy",
-            "Prúdenie: nohy + sklo",
+            "Prúdenie: nohy + čelné sklo",
             "Sedadlá",
             "Vyhrievanie sedadla vodiča",
             "Vetranie sedadla vodiča",
