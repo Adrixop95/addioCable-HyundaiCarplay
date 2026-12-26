@@ -93,6 +93,7 @@ jobs:
           sh tests/cpu-sample.sh
           sh tests/collect-logs.sh
           sh tests/start-times.sh
+          sh tests/log-overview.sh
           sh tests/ultra-keepalive.sh
           sh tests/split-coldboot.sh
 

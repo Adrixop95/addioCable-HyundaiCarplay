@@ -5,12 +5,12 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/bin"; printf '#!/bin/sh\n' > "$tmp/bin/date"; chmod +x "$tmp/bin/date"	# no date from this machine
+mkdir "$tmp/bin"; printf '#!/bin/sh\n' > "$tmp/bin/date"; printf '#!/bin/sh\n' > "$tmp/bin/dmesg"; chmod +x "$tmp/bin/date" "$tmp/bin/dmesg"	# no date from this machine
 export PATH="$tmp/bin:$PATH"
 om="$tmp/om"; run="$tmp/run"; h="$om/history"
 fail(){ echo "FAIL: $*"; cat "$tmp/out"; exit 1; }
 new(){ rm -rf "$om" "$run"; mkdir -p "$om" "$run" "$h/prev-1/last-session" "$h/prev-2" "$h/prev-3"; }
-start_times(){ COLLECT_RW_OM="$om" COLLECT_RUN_DIR="$run" sh scripts/collect_logs.sh --start-times > "$tmp/out" 2>&1 || fail "exit code"; }
+start_times(){ COLLECT_RW_OM="$om" COLLECT_RUN_DIR="$run" sh scripts/collect_logs.sh --overview > "$tmp/out" 2>&1 || fail "exit code"; }
 has(){ grep -qxF -- "$1" "$tmp/out" || fail "missing: $1"; }
 boots(){ [ "$(grep -c '^boot ' "$tmp/out")" -eq "$1" ] || fail "not $1 boots"; }
 boot_log(){  # HH:MM pid: the clock is set between the 1st and the 2nd line
@@ -47,7 +47,7 @@ printf 'x\n[2026-12-26 18:32:00 | up 60.02s] EVENT=WATCH_START | y\n' > "$om/fli
 start_times; boots 2
 has 'boot 2026-12-26 18:31  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth 16.7  phone dialled 29.2  session 32.6 (CarPlay)  audio 44.1'
 has 'boot 2026-12-26 09:05  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth 16.7  phone dialled 29.2  session 32.6 (CarPlay)  audio 50.0'
-sed -n 2p "$tmp/out" | grep -q ' 18:31 ' || fail "newest boot is not first"
+grep '^boot ' "$tmp/out" | head -n 1 | grep -q ' 18:31 ' || fail "newest boot is not first"
 ! grep -qE 'Secret|AA_BB|0123abcd' "$tmp/out" || fail "private data"
 
 # Two boots in one log: iap2bt.log belongs to the one with its pid. The second has no Wi-Fi.
