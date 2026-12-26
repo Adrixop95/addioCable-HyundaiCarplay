@@ -323,8 +323,9 @@ redact_stream() {
 # One awk reads the first 15 minutes of each log and prints only numbers, dates and fixed words. The boot
 # log has the clock and the uptime on each line; iap2bt.log counts from the start of iap2bt, which the boot
 # log has with the pid; cpaac.log is in uptime. So a clock that jumps cannot change the numbers.
+# NB: never use `awk -v`: Gen5W_L glibc-2.25 /bin/busybox awk 1.23.2 aborts with `free(): invalid pointer`.
 start_times() {
-	LC_ALL=C awk -v om="$RW_OM" -v run="$RUN_DIR" -v now="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" '
+	LC_ALL=C ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
 	function first(b, k, t) { if (!((b, k) in M) || t < M[b, k]) M[b, k] = t }
 	function session(b, t, kind) {
 		if (!((b, "session") in M) || t < M[b, "session"]) { M[b, "session"] = t; K[b] = kind }
@@ -414,6 +415,7 @@ start_times() {
 		return "boot " (i ? DD[i] " " : "") sprintf("%02d:%02d", int(s / 3600), int(s % 3600 / 60))
 	}
 	BEGIN {
+		om = ENVIRON["ST_OM"]; run = ENVIRON["ST_RUN"]; now = ENVIRON["ST_NOW"]
 		read_dir(om, run)
 		for (h = 1; h <= 3; h++) read_dir(om "/history/prev-" h, "")
 		for (h = 1; h <= 3; h++) {

@@ -89,4 +89,12 @@ dd if=/dev/zero of="$om/iap2-bridge-boot.log" bs=1024 count=64 2>/dev/null
 head -c 20000 /dev/urandom > "$om/iap2bt.log"; cp "$om/iap2bt.log" "$run/cpaac.log"
 boot_log 10:00 4100 > "$h/prev-1/iap2-bridge-boot.log"
 start_times; has 'boot 10:00  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session -  audio -'
+
+# Guard against BusyBox 1.23.2 (glibc 2.25) `awk -v` SIGABRT crash on real Gen5W_L units.
+for f in scripts/collect_logs.sh scripts/preflight.sh scripts/usb-*.sh templates/iap2_bridge.sh.in usb-control/payload.sh; do
+    [ -f "$f" ] || continue
+    if sed '/^[[:space:]]*#/d' "$f" | grep -Eq '(^|[[:space:];|&])awk[[:space:]]+-v([[:space:]]|$)'; then
+        fail "forbidden 'awk -v' in on-car script $f (use ENVIRON[...] instead)"
+    fi
+done
 echo "start-times: ok"
