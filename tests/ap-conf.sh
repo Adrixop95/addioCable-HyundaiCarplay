@@ -84,4 +84,17 @@ for k in ssid psk frequency mode key_mgmt; do
 done
 ! grep -E 'new_option|vendor|p2p|inactivity' "$R/plain-wpa_ap.conf" || fail "the plain config still has extras"
 real_check "plain" "$R/plain-wpa_ap.conf"
+# Top-level preamble: usb_mounts must be defined BEFORE refresh_vbt_name runs at startup (zero stderr, honors USB iap2_model_ssid)
+awk '/^SSID=/{on=1} on{print} on && /^refresh_vbt_name$/{exit}' "$SRC" > "$TMP/preamble.sh"
+grep -q '^usb_mounts(){' "$TMP/preamble.sh" || fail "usb_mounts must be defined before top-level refresh_vbt_name"
+printf '/dev/sda1 /media/usb/test vfat rw 0 0\n' > "$TMP/pre_mounts"
+(
+    OM=$TMP/om; IAP2_VBT_CONF=$TMP/pre_vbt.json; MOUNTS=$TMP/pre_mounts
+    printf '{"Default Device Name": "Elantra", "Device Name": "My Custom"}\n' > "$IAP2_VBT_CONF"
+    # Test zero stderr on real preamble without pre-stubbing usb_mounts
+    . "$TMP/preamble.sh"
+    [ "$SSID" = "My Custom" ] || exit 2
+    [ "$(usb_mounts)" = "/media/usb/test" ] || exit 3
+) 2>"$TMP/pre.err" || fail "preamble failed (rc=$?, stderr=$(cat "$TMP/pre.err"))"
+[ ! -s "$TMP/pre.err" ] || fail "preamble emitted stderr: $(cat "$TMP/pre.err")"
 echo "ap-conf: ok ($n configurations)"

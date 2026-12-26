@@ -48,6 +48,14 @@ SSID=Hyundai-CarPlay; PSK=change-me-carplay
 DEFAULT_SSID=Hyundai-CarPlay
 VBT_CONF=${IAP2_VBT_CONF:-/app/data/vbt/VBTConfig.json}
 WLAN_ADDR_FILE=${IAP2_WLAN_ADDR_FILE:-/sys/class/net/wlan0/address}
+# No awk: this is asked some 20 times before the phone is dialled, and a process start takes ~65 ms at boot.
+# Defined before vbt_custom_name so top-level refresh_vbt_name can check USB iap2_model_ssid cleanly.
+MOUNTS=${MOUNTS:-/proc/mounts}
+usb_mounts(){
+  while read -r _um_dev _um_dir _um_rest; do
+    case "$_um_dir" in /media/usb*|/run/media*|/mnt/usb*) printf '%s\n' "$_um_dir" ;; esac
+  done 2>/dev/null < "$MOUNTS"
+}
 # Auto-name the AP SSID from the car's custom Bluetooth "Device Name" when set in Hyundai Bluetooth
 # Settings (ioniqApp#25; opt-out: $OM/iap2/model_ssid or USB iap2_model_ssid), otherwise per vehicle
 # model (VBTConfig.json "Default Device Name"). LG firmware writes "Soul" as an early-boot placeholder:
@@ -118,13 +126,6 @@ mkdir -p "$OM" "$B" 2>/dev/null
 UP=""
 L(){ echo "[$(date '+%H:%M:%S' 2>/dev/null)${UP:+ up $(cut -d' ' -f1 /proc/uptime)}] $*" >> "$LOG" 2>/dev/null; [ -n "$UP" ] || sync 2>/dev/null; }
 R_(){ echo "$*" >> "$LOG" 2>/dev/null; }
-# No awk: this is asked some 20 times before the phone is dialled, and a process start takes ~65 ms at boot.
-MOUNTS=/proc/mounts
-usb_mounts(){
-  while read -r _um_dev _um_dir _um_rest; do
-    case "$_um_dir" in /media/usb*|/run/media*|/mnt/usb*) printf '%s\n' "$_um_dir" ;; esac
-  done 2>/dev/null < "$MOUNTS"
-}
 copy_usb(){
   _red=""
   for _rc in "$OM/iap2/collect_logs.sh" "$(dirname "$0")/collect_logs.sh" "$(dirname "$0")/../scripts/collect_logs.sh"; do
@@ -1356,8 +1357,8 @@ ap_finish(){
   # on a booting unit, so when the early boot part has already staged the same values, open the gate
   # first and only refresh them after (each file is replaced with a rename).
   _gate=""
-  if aa_env_ready && ids_ready; then ap_ready_set; _gate=1; fi
   vs_wait
+  if aa_env_ready && ids_ready; then ap_ready_set; _gate=1; fi
   ap_creds
   write_aa_env
   if [ -n "$_gate" ]; then write_ids
@@ -1631,11 +1632,11 @@ audio_off_reason(){
 }
 mode_of(){   # mode_of <file>: its first mode= value into $_wm; read is a shell builtin, sed|tr|head are not
   while read -r _wl || [ -n "$_wl" ]; do
-    case "$_wl" in mode=*) _wm=${_wl#mode=}; _wm=${_wm%"$CR"}; _wm=${_wm#"${_wm%%[! ]*}"}; _wm=${_wm%"${_wm##*[! ]}"}; return 0 ;; esac
+    case "$_wl" in mode=*) _wm=${_wl#mode=}; _wm=${_wm%"${CR:-}"}; _wm=${_wm#"${_wm%%[!${WS:- }]*}"}; _wm=${_wm%"${_wm##*[!${WS:- }]}"}; return 0 ;; esac
   done 2>/dev/null < "$1"
 }
 wireless_mode(){
-  _wm=""; CR=$(printf '\r')
+  _wm=""; CR=$(printf '\r'); WS=" $(printf '\t')"
   for m in $(usb_mounts); do
     [ -f "$m/iap2_mode.conf" ] || continue
     mode_of "$m/iap2_mode.conf"
@@ -2762,7 +2763,7 @@ connect_early=20"
   evict_oem_wifi
   if [ "${USB_EARLY:-0}" = 1 ]; then
     # USB adapter present at boot (usb_enter boot): its driver instead of bcmdhd
-    sh "$USB_WIFI/usb-wifi.sh" load "$AP_COUNTRY" >> "$LOG" 2>&1 || { L "USB Wi-Fi: driver load or binding failed"; trial_write "$TRIAL.failed" 1; usb_wifi_failed; exit 1; }
+    sh "$USB_WIFI/usb-wifi.sh" load "$AP_COUNTRY" >> "$LOG" 2>&1 || { L "USB Wi-Fi: driver load or binding failed"; trial_write "$TRIAL.failed" 1; usb_wifi_failed; vs_wait; exit 1; }
   else
     [ -e /sys/class/net/wlan0 ] || load_wifi
   fi

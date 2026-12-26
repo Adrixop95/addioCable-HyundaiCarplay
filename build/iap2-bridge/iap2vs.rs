@@ -2988,12 +2988,15 @@ mod tests {
                     .any(|r| r.id == "rear_defog" && matches!(r.kind, RowKind::Switch(false))),
                 "2D Elantra must expose Rear window defogger switch in Car Page"
             );
-            // The petrol rows come last and fit even with every other row there is: the phone gets their
-            // text. An electric 2D car has none of them.
+            // The petrol rows come last and fit even with every other row a real 2D petrol car can have
+            // (Ultra + [6,6] heated/ventilated seats + vents + IONIQ Tools + SLI; precond is EV-only in Profile::detect):
+            // 4 sections + 23 rows = 27 (ROWS_MAX). An electric 2D car has none of them.
             let petrol = ["coolant", "gearbox", "average_use", "service"];
+            let prev_seats = climate_can::seats();
+            climate_can::set_seats([6, 6]);
             let mut full = p_read.clone();
             full.seats = [6, 6];
-            full.precond_script = Some("x".into());
+            full.precond_script = None;
             full.sli_script = Some("x".into());
             full.tools_script = Some("x".into());
             let rows = car_rows(&full);
@@ -3005,6 +3008,7 @@ mod tests {
             }
             full.is_ev = true;
             assert!(!car_rows(&full).iter().any(|r| petrol.contains(&r.id.as_str())));
+            climate_can::set_seats(prev_seats);
             // vspi.bplist must stay byte-for-byte identical between View (cmd_all=false) and Full Control (cmd_all=true)
             let b_read = bplist::encode(&build_car(&p_read).info_entry().1);
             let b_all = bplist::encode(&build_car(&p_all).info_entry().1);

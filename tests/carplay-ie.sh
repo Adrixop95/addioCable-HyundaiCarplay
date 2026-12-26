@@ -184,8 +184,8 @@ done
 mac_hex "AA:0b:CC:1d:EE:ff"; [ "$_mh" = aa0bcc1deeff ] || fail "mac_hex: $_mh"
 mac_hex ""; [ -z "$_mh" ] || fail "mac_hex, empty"
 
-# --- wireless mode: line ends, spaces, first value wins, no newline at the end ---
-for m in 'mode=both' ' mode= both ' '# x\nmode=both\r\nmode=aa' 'x=1\nmode=ALL\n'; do
+# --- wireless mode: line ends, spaces, tabs, first value wins, no newline at the end ---
+for m in 'mode=both' ' mode= both ' 'mode=\tboth\r\n' '\tmode=\tboth\t\r\n' '# x\nmode=both\r\nmode=aa' 'x=1\nmode=ALL\n'; do
   printf "$m" > "$OM/iap2/mode.conf"; [ "$(wireless_mode)" = both ] || fail "wireless_mode '$m': $(wireless_mode)"
 done
 printf 'nomode=both\n' > "$OM/iap2/mode.conf"; [ "$(wireless_mode)" = carplay ] || fail "wireless_mode without a mode line"

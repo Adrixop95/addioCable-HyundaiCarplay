@@ -111,12 +111,13 @@ env_file "My Ca." "made up pass" aa:bb:cc:dd:ee:ff; [ "$(order)" = "env ready id
 env_file "My Car" "made up pass" 11:22:33:44:55:66; [ "$(order)" = "env ready ids " ] || fail "other adapter in aa.env"
 rm -f "$R/aa.env"; [ "$(order)" = "env ready ids " ] || fail "no aa.env"
 
-# --- 7. SoftAP tuning (chanim_apply) runs BEFORE ap.ready, while diagnostic readbacks (wl_ap_report) run AFTER ---
+# --- 7. SoftAP tuning (chanim_apply) and vs_wait run BEFORE ap.ready, while diagnostic readbacks (wl_ap_report) run AFTER ---
 env_file "My Car" "made up pass" aa:bb:cc:dd:ee:ff
 chanim_apply() { echo tune >> "$TMP/order"; }
+vs_wait() { echo vswait >> "$TMP/order"; }
 wl_ap_report() { echo report >> "$TMP/order"; }
 radio_report() { echo radio >> "$TMP/order"; }
-[ "$(order)" = "tune ready env ids radio report " ] || fail "chanim_apply must precede ready, the reports follow ids: $(order)"
+[ "$(order)" = "tune vswait ready env ids radio report " ] || fail "chanim_apply and vs_wait must precede ready, the reports follow ids: $(order)"
 
 # --- 8. before ap.ready the radio is only set, not read back; the CarPlay element built for the beacon is reused ---
 for f in chanim_apply radio_report power_save_off usb_mounts; do
