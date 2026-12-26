@@ -327,17 +327,38 @@ addio_version() {
 	else echo "not installed"; fi
 }
 
-# ---- Start times: how long each boot in the logs took (seconds since power-on) --------------
-# One awk reads the first 15 minutes of each log and prints only numbers, dates and fixed words. The boot
+# ---- Overview: problems found, start times and drives of each boot in the logs ----------------
+# One awk reads the logs and prints only numbers, dates, fixed words and names of crashed programs. The boot
 # log has the clock and the uptime on each line; iap2bt.log counts from the start of iap2bt, which the boot
 # log has with the pid; cpaac.log is in uptime. So a clock that jumps cannot change the numbers.
 # NB: never use `awk -v`: Gen5W_L glibc-2.25 /bin/busybox awk 1.23.2 aborts with `free(): invalid pointer`.
+FLIGHT_DIR="${COLLECT_FLIGHT_DIR:-/tmp/flight_watch}"
 start_times() {
-	LC_ALL=C ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
+	LC_ALL=C ST_FW="$FLIGHT_DIR" ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
 	function first(b, k, t) { if (!((b, k) in M) || t < M[b, k]) M[b, k] = t }
 	function session(b, t, kind) {
 		if (!((b, "session") in M) || t < M[b, "session"]) { M[b, "session"] = t; K[b] = kind }
 		S[b, ++SN[b]] = t
+	}
+	# CarPlay / Android Auto sessions from start to end, for the whole drive
+	function opened(b, t, kind) { if (b in OP) closed(b, t); OP[b] = t; OK[b] = kind }
+	function closed(b, t) {
+		if (!(b in OP)) return
+		DS[b, ++DN[b]] = OP[b]; DE[b, DN[b]] = t; DK[b] = OK[b]
+		delete OP[b]
+	}
+	function stamp(l) { return l ~ /^\[ *[0-9]+\.[0-9]+\] / ? substr(l, 2, index(l, "] ") - 2) + 0 : -1 }
+	function reach(b, t) { if (t > LT[b]) LT[b] = t }
+	function span(t) { return t < 100 ? sprintf("%.1f s", t) : sprintf("%.0f min", t / 60) }
+	function problem(when, text) { print "- " when "  " text; np++ }
+	function crash(when, l,    name, k, i) {	# "[ 7606.805426] mediamanager[4048]: segfault at 0 ip ..."
+		if (l ~ /^\[ *[0-9]+\.[0-9]+\] [A-Za-z0-9_.:-]+\[[0-9]+\]: segfault /) {
+			name = substr(l, index(l, "] ") + 2); sub(/\[.*/, "", name); name = name " crashed"
+		} else if (l ~ /^\[ *[0-9]+\.[0-9]+\] Out of memory/) name = "a program was killed, the unit was out of memory"
+		else return
+		k = stamp(l) name	# the kernel log and the flight recorder have the same line
+		if (k in CS) return
+		CS[k] = 1; CW[++cn] = when; CT[cn] = name sprintf(" (%.0f s after power-on)", stamp(l))
 	}
 	function value(b, k) { return ((b, k) in M) ? sprintf("%.1f", M[b, k]) : "-" }
 	function secs(hms) { return substr(hms, 1, 2) * 3600 + substr(hms, 4, 2) * 60 + substr(hms, 7, 2) }
@@ -356,11 +377,13 @@ start_times() {
 			i = index(l, "] "); up = substr(l, 14, i - 14) + 0; m = substr(l, i + 2)
 			if (!b || up < last - 5 || m ~ /^==== start at boot/) { b = ++nb; M[b, "bridge"] = up; stamps = 0; p = "" }
 			if (m ~ /^==== start at boot.* version [A-Za-z0-9._-]+ ====$/) { c = split(m, a, " "); V[b] = a[c - 1] }
-			last = up
+			last = up; LB[b] = up
 			if (stamps++ < 4) ID[b] = ID[b] substr(l, 1, i)
 			CK[b] = secs(substr(l, 2, 8)) - up
 			if (m ~ /^Wi-Fi driver loaded/) first(b, "driver", up)
 			else if (m ~ /^AP on air/) first(b, "hotspot", up)
+			else if (m ~ /^(the saved AP config|5 GHz AP on .*) did not come up/ || m ~ /^AP FAILED to come up/) { if (!AF[b]++) AT[b] = up }
+			else if (m ~ /^the last [0-9]+ boots did not come up.* starting stock/) OFF[b] = 1
 			else if (m ~ /^iap2bt started, pid [0-9]+$/) { p = substr(m, 21); P[b, p] = up }
 			else if (m ~ /^bootrun done - iap2bt milestones/ && p != "") {
 				c = split(m, a, " ")	# to 0.1 s, for when iap2bt.log is gone
@@ -377,35 +400,57 @@ start_times() {
 		for (b = from; b <= nb; b++) {
 			if (ID[b] in BY) { SAME[b] = BY[ID[b]]; cur = SAME[b] }
 			else { BY[ID[b]] = b; ORDER[++on] = b; cur = b }
+			reach(cur, LB[b])
 		}
 	}
-	function read_iap2bt(f,    l, n, i, t, m, b, t0, p, met) {
+	function read_iap2bt(f,    l, n, i, t, m, b, t0, p, met, late, prev, x) {
 		t0 = -1
-		while (n++ < 20000 && (getline l < f) > 0) {
+		while (n++ < 200000 && (getline l < f) > 0) {
+			x = prev; prev = l
+			# after 15 minutes only the sessions count: a long drive has tens of thousands of lines
+			if (late && !index(l, "session") && !index(l, "projection") && !index(l, " mode=run ")) continue
 			if (l !~ /^\[ *[0-9]+\.[0-9]+\] /) continue
 			i = index(l, "] "); t = substr(l, 2, i - 2) + 0; m = substr(l, i + 2, 200)
 			if (m ~ /^iap2bt .* mode=run .* pid=[0-9]+ /) {
 				p = m; sub(/^.* pid=/, "", p); sub(/ .*$/, "", p)
-				t0 = -1; met = 0
+				finish(b, t0, x)
+				t0 = -1; met = late = 0
 				for (b = nb; b >= from; b--) if ((b, p) in P) { t0 = P[b, p]; break }
 				if (b in SAME) b = SAME[b]
+				if ((b, p) in RD) t0 = -1	# the same log again, saved by the flight recorder
+				RD[b, p] = 1
 				continue
 			}
-			if (t > 900) break
 			if (t0 < 0) continue
+			if (m ~ /^tunnel: CarPlay session started/) opened(b, t0 + t, "CarPlay")
+			else if (m ~ /^Android Auto wireless projection active/) opened(b, t0 + t, "Android Auto")
+			else if (m ~ /^(tunnel: CarPlay session|Android Auto wireless projection) ended/) closed(b, t0 + t)
+			if (t > 900) { late = 1; continue }
 			if (m ~ /^phone Bluetooth connected/) first(b, "seen", t0 + t)
 			else if (m ~ /^ConnectSPP\(/) { if (!met) first(b, "dialled", t0 + t) }	# later ones: after a drive
 			else if (m ~ /^tunnel: CarPlay session started/) { met = 1; session(b, t0 + t, "CarPlay") }
 			else if (m ~ /^Android Auto wireless projection active/) { met = 1; session(b, t0 + t, "Android Auto") }
 		}
+		finish(b, t0, prev)
 		close(f)
 	}
-	function read_shim(f,    l, n, i, t, m) {
-		if (!cur) return
+	function finish(b, t0, l,    t) {	# the last line of one iap2bt run
+		t = stamp(l)
+		if (t0 < 0 || t < 0) return
+		reach(b, t0 + t); BT[b] = 1
+		if (b in OP) { closed(b, LT[b]); OPEN[b] = DN[b] }
+	}
+	function read_shim(f,    l, n, i, t, m, a) {
+		if (!cur || SH[cur] == 2) return
+		SH[cur] = 1
 		while (n++ < 20000 && (getline l < f) > 0) {
 			if (l !~ /^\[ *[0-9]+\.[0-9]+\] /) continue
 			i = index(l, "] "); t = substr(l, 2, i - 2) + 0; m = substr(l, i + 2, 60)
-			if (t > 900) break
+			reach(cur, t)
+			if (m ~ /^AudioConverterDispose: [0-9]+ packets, /) {
+				split(substr(l, i + 2), a, " "); AS[cur]++; AM[cur] += a[9]
+			}
+			if (t > 900) continue
 			if (m ~ /^session command "startSession"/) session(cur, t, "CarPlay")
 			else if (m ~ /^stream: [0-9]+ packets/) first(cur, "audio", t)
 		}
@@ -415,7 +460,7 @@ start_times() {
 		from = nb + 1
 		read_boot(d "/iap2-bridge-boot.log")
 		read_iap2bt(d "/iap2bt.log")
-		if (r != "") { read_shim(r "/cpaac-prev.log"); read_shim(r "/cpaac.log") }
+		if (r != "") { read_shim(r "/cpaac-prev.log"); read_shim(r "/cpaac.log"); if (SH[cur]) SH[cur] = 2 }
 	}
 	function heading(b,    s, i) {
 		if (CK[b] > -30 && CK[b] < 30) return "boot (clock not set)"
@@ -436,10 +481,43 @@ start_times() {
 		}
 		f = om "/flight-recorder.log"
 		while (n++ < 40000 && (getline s < f) > 0)
-			if (s ~ /^\[20[0-9-]+ [0-9:]+ \| up [0-9.]+s\]/) { split(s, a, " "); dated(substr(a[1], 2) " " a[2], a[5] + 0) }
+			if (s ~ /^\[20[0-9-]+ [0-9:]+ \| up [0-9.]+s\]/) { split(s, a, " "); dated(substr(a[1], 2) " " a[2], a[5] + 0)
+				i = index(s, "] EVENT=KERNEL_ALERT | "); if (i) crash(substr(s, 2, 16), substr(s, i + 23)) }
 		close(f)
 		u = ""
 		if ((getline u < "/proc/uptime") > 0) { split(u, a, " "); dated(now, a[1]) }
+
+		c = on ? ORDER[1] : 0
+		while (("dmesg 2>/dev/null" | getline s) > 0) if (index(s, "segfault") || index(s, "Out of memory")) crash(c ? substr(heading(c), 6) : "this boot", s)
+		f = ENVIRON["ST_FW"] "/cpu-top.log"
+		while (c && (getline s < f) > 0)
+			if (s ~ /^\[up [0-9]+\] [0-9]+ s: CPU [0-9]+% of [0-9]+ cores busy, percent of one core: [A-Za-z0-9_.:-]+ [0-9]+/) {
+				split(s, a, " "); if (a[6] + 0 > cb) cb = a[6] + 0
+				if (a[16] + 0 > ct) { ct = a[16] + 0; cp = a[15] }
+			}
+		close(f)
+
+		for (b in OPEN) DE[b, OPEN[b]] = LT[b]	# still on: the CarPlay log can go on longer than iap2bt.log
+		print "== Problems found (newest boot first) =="
+		for (o = 1; o <= on && o <= 10; o++) {
+			b = ORDER[o]; w = substr(heading(b), 6)
+			if (OFF[b]) problem(w, "addioCable stayed off, because the boots before did not come up")
+			if (AF[b] && !((b, "hotspot") in M)) problem(w, "the hotspot never came up: " AF[b] (AF[b] == 1 ? " try" : " tries") " failed, the first at " sprintf("%.1f s", AT[b]))
+			else if (AF[b]) problem(w, "the hotspot came up only at " value(b, "hotspot") " s, after " AF[b] " failed " (AF[b] == 1 ? "try" : "tries"))
+			if (BT[b] && !DN[b] && !AF[b] && (b, "seen") in M && LT[b] - M[b, "seen"] > 60)
+				problem(w, "the phone was on Bluetooth, but no CarPlay or Android Auto session started in " span(LT[b] - M[b, "seen"]))
+			for (i = 1; i <= DN[b]; i++) {
+				t = DE[b, i] - DS[b, i]
+				if (t < 10 && OPEN[b] != i) problem(w, sprintf("a %s session ended after %.1f s (at %.1f s)", DK[b], t, DE[b, i]))
+				else if (i < DN[b]) problem(w, sprintf("%s was gone for %s (from %.0f s)", DK[b], span(DS[b, i + 1] - DE[b, i]), DE[b, i]))
+			}
+			if (AM[b]) problem(w, AM[b] " audio packets could not be decoded")
+		}
+		for (i = cn; i > 0 && i > cn - 8; i--) problem(CW[i], CT[i])
+		if (!np) print "none"
+		print "Only known patterns are searched, so \"none\" does not prove that all was well. A gap can also be the"
+		print "driver switching CarPlay or Wi-Fi off."
+		print ""
 
 		print "== Start times (seconds since power-on, newest boot first) =="
 		if (!on) print "no boot log found"
@@ -459,6 +537,24 @@ start_times() {
 		}
 		print "- = not in the logs, or later than 15 minutes. audio = first sound played over CarPlay; for earlier boots"
 		print "only the flight recorder saves it. The logs have no line for the first picture."
+		print ""
+
+		print "== Drives (newest first) =="
+		if (!on) print "no boot log found"
+		for (o = 1; o <= on && o <= 10; o++) {
+			b = ORDER[o]; t = gone = gaps = 0
+			for (i = 1; i <= DN[b]; i++) {
+				t += DE[b, i] - DS[b, i]
+				if (i < DN[b] && DE[b, i] - DS[b, i] >= 10) { gaps++; gone += DS[b, i + 1] - DE[b, i] }
+			}
+			line = "drive " substr(heading(b), 6) "  "
+			if (DN[b]) line = line DK[b] " for " span(t) (gaps ? ", interrupted " gaps "x for " span(gone) " in all" : ", no interruption") (OPEN[b] == DN[b] ? ", still on at the end of the log" : "")
+			# BusyBox 1.23 takes a name before " (" for a function call, hence the ""
+			else line = line "" (BT[b] ? "no session" : "sessions unknown (the start of iap2bt.log is missing)")
+			if (AS[b]) line = line "  audio: " AS[b] " streams, " AM[b] + 0 " bad packets"
+			if (o == 1 && cb) line = line "  CPU up to " cb "% busy, " cp " up to " ct "% of a core"
+			print line "  logs reach " span(LT[b])
+		}
 	}' < /dev/null 2>/dev/null
 }
 
@@ -466,7 +562,7 @@ if [ "${1:-}" = "--redact-stdin" ]; then
 	redact_stream
 	exit 0
 fi
-if [ "${1:-}" = "--start-times" ]; then
+if [ "${1:-}" = "--overview" ]; then
 	start_times
 	exit 0
 fi
@@ -873,7 +969,7 @@ redact_file() {
 	fi
 } | redact_stream > "$STAGE/01-summary.txt"
 
-start_times > "$STAGE/00-start-times.txt" || true
+start_times > "$STAGE/00-overview.txt" || true
 
 # ---- 2. Copy & redact individual logs into staging logs/ -----------------------------------
 for f in INSTALL.log CONTROL.log SINON.log ERIS.log; do
@@ -1015,7 +1111,7 @@ Attach THIS file (addioCable-bugreport.txt) directly to your GitHub Issue at:
 ================================================================================
 
 EOF
-	cat "$STAGE/00-start-times.txt" 2>/dev/null
+	cat "$STAGE/00-overview.txt" 2>/dev/null
 	echo ""
 	cat "$STAGE/01-summary.txt"
 	append_section "INSTALL.log" "$STAGE/logs/INSTALL.log" 24576

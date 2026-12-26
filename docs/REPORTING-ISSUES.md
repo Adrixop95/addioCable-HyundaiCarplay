@@ -39,7 +39,7 @@ Pick **whichever option is easiest** (Windows, Mac, Linux, iPhone, or Android �
 When you plug the USB stick back into your computer/phone, you will see three new items at the top level of the drive:
 - **`LOGS-READY.txt`** — confirms the exact timestamp and firmware version captured.
 - **`addioCable-bugreport.txt`** — **one single text file** containing all logs and system diagnostics, ready to attach to GitHub!
-  Its first section, **Start times**, has one line per boot: seconds from power-on until the hotspot was on air, the phone was dialled, the CarPlay session started and the first sound played.
+  It starts with **Problems found** (no hotspot, lost sessions, crashes), **Start times** (seconds from power-on until the hotspot, the CarPlay session and the first sound) and **Drives** (how long CarPlay ran and how often it was interrupted), one line per boot.
 - **`addioCable-logs.tar.gz`** — compressed archive of the individual redacted log files (useful for deep crash/TBT analysis).
 - *(Your `collect` / `collect.txt` file will also have been renamed to `collect.done`.)*
 
