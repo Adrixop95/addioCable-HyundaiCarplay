@@ -90,6 +90,14 @@ head -c 20000 /dev/urandom > "$om/iap2bt.log"; cp "$om/iap2bt.log" "$run/cpaac.l
 boot_log 10:00 4100 > "$h/prev-1/iap2-bridge-boot.log"
 start_times; has 'boot 10:00  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session -  audio -'
 
+# The version of each boot, once the boot script logs it; anything else in that place is not shown.
+new
+boot_log 18:31 4100 | sed '1s/ ====$/  version v1.2.3-beta1 ====/' > "$om/iap2-bridge-boot.log"
+boot_log 09:05 4200 | sed '1s/ ====$/  version $(x) ====/' > "$h/prev-1/iap2-bridge-boot.log"
+start_times; boots 2
+has 'boot 18:31  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session -  audio -  addioCable v1.2.3-beta1'
+has 'boot 09:05  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session -  audio -'
+
 # Guard against BusyBox 1.23.2 (glibc 2.25) `awk -v` SIGABRT crash on real Gen5W_L units.
 for f in scripts/collect_logs.sh scripts/preflight.sh scripts/usb-*.sh templates/iap2_bridge.sh.in usb-control/payload.sh; do
     [ -f "$f" ] || continue

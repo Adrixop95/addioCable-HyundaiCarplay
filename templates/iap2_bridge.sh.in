@@ -16,6 +16,7 @@
 # Everything is reversible: `off` undoes it, and a reboot also does (the vbtd patch is a bind mount
 # of a patched copy, the FIFO lives in /run, the AP + firewall rules are runtime state).
 set -u
+ADDIO_VERSION=@@VERSION@@   # git describe of the build; the boot log and the bug report show it
 OM=/rw_data/om; B=$OM/b; R=/run/iap2bt
 MODE=on
 case "$(basename "$0")" in *uninstall*) MODE=uninstall ;; *off*) MODE=off ;; *status*) MODE=status ;; *wired*) MODE=wired ;; esac
@@ -2646,7 +2647,7 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   [ ! -e "${SPI_NOK_FILE:-/tmp/spi_validation_NOK}" ] || exit 0
   rotate_boot_history
   UP=1; LOG=$BOOTLOG; : > "$LOG"
-  L "==== start at boot: early part (before AppProjection and vbtd start)  build $VBTD_PATCHED_SHA ===="
+  L "==== start at boot: early part (before AppProjection and vbtd start)  build $VBTD_PATCHED_SHA  version $ADDIO_VERSION ===="
   R_ "  own smack label: $(cat /proc/self/attr/current 2>/dev/null) (the unit runs it as _, like Run from USB), work dir $B"
   # wired baseline: bind the log-only shim before AppProjection starts, no AP (overnight test)
   if [ -f "$OM/iap2/wiredboot" ]; then

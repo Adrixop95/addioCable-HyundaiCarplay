@@ -7,7 +7,20 @@ Every substitution is asserted so a template edit cannot silently produce a brok
 import os
 import re
 import shlex
+import subprocess
 import sys
+
+
+def version(repo):
+    """The release this is built from (v1.2.3, or v1.2.3-4-gabc1234 in between), "unknown" without git."""
+    v = os.environ.get("ADDIO_VERSION", "")
+    if not v:
+        try:
+            v = subprocess.run(["git", "-C", repo, "describe", "--tags", "--always", "--dirty"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+        except OSError:
+            pass
+    return v if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", v) else "unknown"
 
 
 def main():
@@ -58,6 +71,8 @@ def main():
     sub("SSID=Hyundai-CarPlay; PSK=change-me-carplay", f"SSID={q_ssid}; PSK={q_psk}", "top SSID/PSK")
     sub("AP_PSK=ChangeMe-OwnerPSK", f"AP_PSK={q_psk}", "AP_PSK default")
     sub("DEFAULT_SSID=Hyundai-CarPlay", f"DEFAULT_SSID={q_ssid}", "DEFAULT_SSID fallback")
+
+    sub("@@VERSION@@", version(os.path.dirname(os.path.abspath(tpl))), "version")
 
     leftover = sorted(set(re.findall(r"@@[A-Z0-9_]+@@", s)))
     if leftover:
