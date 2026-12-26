@@ -21,10 +21,17 @@ FW_SHA_260128=e3603e6b0744cf07724cc5cc79ea01ea3d9207d7eaf37c544c7ce26536ecd7a2
 FW_SHA_260820=ac95ce65edf575d278f8d89ba4b7d054da28b623d83ccc6c745d489288fd1793
 say() { printf '%s\n' "$*"; }
 fail() { say "FAIL: $*"; exit 1; }
+# The release that built this copy of the boot script
+release() {
+	[ -f "$1" ] || { echo none; return; }
+	_v=$(sed -n 's/^ADDIO_VERSION=\([A-Za-z0-9._-]*\).*/\1/p' "$1" 2>/dev/null | head -n 1)
+	echo "${_v:-not recorded}"
+}
 hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 say "== addioCable-HyundaiCarplay preflight =="
 say "date: $(date 2>/dev/null)"
+say "addioCable: $(release "${0%/*}/../iap2/iap2_bridge.sh") on the stick, $(release "$ROOT/rw_data/om/iap2/iap2_bridge.sh") installed before"
 say "kernel: $(uname -r 2>/dev/null)"
 
 [ -n "$ROOT" ] || [ "$(id -u 2>/dev/null)" = "0" ] || fail "not root (the payload must run as root)"

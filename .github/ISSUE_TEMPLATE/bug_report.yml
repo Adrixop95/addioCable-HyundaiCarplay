@@ -32,7 +32,7 @@ body:
     id: version
     attributes:
       label: "addioCable Version"
-      description: "Which release did you install? (Please test the latest release first if possible.)"
+      description: "Which release did you install? (Please test the latest release first if possible.) Newer releases write it into `LOGS-READY.txt` and `INSTALL.log` on the stick."
       placeholder: "e.g. v1.1.2"
     validations:
       required: true
