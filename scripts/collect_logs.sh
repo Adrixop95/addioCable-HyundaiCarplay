@@ -319,8 +319,145 @@ redact_stream() {
 	'
 }
 
+# ---- Start times: how long each boot in the logs took (seconds since power-on) --------------
+# One awk reads the first 15 minutes of each log and prints only numbers, dates and fixed words. The boot
+# log has the clock and the uptime on each line; iap2bt.log counts from the start of iap2bt, which the boot
+# log has with the pid; cpaac.log is in uptime. So a clock that jumps cannot change the numbers.
+start_times() {
+	LC_ALL=C awk -v om="$RW_OM" -v run="$RUN_DIR" -v now="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" '
+	function first(b, k, t) { if (!((b, k) in M) || t < M[b, k]) M[b, k] = t }
+	function session(b, t, kind) {
+		if (!((b, "session") in M) || t < M[b, "session"]) { M[b, "session"] = t; K[b] = kind }
+		S[b, ++SN[b]] = t
+	}
+	function value(b, k) { return ((b, k) in M) ? sprintf("%.1f", M[b, k]) : "-" }
+	function secs(hms) { return substr(hms, 1, 2) * 3600 + substr(hms, 4, 2) * 60 + substr(hms, 7, 2) }
+	function wrap(s) { while (s < 0) s += 86400; while (s >= 86400) s -= 86400; return s }
+	# "2026-12-26 18:58:59" and the uptime at that moment
+	function dated(s, up) {
+		if (s !~ /^20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ || up !~ /^[0-9]/) return
+		if (secs(substr(s, 12)) < up + 0) return	# the boot was the day before
+		DT[++dn] = secs(substr(s, 12)) - up; DD[dn] = substr(s, 1, 10)
+	}
+	# The boot log. It starts anew at each boot, but a log with several boots is read as well.
+	function read_boot(f,    l, n, b, up, last, stamps, m, p, a, c, i) {
+		cur = 0
+		while (n++ < 5000 && (getline l < f) > 0) {
+			if (l !~ /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9] up [0-9]+\.[0-9]+\] /) continue
+			i = index(l, "] "); up = substr(l, 14, i - 14) + 0; m = substr(l, i + 2)
+			if (!b || up < last - 5 || m ~ /^==== start at boot/) { b = ++nb; M[b, "bridge"] = up; stamps = 0; p = "" }
+			last = up
+			if (stamps++ < 4) ID[b] = ID[b] substr(l, 1, i)
+			CK[b] = secs(substr(l, 2, 8)) - up
+			if (m ~ /^Wi-Fi driver loaded/) first(b, "driver", up)
+			else if (m ~ /^AP on air/) first(b, "hotspot", up)
+			else if (m ~ /^iap2bt started, pid [0-9]+$/) { p = substr(m, 21); P[b, p] = up }
+			else if (m ~ /^bootrun done - iap2bt milestones/ && p != "") {
+				c = split(m, a, " ")	# to 0.1 s, for when iap2bt.log is gone
+				for (i = 1; i < c; i++) if (a[i] ~ /^[0-9]+\.[0-9]$/) {
+					if (a[i+1] == "phone_bt_connected") B[b, "seen"] = P[b, p] + a[i]
+					else if ((a[i+1] == "connect_after_bt" || a[i+1] == "connect_early") && !((b, "dialled") in B)) B[b, "dialled"] = P[b, p] + a[i]
+					else if (a[i+1] == "tunnel_start" && !((b, "session") in B)) { B[b, "session"] = P[b, p] + a[i]; BK[b] = "CarPlay" }
+					else if (a[i+1] == "aa_projection_active" && !((b, "session") in B)) { B[b, "session"] = P[b, p] + a[i]; BK[b] = "Android Auto" }
+				}
+			}
+		}
+		close(f)
+		# The flight recorder saves copies, often of a boot that the history has too: add to that one.
+		for (b = from; b <= nb; b++) {
+			if (ID[b] in BY) { SAME[b] = BY[ID[b]]; cur = SAME[b] }
+			else { BY[ID[b]] = b; ORDER[++on] = b; cur = b }
+		}
+	}
+	function read_iap2bt(f,    l, n, i, t, m, b, t0, p, met) {
+		t0 = -1
+		while (n++ < 20000 && (getline l < f) > 0) {
+			if (l !~ /^\[ *[0-9]+\.[0-9]+\] /) continue
+			i = index(l, "] "); t = substr(l, 2, i - 2) + 0; m = substr(l, i + 2, 200)
+			if (m ~ /^iap2bt .* mode=run .* pid=[0-9]+ /) {
+				p = m; sub(/^.* pid=/, "", p); sub(/ .*$/, "", p)
+				t0 = -1; met = 0
+				for (b = nb; b >= from; b--) if ((b, p) in P) { t0 = P[b, p]; break }
+				if (b in SAME) b = SAME[b]
+				continue
+			}
+			if (t > 900) break
+			if (t0 < 0) continue
+			if (m ~ /^phone Bluetooth connected/) first(b, "seen", t0 + t)
+			else if (m ~ /^ConnectSPP\(/) { if (!met) first(b, "dialled", t0 + t) }	# later ones: after a drive
+			else if (m ~ /^tunnel: CarPlay session started/) { met = 1; session(b, t0 + t, "CarPlay") }
+			else if (m ~ /^Android Auto wireless projection active/) { met = 1; session(b, t0 + t, "Android Auto") }
+		}
+		close(f)
+	}
+	function read_shim(f,    l, n, i, t, m) {
+		if (!cur) return
+		while (n++ < 20000 && (getline l < f) > 0) {
+			if (l !~ /^\[ *[0-9]+\.[0-9]+\] /) continue
+			i = index(l, "] "); t = substr(l, 2, i - 2) + 0; m = substr(l, i + 2, 60)
+			if (t > 900) break
+			if (m ~ /^session command "startSession"/) session(cur, t, "CarPlay")
+			else if (m ~ /^stream: [0-9]+ packets/) first(cur, "audio", t)
+		}
+		close(f)
+	}
+	function read_dir(d, r) {
+		from = nb + 1
+		read_boot(d "/iap2-bridge-boot.log")
+		read_iap2bt(d "/iap2bt.log")
+		if (r != "") { read_shim(r "/cpaac-prev.log"); read_shim(r "/cpaac.log") }
+	}
+	function heading(b,    s, i) {
+		if (CK[b] > -30 && CK[b] < 30) return "boot (clock not set)"
+		s = wrap(CK[b])
+		for (i = dn; i >= 1; i--) if (DT[i] - s < 20 && s - DT[i] < 20) break
+		return "boot " (i ? DD[i] " " : "") sprintf("%02d:%02d", int(s / 3600), int(s % 3600 / 60))
+	}
+	BEGIN {
+		read_dir(om, run)
+		for (h = 1; h <= 3; h++) read_dir(om "/history/prev-" h, "")
+		for (h = 1; h <= 3; h++) {
+			d = om "/history/prev-" h "/last-session"
+			read_dir(d, d)
+			s = u = ""
+			if ((getline s < (d "/saved_at.txt")) > 0 && (getline u < (d "/saved_at.txt")) > 0) dated(s, u)
+			close(d "/saved_at.txt")
+		}
+		f = om "/flight-recorder.log"
+		while (n++ < 40000 && (getline s < f) > 0)
+			if (s ~ /^\[20[0-9-]+ [0-9:]+ \| up [0-9.]+s\]/) { split(s, a, " "); dated(substr(a[1], 2) " " a[2], a[5] + 0) }
+		close(f)
+		u = ""
+		if ((getline u < "/proc/uptime") > 0) { split(u, a, " "); dated(now, a[1]) }
+
+		print "== Start times (seconds since power-on, newest boot first) =="
+		if (!on) print "no boot log found"
+		for (o = 1; o <= on && o <= 10; o++) {
+			b = ORDER[o]
+			if (!((b, "seen") in M) && (b, "seen") in B) M[b, "seen"] = B[b, "seen"]
+			if (!((b, "session") in M) && (b, "session") in B) { M[b, "session"] = B[b, "session"]; K[b] = BK[b] }
+			if (!((b, "dialled") in M) && (b, "dialled") in B) M[b, "dialled"] = B[b, "dialled"]
+			line = heading(b) "  bridge " value(b, "bridge") "  driver " value(b, "driver") "  hotspot " value(b, "hotspot")
+			line = line "  phone on Bluetooth " value(b, "seen") "  phone dialled " value(b, "dialled") "  session " value(b, "session")
+			if (b in K) {
+				again = 0	# a first session that ended at once: the driver sees the next one
+				for (i = 1; i <= SN[b]; i++) if (S[b, i] > M[b, "session"] + 2 && S[b, i] < M[b, "session"] + 60 && (!again || S[b, i] < again)) again = S[b, i]
+				line = line " (" K[b] (again ? sprintf(", again at %.1f", again) : "") ")"
+			}
+			print line "  audio " value(b, "audio")
+		}
+		print "- = not in the logs, or later than 15 minutes. audio = first sound played over CarPlay; for earlier boots"
+		print "only the flight recorder saves it. The logs have no line for the first picture and none with the version"
+		print "(hashes of the files installed now: below)."
+	}' < /dev/null 2>/dev/null
+}
+
 if [ "${1:-}" = "--redact-stdin" ]; then
 	redact_stream
+	exit 0
+fi
+if [ "${1:-}" = "--start-times" ]; then
+	start_times
 	exit 0
 fi
 
@@ -717,6 +854,8 @@ redact_file() {
 	fi
 } | redact_stream > "$STAGE/01-summary.txt"
 
+start_times > "$STAGE/00-start-times.txt" || true
+
 # ---- 2. Copy & redact individual logs into staging logs/ -----------------------------------
 for f in INSTALL.log CONTROL.log SINON.log ERIS.log; do
 	redact_bg "$USB/$f" "$STAGE/logs/$f" 204800
@@ -857,6 +996,8 @@ Attach THIS file (addioCable-bugreport.txt) directly to your GitHub Issue at:
 ================================================================================
 
 EOF
+	cat "$STAGE/00-start-times.txt" 2>/dev/null
+	echo ""
 	cat "$STAGE/01-summary.txt"
 	append_section "INSTALL.log" "$STAGE/logs/INSTALL.log" 24576
 	append_section "CONTROL.log" "$STAGE/logs/CONTROL.log" 24576
