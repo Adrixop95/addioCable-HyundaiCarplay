@@ -83,7 +83,11 @@ grep -q '^- .*  a program was killed, the unit was out of memory (7700 s after p
 # A car that needs a USB Wi-Fi adapter: none there, one that does not start, one that is lost while driving.
 new
 mkdir -p "$om/iap2/usb-wifi/etc"; echo '2357:0138 88x2bu rtl88x2bu' > "$om/iap2/usb-wifi/etc/usb-wifi"
+echo '[00:00:15 up 25s] waiting for one supported adapter (sees: none) at 0s' > "$om/iap2-usb-watch.log"
+overview; problems 1; has '- (clock not set)  no supported USB Wi-Fi adapter was found, wireless needs one in this car'
 echo '[14:00:25 up 25s] waiting for one supported adapter (sees: none) at 0s' > "$om/iap2-usb-watch.log"
+echo '[14:01:25 up 85s] no adapter: told the driver on the screen (once per install)' >> "$om/iap2-usb-watch.log"
+echo '[14:01:30 up 90s] stopped watching at 90s - stock services unchanged' >> "$om/iap2-usb-watch.log"
 overview; problems 1; has '- 14:00  no supported USB Wi-Fi adapter was found, wireless needs one in this car'
 echo '[14:01:25 up 85s] supported adapter present at 60s - starting' >> "$om/iap2-usb-watch.log"
 overview; problems 0

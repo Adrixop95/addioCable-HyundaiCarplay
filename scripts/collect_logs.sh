@@ -535,12 +535,12 @@ start_times() {
 		f = om "/iap2-usb-watch.log"; n = 0
 		while (n++ < 5000 && (getline s < f) > 0) {
 			if (s !~ /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9] up [0-9]+s\] /) continue
-			split(s, a, " "); CK["usb"] = wrap(secs(substr(a[1], 2)) - a[3]); m = substr(s, index(s, "] ") + 2)
+			split(s, a, " "); CK["usb"] = secs(substr(a[1], 2)) - (a[3] + 0); m = substr(s, index(s, "] ") + 2)
 			if (m ~ /^waiting for one supported adapter \(sees: none\)/) uw = "no supported USB Wi-Fi adapter was found, wireless needs one in this car"
 			else if (m ~ /^waiting for one supported adapter \(sees: multiple\)/) uw = "more than one USB Wi-Fi adapter was found, only one may be connected"
 			else if (m ~ /^last [0-9]+ boots did not come up/) uw = "addioCable stayed off, because the boots before did not come up"
 			else if (m ~ /^adapter check failed/) uw = "the check of the USB Wi-Fi adapter failed"
-			else uw = ""
+			else if (m ~ /^(boot: )?supported adapter present/) uw = ""
 		}
 		close(f)
 		while (("dmesg 2>/dev/null" | getline s) > 0) if (index(s, "] usb ")) usb(s); else if (index(s, "segfault") || index(s, "Out of memory")) crash(c ? substr(heading(c), 6) : "this boot", s)
