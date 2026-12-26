@@ -107,6 +107,7 @@ jobs:
           git -C /tmp/ioniqApp-src remote add origin https://github.com/LocalPaperAI/ioniqApp.git
           git -C /tmp/ioniqApp-src fetch --depth 1 origin "$IONIQAPP_REF"
           git -C /tmp/ioniqApp-src checkout --detach FETCH_HEAD
+          git -C /tmp/ioniqApp-src tag -f "$IONIQAPP_VERSION"   # so that its build and the zip name the release, not a commit
           make -C /tmp/ioniqApp-src release
           ./scripts/make-aio.sh --ioniqapp-dir /tmp/ioniqApp-src --zips-dir dist/zips
 

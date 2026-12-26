@@ -319,6 +319,14 @@ redact_stream() {
 	'
 }
 
+# The installed release, from the boot script that make_bundle.sh wrote it into
+addio_version() {
+	_v=$(sed -n 's/^ADDIO_VERSION=\([A-Za-z0-9._-]*\).*/\1/p' "$RW_OM/iap2/iap2_bridge.sh" 2>/dev/null | head -n 1)
+	if [ -n "$_v" ]; then echo "$_v"
+	elif [ -f "$RW_OM/iap2/iap2_bridge.sh" ]; then echo "not recorded (older than this file)"
+	else echo "not installed"; fi
+}
+
 # ---- Start times: how long each boot in the logs took (seconds since power-on) --------------
 # One awk reads the first 15 minutes of each log and prints only numbers, dates and fixed words. The boot
 # log has the clock and the uptime on each line; iap2bt.log counts from the start of iap2bt, which the boot
@@ -347,6 +355,7 @@ start_times() {
 			if (l !~ /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9] up [0-9]+\.[0-9]+\] /) continue
 			i = index(l, "] "); up = substr(l, 14, i - 14) + 0; m = substr(l, i + 2)
 			if (!b || up < last - 5 || m ~ /^==== start at boot/) { b = ++nb; M[b, "bridge"] = up; stamps = 0; p = "" }
+			if (m ~ /^==== start at boot.* version [A-Za-z0-9._-]+ ====$/) { c = split(m, a, " "); V[b] = a[c - 1] }
 			last = up
 			if (stamps++ < 4) ID[b] = ID[b] substr(l, 1, i)
 			CK[b] = secs(substr(l, 2, 8)) - up
@@ -446,11 +455,10 @@ start_times() {
 				for (i = 1; i <= SN[b]; i++) if (S[b, i] > M[b, "session"] + 2 && S[b, i] < M[b, "session"] + 60 && (!again || S[b, i] < again)) again = S[b, i]
 				line = line " (" K[b] (again ? sprintf(", again at %.1f", again) : "") ")"
 			}
-			print line "  audio " value(b, "audio")
+			print line "  audio " value(b, "audio") (b in V ? "  addioCable " V[b] : "")
 		}
 		print "- = not in the logs, or later than 15 minutes. audio = first sound played over CarPlay; for earlier boots"
-		print "only the flight recorder saves it. The logs have no line for the first picture and none with the version"
-		print "(hashes of the files installed now: below)."
+		print "only the flight recorder saves it. The logs have no line for the first picture."
 	}' < /dev/null 2>/dev/null
 }
 
@@ -684,6 +692,7 @@ redact_file() {
 	echo ""
 
 	echo "== Installed addioCable Hashes =="
+	echo "version: $(addio_version)"
 	for f in "$RW_OM/iap2/iap2bt" "$RW_OM/iap2/iap2vs" "$RW_OM/iap2/libcpaac.so" "$RW_OM/iap2/libhudshim.so" "$RW_OM/iap2/iap2_bridge.sh"; do
 		if [ -f "$f" ]; then
 			sha256sum "$f" 2>&1 || shasum -a 256 "$f" 2>&1 || ls -la "$f" 2>&1
@@ -1085,6 +1094,7 @@ addioCable Diagnostic Logs Ready!
 =================================
 Timestamp: $(date 2>/dev/null || echo unknown)
 Firmware:  $_fw
+addioCable: $(addio_version)
 Mode:      $_mode
 
 All Wi-Fi passwords, VINs, phone numbers, and unique device MACs have been

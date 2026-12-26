@@ -29,6 +29,7 @@ SH
 chmod +x "$tmp/bin/dlt-convert"
 export PATH="$tmp/bin:$PATH" COLLECT_RW_OM="$tmp/om" COLLECT_RUN_DIR="$tmp/run" COLLECT_LOG_DATA="$tmp/ld" \
     COLLECT_NO_POPUP=1 COLLECT_JOBS=3
+mkdir -p "$tmp/om/iap2"; echo 'ADDIO_VERSION=v1.2.3-4-gabc1234   # x' > "$tmp/om/iap2/iap2_bridge.sh"
 sh scripts/collect_logs.sh "$tmp/usb" > /dev/null 2>&1
 c="$tmp/usb/collected"
 for h in 1 2 3; do
@@ -39,7 +40,8 @@ grep -q '^shim <PSK' "$c/cpaac-run.log" || fail "cpaac-run.log"
 ! grep -rq "$PSK" "$tmp/usb" || fail "secret in the output"
 [ "$(wc -l < "$tmp/dlt.calls")" -eq 1 ] || fail "DLT decoded $(wc -l < "$tmp/dlt.calls") times"
 grep -q 'CarPlay up' "$c/dlt-projection-bt-wifi.txt" && grep -q 'MMUS' "$c/dlt-cluster-tbt-can.txt" || fail "DLT extracts"
-[ -s "$tmp/usb/LOGS-READY.txt" ] || fail "LOGS-READY.txt"
+grep -q '^addioCable: v1.2.3-4-gabc1234$' "$tmp/usb/LOGS-READY.txt" || fail "LOGS-READY.txt"
+grep -q '^version: v1.2.3-4-gabc1234$' "$tmp/usb/addioCable-bugreport.txt" || fail "no version in the report"
 [ "$(grep -n '^== Start times' "$tmp/usb/addioCable-bugreport.txt" | cut -d: -f1)" -lt 20 ] || fail "no start times near the top of the report"
 grep -q '^glitch line <PSK' "$c/prev-1-session-cpaac.log" || fail "shim log of the drive before the last boot"
 [ ! -e "$c/prev-1-session-iap2bt.log" ] || fail "iap2bt.log collected twice"
