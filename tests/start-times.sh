@@ -98,6 +98,14 @@ start_times; boots 2
 has 'boot 18:31  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session -  audio -  addioCable v1.2.3-beta1'
 has 'boot 09:05  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session -  audio -'
 
+# INSTALL.log names the release on the stick and the one before it, also when the car is refused.
+mkdir -p "$tmp/stick/scripts" "$tmp/stick/iap2" "$tmp/root/rw_data/om/iap2"; cp scripts/preflight.sh "$tmp/stick/scripts/"
+echo 'ADDIO_VERSION=v1.2.4   # x' > "$tmp/stick/iap2/iap2_bridge.sh"
+versions(){ ROOT_PREFIX="$tmp/root" SKIP_WIFI=1 sh "$tmp/stick/scripts/preflight.sh" > "$tmp/out" 2>&1 || true; has "addioCable: v1.2.4 on the stick, $1 installed before"; }
+versions none
+echo '#!/bin/sh' > "$tmp/root/rw_data/om/iap2/iap2_bridge.sh"; versions "not recorded"
+echo 'ADDIO_VERSION=v1.2.3-beta1   # x' > "$tmp/root/rw_data/om/iap2/iap2_bridge.sh"; versions v1.2.3-beta1
+
 # Guard against BusyBox 1.23.2 (glibc 2.25) `awk -v` SIGABRT crash on real Gen5W_L units.
 for f in scripts/collect_logs.sh scripts/preflight.sh scripts/usb-*.sh templates/iap2_bridge.sh.in usb-control/payload.sh; do
     [ -f "$f" ] || continue
