@@ -419,6 +419,10 @@ show_popup() {
 				_T="addioCable + IONIQ Tools - logi gotowe"
 				_B="Oba raporty zapisano na USB (bez haseł i danych prywatnych). Możesz wyjąć pendrive."
 				;;
+			sk*)
+				_T="addioCable + IONIQ Tools - Logy pripravené"
+				_B="Oba diagnostické reporty uložené na USB (bez hesiel a súkromných údajov). USB kľúč môžete vytiahnuť."
+				;;
 			es*)
 				_T="addioCable + IONIQ Tools - Registros listos"
 				_B="Ambos informes de diagnóstico guardados en USB (sin contraseñas ni datos privados). Ya puedes retirar la memoria USB."
@@ -453,6 +457,10 @@ show_popup() {
 			pl*)
 				_T="addioCable - logi gotowe"
 				_B="Raport zapisano na USB (bez haseł i danych prywatnych). Możesz wyjąć pendrive."
+				;;
+			sk*)
+				_T="addioCable - Logy pripravené"
+				_B="Diagnostický report uložený na USB (bez hesiel a súkromných údajov). USB kľúč môžete vytiahnuť."
 				;;
 			es*)
 				_T="addioCable - Registros listos"

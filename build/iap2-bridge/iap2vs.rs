@@ -96,6 +96,7 @@ enum Lang {
     Tr,
     Pl,
     Es,
+    Sk,
 }
 
 impl Lang {
@@ -110,6 +111,7 @@ impl Lang {
             "tr" | "tr_tr" | "tr-tr" | "turkce" | "türkçe" | "turkish" => Some(Self::Tr),
             "pl" | "pl_pl" | "pl-pl" | "polski" | "polish" => Some(Self::Pl),
             "es" | "es_es" | "es-es" | "espanol" | "español" | "spanish" => Some(Self::Es),
+            "sk" | "sk_sk" | "sk-sk" | "slovenčina" | "slovencina" | "slovensky" | "slovak" => Some(Self::Sk),
             "en" | "en_us" | "en-us" | "en_gb" | "en-gb" | "english" => Some(Self::En),
             _ => None,
         }
@@ -125,6 +127,7 @@ impl Lang {
             Self::Tr => "tr",
             Self::Pl => "pl",
             Self::Es => "es",
+            Self::Sk => "sk",
         }
     }
 }
@@ -609,6 +612,7 @@ fn petrol_labels(lang: Lang) -> [&'static str; 4] {
         Lang::Tr => ["Motor soğutma suyu", "Şanzıman", "Ortalama tüketim", "Sonraki bakıma kalan"],
         Lang::Pl => ["Płyn chłodniczy", "Skrzynia biegów", "Średnie spalanie", "Do przeglądu"],
         Lang::Es => ["Refrigerante", "Caja de cambios", "Consumo medio", "Próxima revisión en"],
+        Lang::Sk => ["Chladiaca kvapalina", "Prevodovka", "Priem. spotreba", "Servis o"],
     }
 }
 
@@ -747,6 +751,22 @@ fn car_rows(p: &Profile) -> Vec<SettingRow> {
             "Volante calefactable",
             "Preacondicionamiento de la batería",
             "Silenciar aviso de velocidad",
+        ),
+        Lang::Sk => (
+            "Domovská obrazovka auta",
+            "Otvoriť IONIQ Tools",
+            "Batéria",
+            "Dojazd",
+            "Teplota batérie",
+            "Vonkajšia",
+            "Batéria 12 V",
+            "Najazdené",
+            "Sedadlá (vodič · spolujazdec)",
+            "Ovládanie",
+            "Vyhrievanie zadného skla",
+            "Vyhrievaný volant",
+            "Príprava batérie",
+            "Stíšiť upozornenie na rýchlosť",
         ),
         Lang::En => (
             "Car home screen",
@@ -986,6 +1006,20 @@ fn comfort_rows(p: &Profile) -> Vec<SettingRow> {
             "Ventilación asiento conductor",
             "Calefacción asiento acompañante",
             "Ventilación asiento acompañante",
+        ],
+        Lang::Sk => [
+            "Klimatizácia",
+            "Klimatizácia zapnutá",
+            "Odmrazovanie vpredu (MAX)",
+            "Prúdenie: tvár",
+            "Prúdenie: tvár + nohy",
+            "Prúdenie: nohy",
+            "Prúdenie: nohy + sklo",
+            "Sedadlá",
+            "Vyhrievanie sedadla vodiča",
+            "Vetranie sedadla vodiča",
+            "Vyhrievanie sedadla spolujazdca",
+            "Vetranie sedadla spolujazdca",
         ],
         Lang::En => [
             "Climate",
@@ -1984,6 +2018,10 @@ fn run(
                                                 "Aviso de límite de velocidad",
                                                 "Silencio enviado a los ajustes del vehículo.",
                                             ),
+                                            Lang::Sk => (
+                                                "Upozornenie na rýchlosť",
+                                                "Stíšenie odoslané do nastavení vozidla.",
+                                            ),
                                             Lang::En => (
                                                 "Speed-limit warning",
                                                 "Mute sent to vehicle settings.",
@@ -2056,6 +2094,11 @@ fn run(
                                                     "Solicitado — la calefacción comienza en ~1 min si la batería está fría.",
                                                 ),
                                                 (Lang::Es, false) => ("Preacondicionamiento de la batería", "Detenido."),
+                                                (Lang::Sk, true) => (
+                                                    "Príprava batérie",
+                                                    "Vyžiadaná — ohrev začne asi o 1 min, ak je batéria studená.",
+                                                ),
+                                                (Lang::Sk, false) => ("Príprava batérie", "Zastavená."),
                                                 (Lang::En, true) => (
                                                     "Battery pre-conditioning",
                                                     "Requested — heating starts within ~1 min if pack is cold.",
@@ -3243,6 +3286,20 @@ mod tests {
         let rows = car_rows(&p);
         assert!(rows.iter().any(|r| r.id == "battery" && r.label == "Bateria"));
         assert!(rows.iter().any(|r| r.id == "precond" && r.label == "Przygotowanie baterii"));
+
+        for alias in ["sk", "sk_sk", "sk-sk", "slovenčina", "Slovencina", "slovensky", "lang=Slovak", "SK_SK"] {
+            assert_eq!(Lang::parse(alias), Some(Lang::Sk), "{alias}");
+        }
+        assert_eq!(Lang::Sk.code(), "sk");
+        let p_sk = Profile {
+            lang: Lang::Sk,
+            ..full_profile()
+        };
+        let rows_sk = car_rows(&p_sk);
+        assert!(rows_sk.iter().any(|r| r.id == "battery" && r.label == "Batéria"));
+        assert!(rows_sk.iter().any(|r| r.id == "range" && r.label == "Dojazd"));
+        assert!(rows_sk.iter().any(|r| r.id == "precond" && r.label == "Príprava batérie"));
+        assert_eq!(rows_sk.len(), car_rows(&p).len());
 
         assert_eq!(Lang::parse("es"), Some(Lang::Es));
         assert_eq!(Lang::parse("lang=Español"), Some(Lang::Es));
