@@ -549,7 +549,8 @@ start_times() {
 			}
 			line = "drive " substr(heading(b), 6) "  "
 			if (DN[b]) line = line DK[b] " for " span(t) (gaps ? ", interrupted " gaps "x for " span(gone) " in all" : ", no interruption") (OPEN[b] == DN[b] ? ", still on at the end of the log" : "")
-			else line = line (BT[b] ? "no session" : "sessions unknown (the start of iap2bt.log is missing)")
+			# BusyBox 1.23 takes a name before " (" for a function call, hence the ""
+			else line = line "" (BT[b] ? "no session" : "sessions unknown (the start of iap2bt.log is missing)")
 			if (AS[b]) line = line "  audio: " AS[b] " streams, " AM[b] + 0 " bad packets"
 			if (o == 1 && cb) line = line "  CPU up to " cb "% busy, " cp " up to " ct "% of a core"
 			print line "  logs reach " span(LT[b])
