@@ -58,7 +58,7 @@ exit 0
 EOS
 chmod +x "$U"/bin/* "$U/sbin/wl"
 sed -e "s|/proc/|$P/|g; s|^PROC=.*|PROC=$P|; s|/sys/|$U/sys/|g; s|/rw_data|$U/rw_data|g; s|/run/|$U/run/|g; s|/var$U/run|$U/var/run|g" \
-	-e "s|/tmp/flight_watch|$U/tmp/fw|g; s|/log_data|$U/log_data|g; s|/usr/sbin/wl|$U/sbin/wl|g; s|^PATH=.*|PATH=$U/bin:$PATH|" "$SRC" > "$TMP/fw.sh"
+	-e "s|/tmp/flight_watch|$U/tmp/fw|g; s|/log_data|$U/log_data|g; s|/usr/sbin/wl|$U/sbin/wl|g; s|^PATH=.*|PATH=\"$U/bin:$PATH\"|" "$SRC" > "$TMP/fw.sh"
 go() { rm -rf "$TMP/n" "$TMP/calls" "$TMP/wl.calls" "$U/tmp/fw" "$U/rw_data/om/flight-recorder.log"; sh "$TMP/fw.sh" > "$TMP/out" 2>&1 || true; }
 T=$U/tmp/fw/telemetry.tsv; F=$U/rw_data/om/flight-recorder.log
 
