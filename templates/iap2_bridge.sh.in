@@ -190,8 +190,13 @@ usb_wifi_failed(){
 # Classic (the shim then leaves cpaac.ultra.repair). Say it once each time Ultra is chosen.
 ultra_repair_hint(){
   [ -e "$R/cpaac.ultra.repair" ] && [ -f "$OM/iap2/vs_ultra" ] || return 0
-  [ "$OM/iap2/ultra_repair_told" -nt "$OM/iap2/vs_ultra" ] && return 0
+  [ -e "$OM/iap2/ultra_repair_told" ] && [ ! "$OM/iap2/vs_ultra" -nt "$OM/iap2/ultra_repair_told" ] && return 0
+  [ -e "$R/ultra-repair-popup" ] && [ ! "$OM/iap2/vs_ultra" -nt "$R/ultra-repair-popup" ] && return 0
+  mkdir -p "$R" 2>/dev/null
+  : > "$R/ultra-repair-popup"
+  touch -r "$OM/iap2/vs_ultra" "$R/ultra-repair-popup" 2>/dev/null || true
   : > "$OM/iap2/ultra_repair_told"
+  [ "$OM/iap2/vs_ultra" -nt "$OM/iap2/ultra_repair_told" ] && touch -r "$OM/iap2/vs_ultra" "$OM/iap2/ultra_repair_told" 2>/dev/null || true
   L "CarPlay Ultra: this iPhone did not offer it (paired in Classic before) - asking the driver to pair it again"
   driver_popup "CarPlay Ultra: pair the iPhone again" "On the iPhone open Settings, General, CarPlay, this car, Forget This Car. Then pair it again with mobile data on. Until then CarPlay stays in Classic."
 }
