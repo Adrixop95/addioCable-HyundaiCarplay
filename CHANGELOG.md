@@ -4,6 +4,29 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.74 — 2026-12-27 — Reverse Steering-Wheel Track Controls, Custom `MAP`/`NAV` & `MODE` Button Remapping, Direct CarPlay Maps/Music Triggers & Bundled `IONIQ Tools v2.8.40` (`ioniqApp#80`, `ioniqApp#81`)
+
+- **System-wide Reverse Steering-Wheel Track Controls (`ioniqApp#80`):**
+  - Live opt-in toggle (`IONIQ Control -> Vehicle & Controls` or standalone USB markers `swrc-swap-on` / `swrc-swap-off`) reverses the steering-wheel track rocker so **Up = Next Track / Fast-Forward** and **Down = Previous Track / Rewind** everywhere — Wireless & Wired CarPlay, Android Auto, Bluetooth audio, Radio, and USB media — taking effect in under 500 ms with no reboot.
+- **Custom Physical `MAP`/`NAV` & Steering-Wheel `MODE` Button Remapping + Direct CarPlay Maps / Music / Climate Targets (`ioniqApp#81`):**
+  - When enabled in `IONIQ Tools`, pressing the console **`MAP` / `NAV`** button or steering-wheel **`MODE`** button is cleanly intercepted at the head unit's serial boundary — preventing stock Navigation from flashing or the audio source from switching away — and routed directly to your chosen target, including **CarPlay Maps** (follows your iPhone's Default Navigation App on iOS 18.4+ EU: Apple Maps, Google Maps, or Waze), **CarPlay Music / Now Playing**, or Hyundai's native **Climate** screen.
+- **Bundled [`IONIQ Tools v2.8.40`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.40) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Ships full 9-language UI & backend support for **Reverse Steering-Wheel Track Controls**, unified 4-button remapping across Console `★`, Wheel `★`, Console `MAP`/`NAV`, and Wheel `MODE`, plus the native Hyundai Climate (`AppId 470`) target.
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniq5-mods/iap2-bridge/hudshim/hudshim.c`, `build/iap2-bridge/build_hudshim_zig.sh`, `usb-control/payload.sh` (`983d97b`):
+  - Adds `EXPORT ssize_t read()` interposer on `/dev/ttyS1` inside `micommanager_userspace` with 500 ms monotonic-cached flags (`swrc_swap` `/rw_data/{ioniqapp,om/iap2}/swrc_swap`, `mapkey_mode`, `modekey_mode`, disabled by `/run/iap2bt/hudshim.off`) and a zero-overhead pass-through fast path when all three are off.
+  - Reassembles split MICOM UART RX frames (`AA <cat> <op> <len> <payload> <xor>`, XOR == `0`), swaps SWRC track bytes `0x08 <-> 0x09` (`0x8373`) across all press/release/long statuses with valid XOR recalculation, and drops configured `FrontPannel` `MAP`/`NAV` (`0x8370`, `0x12`/`0x15`, 2 B & 3 B) or `SWRC` `MODE` (`0x8373`, `0x01`) frames (never returning fake `0` EOF on `O_NONBLOCK`), emitting non-blocking `"map\n"` / `"mode\n"` to `/run/iap2bt/hwkey.fifo` on `status == 0x01`.
+  - Updates `build_hudshim_zig.sh` export gate to `hudshim_filter read write`, adds standalone `swrc-swap-on`/`swrc-swap-off` markers in `usb-control/payload.sh`, and adds both Linux pty tests (`hudshim/test/run.sh`) and portable RX unit tests (`tests/hudshim-keys.sh` in `.github/workflows/ci.yml`).
+- `vendor/cpaac.c`, `tests/screen-wanted.sh`, `third_party/ioniqapp.env` (`b09136f`):
+  - Generalizes `want_ask_url()` under recursive `g_sess_mu` and adds `poll_requi()` in `poll_screen_wanted()`/`cp_ctrl_thread` reading `/run/iap2bt/cpaac.requi` (allowlist `""`, `"maps:"`, `"music:"`, `"nowplaying:"`, `"phone:"`, 15 s TTL queue while wireless session connects, wired sessions untouched; +7 unit tests in `tests/screen-wanted.sh`).
+  - Pins `IONIQAPP_VERSION=v2.8.40` (`255fe24141cecd42d04bb364d7609abc9c158c6f`).
+</details>
+
+---
+
 ## v1.2.73 — 2026-12-27 — Apple Maps EV Routing Automatic Battery Preconditioning, AIO `ioniqapp.service` Safeguard, Session-Isolated Focus Tracking & Bundled `IONIQ Tools v2.8.39` (`#140`, `#144`)
 
 - **Automatic EV Battery Preconditioning via Apple Maps EV Routing (`#140`):**
