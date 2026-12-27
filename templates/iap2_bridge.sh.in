@@ -178,8 +178,19 @@ usb_wifi_failed(){
   L "USB Wi-Fi: the adapter is connected but did not start - unplug it and plug it back in, or connect it through a USB hub (needed on the Kia EV6)"
   [ -e "$R/usb-failed-popup" ] && return 0
   mkdir -p "$R" 2>/dev/null; : > "$R/usb-failed-popup"
-  _t="Wi-Fi adapter did not start"
-  _b="Wireless projection needs it. Unplug the adapter and plug it back in, or connect it through a USB hub (needed on the Kia EV6)."
+  driver_popup "Wi-Fi adapter did not start" "Wireless projection needs it. Unplug the adapter and plug it back in, or connect it through a USB hub (needed on the Kia EV6)."
+}
+# An iPhone that was first paired in Classic does not offer uiSync, so CarPlay Ultra silently stays
+# Classic (the shim then leaves cpaac.ultra.repair). Say it once each time Ultra is chosen.
+ultra_repair_hint(){
+  [ -e "$R/cpaac.ultra.repair" ] && [ -f "$OM/iap2/vs_ultra" ] || return 0
+  [ "$OM/iap2/ultra_repair_told" -nt "$OM/iap2/vs_ultra" ] && return 0
+  : > "$OM/iap2/ultra_repair_told"
+  L "CarPlay Ultra: this iPhone did not offer it (paired in Classic before) - asking the driver to pair it again"
+  driver_popup "CarPlay Ultra: pair the iPhone again" "On the iPhone open Settings, General, CarPlay, this car, Forget This Car. Then pair it again with mobile data on. Until then CarPlay stays in Classic."
+}
+driver_popup(){   # <title> <text>: in the background, so that nothing waits for it
+  _t=$1; _b=$2
   if [ -x /rw_data/ioniqapp/bin/ioniq-popup.sh ]; then
     ( sh /rw_data/ioniqapp/bin/ioniq-popup.sh "$_t" "$_b" 15000 >/dev/null 2>&1 & )
   elif [ -f "$OM/om_popup.sh" ]; then
@@ -1060,6 +1071,7 @@ ap_keeper(){
       cap_log "$APLOG" 2097152 1048576
       cap_log "$BLOG" 4194304 1048576
     fi
+    ultra_repair_hint
     if [ -d "$USB_WIFI" ] && ! usb_active; then
       L "USB radio lost; stopping AP keeper"
       return 1
