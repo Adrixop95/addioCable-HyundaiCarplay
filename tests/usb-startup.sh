@@ -72,6 +72,7 @@ restart_vbtd(){ :; }
 vbtd_patched(){ :; }
 start_iap2bt(){ echo bridge >> events; }
 boot_check(){ :; }
+hudshim_up(){ echo hudshim >> events; }
 start_ap_keeper(){ echo keeper >> events; }
 start_flight_watch(){ :; }
 usb_enter usbboot
@@ -81,6 +82,7 @@ for scenario in missing cancel duplicate late very_late no_ap no_dhcp delayed_dh
     for mode in carplay aa both; do
         rm -f adapter listening app sleeps om/iap2-usb-watch.log
         echo 0 > om/iap2/boot.trial
+        echo 1 > om/iap2/hudshim.trial
         : > events
         case "$scenario" in missing|cancel|late|very_late) ;; *) touch adapter ;; esac
         case "$scenario" in no_dhcp|delayed_dhcp) ;; *) touch listening ;; esac
@@ -95,7 +97,8 @@ for scenario in missing cancel duplicate late very_late no_ap no_dhcp delayed_dh
                 [ "$scenario" != missing ] || grep -q 'stopped watching at 60s' om/iap2-usb-watch.log ;;
             very_late:*) grep -q 'supported adapter present at 45s - starting' om/iap2-usb-watch.log
                [ "$rc" = 0 ]
-               [ "$(tr '\n' ' ' < events)" = 'load ap dhcp fifo audio bluetooth bridge keeper ' ] ;;
+               [ "$(tr '\n' ' ' < events)" = 'load ap dhcp fifo audio bluetooth bridge hudshim keeper ' ]
+               [ "$(cat om/iap2/hudshim.trial)" = 0 ] ;;
             waiting_unplug:*) [ "$rc" != 0 ] && [ ! -s events ] || exit 1 ;;
             dead_bridge:*) [ "$rc" != 0 ] && grep -q bridge events && ! grep -q keeper events && [ "$(cat om/iap2/boot.trial)" = 1 ] || exit 1
                 continue ;;
@@ -104,7 +107,8 @@ for scenario in missing cancel duplicate late very_late no_ap no_dhcp delayed_dh
             late_unplug:*|unplug:*) [ "$rc" != 0 ] && ! grep -Eq 'bluetooth|bridge|keeper' events || exit 1
                 continue ;;
             *) [ "$rc" = 0 ]
-               [ "$(tr '\n' ' ' < events)" = 'load ap dhcp fifo audio bluetooth bridge keeper ' ] ;;
+               [ "$(tr '\n' ' ' < events)" = 'load ap dhcp fifo audio bluetooth bridge hudshim keeper ' ]
+               [ "$(cat om/iap2/hudshim.trial)" = 0 ] ;;
         esac
         [ ! -d lock ]
         [ "$(cat om/iap2/boot.trial)" = 0 ]
@@ -122,12 +126,13 @@ setsid(){ echo "spawned $*" >> events; }
 usb_enter "$1"
 echo "returned early=$USB_EARLY" >> events
 SH
-for case in present absent bootrun wiredboot spi_nok; do
+for case in present absent bootrun wiredboot spi_nok hudshimearly hudshimwait; do
     : > events; rm -f adapter om/iap2/wiredboot om/iap2-usb-watch.log spi_nok
     case "$case" in present|bootrun|wiredboot|spi_nok) touch adapter ;; esac
     [ "$case" != wiredboot ] || touch om/iap2/wiredboot
     [ "$case" != spi_nok ] || touch spi_nok
-    mode=boot; [ "$case" != bootrun ] || mode=bootrun
+    mode=boot
+    case "$case" in bootrun|hudshimearly|hudshimwait) mode=$case ;; esac
     SPI_NOK_FILE=spi_nok sh boot.sh "$mode"
     sleep 0.3
     case "$case" in
@@ -137,11 +142,13 @@ for case in present absent bootrun wiredboot spi_nok; do
                  [ "$(grep -c tick events)" = 3 ]
                  grep -q 'background watcher takes over' om/iap2-usb-watch.log ;;
         bootrun) grep -qx 'returned early=1' events ;;
+        hudshimearly|hudshimwait)
+                 grep -qx 'returned early=0' events && ! grep -q spawned events && [ ! -d lock ] ;;
         wiredboot|spi_nok) ! grep -q returned events && ! grep -q spawned events && [ ! -e om/iap2-usb-watch.log ] ;;
     esac
 done
 rm -f om/iap2/wiredboot spi_nok
-echo 'USB boot path checks passed (5 cases)'
+echo 'USB boot path checks passed (7 cases)'
 # No adapter at all (#99): one pop-up per install after a minute, none before the session bus is up,
 # none for two adapters, and again after a new install or a pop-up that failed.
 sed 's|/rw_data/ioniqapp/bin/ioniq-popup.sh|popup.sh|g' coordinator > tell

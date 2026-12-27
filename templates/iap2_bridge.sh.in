@@ -2832,8 +2832,8 @@ connect_early=20"
     trial_write "$TRIAL" 0; rm -f "$TRIAL.failed"
     [ -f "$OM/iap2/hudshim.trial" ] && trial_write "$OM/iap2/hudshim.trial" 0
     L "came up: start at boot OK (trial reset)"
-    if [ "${USB_EARLY:-0}" = 1 ]; then start_ap_keeper   # restarts the AP if the USB radio drops
-    else hudshim_up; fi
+    hudshim_up
+    if [ "${USB_EARLY:-0}" = 1 ]; then start_ap_keeper; fi   # restarts the AP if the USB radio drops
     lane_send
     ap_on_air && { sed '/^connect_early=/d' "$CONF" > "$CONF.save" && mv "$CONF.save" "$CONF"; boot_cache_save; }
   else

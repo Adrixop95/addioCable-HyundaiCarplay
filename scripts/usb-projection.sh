@@ -51,7 +51,7 @@ usb_enabled(){
 
 usb_enter(){
     case "$1" in
-        hudshimearly|hudshimwait) exit 0 ;;
+        hudshimearly|hudshimwait) return 0 ;;
         boot)
             # After a warm Linux /sbin/reboot, esinit times out waiting for MICOM SPI
             # (/tmp/spi_validation_NOK, pcb_version=0) and micommanager resets the SoC into the
@@ -221,6 +221,10 @@ usb_start(){
     start_iap2bt || return 1
     boot_check && usb_network_ready && usb_worker_alive pid run || return 1
     printf '0\n' > "$TRIAL.tmp" && sync 2>/dev/null && mv -f "$TRIAL.tmp" "$TRIAL" || echo 0 > "$TRIAL"
+    if [ -f "$OM/iap2/hudshim.trial" ]; then
+        printf '0\n' > "$OM/iap2/hudshim.trial.tmp" 2>/dev/null && mv -f "$OM/iap2/hudshim.trial.tmp" "$OM/iap2/hudshim.trial" 2>/dev/null || echo 0 > "$OM/iap2/hudshim.trial" 2>/dev/null || true
+    fi
+    hudshim_up
     rm -f "$OM/iap2/once"
     start_ap_keeper
     if [ -f "$OM/iap2/flight_on" ] || { command -v diag_wanted >/dev/null 2>&1 && diag_wanted; }; then
