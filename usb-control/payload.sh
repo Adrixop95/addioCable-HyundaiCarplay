@@ -1117,6 +1117,27 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 				log "deploy: cluster TBT filter staging FAILED - left off"
 			fi
 		fi
+		# AIO safeguard: if ioniqapp/payload.sh's earlier remount,rw hit a transient EBUSY
+		# (seen on 2023 EV6 GT), repair/confirm ioniqapp.service while / is rw here.
+		_iq_svc=""
+		if [ -f "$usb_root/ioniqapp/systemd/ioniqapp.service" ]; then
+			_iq_svc="$usb_root/ioniqapp/systemd/ioniqapp.service"
+		elif [ -f /rw_data/ioniqapp/systemd/ioniqapp.service ]; then
+			_iq_svc="/rw_data/ioniqapp/systemd/ioniqapp.service"
+		fi
+		if [ -n "$_iq_svc" ] && [ -d /rw_data/ioniqapp/bin ]; then
+			if ! cmp -s "$_iq_svc" /etc/systemd/system/ioniqapp.service 2>/dev/null || \
+			   [ ! -L /etc/systemd/system/multi-user.target.wants/ioniqapp.service ]; then
+				if cp "$_iq_svc" /etc/systemd/system/ioniqapp.service && \
+				   chmod 644 /etc/systemd/system/ioniqapp.service && \
+				   ln -sf ../ioniqapp.service /etc/systemd/system/multi-user.target.wants/ioniqapp.service; then
+					chsmack -a '_' /etc/systemd/system/ioniqapp.service 2>/dev/null || true
+					log "deploy: repaired/confirmed ioniqapp.service in AIO rootfs pass"
+				else
+					log "deploy: warning - failed repairing ioniqapp.service in AIO rootfs pass"
+				fi
+			fi
+		fi
 		sync 2>/dev/null || true
 		mount -o remount,ro / 2>/dev/null || true
 		systemctl daemon-reload 2>/dev/null || true
