@@ -1,8 +1,8 @@
 #!/bin/sh
 # tests/carplay-ie.sh - Verify Apple MFi Wireless CarPlay Vendor IE (OUI 00:A0:40) + IEEE 802.11u
 # Vehicular Interworking IE (0x6B = 6b:03:00:0a:01) generation across 5 GHz (0x0021), 2.4 GHz
-# (0x0022), Kia EV6 vs Hyundai IONIQ 6 sub-TLVs, saved boot-ap.conf upgrades, Broadcom AssocResp
-# add_ie 4 injection, no_cpie opt-out, and Android-Auto-only omission (#34).
+# (0x0022), Kia EV6 vs Hyundai IONIQ 6 sub-TLVs, saved boot-ap.conf upgrades, Broadcom OEM
+# SIOCDEVPRIVATE+1 batch `add_ie 0/1/2 00a040` injection, no_cpie opt-out, and AA-only omission (#34).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,7 +39,17 @@ R_() { :; }
 usb_mounts() { [ -z "$STICK" ] || echo "$STICK"; }
 ap_pids() { :; }
 ip() { :; }
-wl() { :; }
+WL_CALLS=$TMP/wlcmd.calls
+WL_FAIL=0
+wl() {
+  printf '%s\n' "CALL:$#" >> "$WL_CALLS"
+  for _a in "$@"; do printf '  ARG:%s\n' "$_a" >> "$WL_CALLS"; done
+  if [ "$WL_FAIL" = "1" ]; then
+    echo "wlcmd wlan0 'add_ie 0 00a040 <40B>' -> FAILED: ioctl: Invalid argument (os error 22)"
+    return 1
+  fi
+  return 0
+}
 wl_() { echo "ok"; }
 ap_start() { :; }
 wait_ap() { return 0; }
@@ -149,15 +159,29 @@ ap_up_saved || fail "ap_up_saved failed"
 grep -q '^ap_vendor_elements=6b03000a01dd' "$R/5g-wpa_ap.conf" || fail "ap_up_saved did not inject 5 GHz ap_vendor_elements"
 [ "$(grep -c '^ap_vendor_elements=' "$R/5g-wpa_ap.conf")" -eq 1 ] || fail "duplicate ap_vendor_elements lines"
 
-# --- 4. Broadcom chanim_apply injects AssocResp (pktflag 4) when Beacon/ProbeRsp already have 00:a0:40 ---
+# --- 4. Broadcom chanim_apply injects OEM bcmdhd add_ie 0/1/2 00a040 via single wl --batch call ---
 export MOCK_WL_CALLS=$TMP/wl.calls MOCK_VNDR_OUT=$TMP/vndr.out
-echo "00:a0:40 present in beacon/prbrsp" > "$MOCK_VNDR_OUT"
-: > "$MOCK_WL_CALLS"; : > "$LOG"
+: > "$MOCK_WL_CALLS"; : > "$WL_CALLS"; : > "$LOG"
 chanim_apply
 radio_report
-grep -q 'add_ie 4 [0-9][0-9]* 00:A0:40 00020021' "$MOCK_WL_CALLS" || fail "expected add_ie 4 for AssocResp: $(cat "$MOCK_WL_CALLS")"
-grep -q 'carplay_ie: 802.11u vehicular (6b03000a01) + Apple CarPlay (00:A0:40, flags=0x0021(5G), mfg=Hyundai' "$LOG" || fail "missing carplay_ie log"
+[ "$(grep -c '^CALL:' "$WL_CALLS")" -eq 1 ] || fail "expected single wl --batch invocation: $(cat "$WL_CALLS")"
+grep -q '^  ARG:--batch$' "$WL_CALLS" || fail "missing --batch flag: $(cat "$WL_CALLS")"
+grep -q '^  ARG:?SETROAMMODE 1$' "$WL_CALLS" || fail "missing ?SETROAMMODE 1: $(cat "$WL_CALLS")"
+for _pf in 0 1 2; do
+  grep -q "^  ARG:?del_ie $_pf 00a040 00020021" "$WL_CALLS" || fail "missing ?del_ie $_pf 00a040: $(cat "$WL_CALLS")"
+  grep -q "^  ARG:add_ie $_pf 00a040 00020021" "$WL_CALLS" || fail "missing add_ie $_pf 00a040: $(cat "$WL_CALLS")"
+done
+! grep -qE 'add_ie|del_ie|vndr_ie' "$MOCK_WL_CALLS" || fail "unexpected /usr/sbin/wl vndr_ie/add_ie call: $(cat "$MOCK_WL_CALLS")"
+grep -q 'carplay_ie: 802.11u vehicular (6b03000a01) + Apple CarPlay (00:A0:40, flags=0x0021(5G), mfg=Hyundai.*ie_ioctl=ok)' "$LOG" || fail "missing carplay_ie ie_ioctl=ok log: $(cat "$LOG")"
 ! grep -qiE 'aabbcc123456|a4c3f0445566' "$LOG" || fail "raw MAC leaked into boot log"
+
+# Failure path logs redacted errno without leaking MACs
+WL_FAIL=1; : > "$LOG"
+chanim_apply
+radio_report
+WL_FAIL=0
+grep -q 'ie_ioctl=fail(add_ie 0 00a040 <40B>: ioctl: Invalid argument (os error 22))' "$LOG" || fail "missing redacted failure in radio_report: $(cat "$LOG")"
+! grep -qiE 'aabbcc123456|a4c3f0445566' "$LOG" || fail "raw MAC leaked on failure"
 
 # --- 5. Opt-out marker (no_cpie) and Android-Auto-only mode omit ap_vendor_elements ---
 : > "$OM/iap2/no_cpie"

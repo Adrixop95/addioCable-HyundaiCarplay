@@ -932,13 +932,39 @@ wl_(){
   fi
 }
 chanim_apply(){
-  _cp_sub=""
+  _cp_sub=""; _cp_ie_st=""
   [ ! -d "$USB_WIFI" ] || return 0   # the wl / bcmdhd tuning below is Broadcom-only
   _wln=$(wl_native_bin || true)
   # Re-apply low-latency SoftAP tuning AFTER wpa_supplicant brings wlan0 up, because dhd_open ->
   # dhd_preinit_ioctls resets ampdu_ba_wsize=64, ampdu_mpdu=48, ampdu_release=32, txbf=1, and leaves
   # roam_off=0 on primary wlan0 (#34). Applying here takes effect before the phone associates/ADDBAs.
-  wl "SETROAMMODE 1" >/dev/null 2>&1 || true
+  if cpie_wanted; then
+    on_5g && _cp_is5=1 || _cp_is5=0
+    # ap_up_saved has just built the same element for the beacon: 30 processes less
+    case "${_ve_is5:-}:${_ves:-}" in
+      "$_cp_is5":6b03000a01dd??00a040?*) _cp_sub=${_ves#6b03000a01dd??00a040} ;;
+      *) _cp_sub=$(carplay_ie_subtlvs "$_cp_is5") ;;
+    esac
+  fi
+  if [ -n "$_cp_sub" ]; then
+    _cp_len=$(( 3 + ${#_cp_sub} / 2 ))
+    # Inject 00:A0:40 via LG's exact OEM bcmdhd.ko kernel path (SIOCDEVPRIVATE+1 "add_ie <0|1|2>
+    # 00a040 <subtlvs>" -> wl_android_add_vendor_ie -> wldev_iovar_setbuf("ie", ...)) for Beacon (0),
+    # ProbeResp (1), and AssocResp (2) in one socket/fork; bcmdhd's wl_cfg80211_set_ies ignores
+    # beacon->beacon_ies and never sets AssocResp, while /usr/sbin/wl add_ie uses "vndr_ie" (#34).
+    if _cp_ie_out=$(wl --batch \
+      "?SETROAMMODE 1" \
+      "?del_ie 0 00a040 $_cp_sub" "add_ie 0 00a040 $_cp_sub" \
+      "?del_ie 1 00a040 $_cp_sub" "add_ie 1 00a040 $_cp_sub" \
+      "?del_ie 2 00a040 $_cp_sub" "add_ie 2 00a040 $_cp_sub"); then
+      _cp_ie_st="ok"
+    else
+      _cp_ie_err=$(printf '%s\n' "$_cp_ie_out" | grep ' -> FAILED:' | head -1 | sed "s/.*'\\([^']*\\)' -> FAILED: /\\1: /")
+      _cp_ie_st="fail(${_cp_ie_err:-rc})"
+    fi
+  else
+    wl "SETROAMMODE 1" >/dev/null 2>&1 || true
+  fi
   if [ -n "$_wln" ]; then
     "$_wln" -i wlan0 mpc 0 >/dev/null 2>&1 || true
     "$_wln" -i wlan0 PM 0 >/dev/null 2>&1 || true
@@ -961,25 +987,6 @@ chanim_apply(){
       fi
       "$_wln" -i wlan0 roam_off 1 >/dev/null 2>&1 || true
     fi
-    if cpie_wanted; then
-      on_5g && _cp_is5=1 || _cp_is5=0
-      # ap_up_saved has just built the same element for the beacon: 30 processes less
-      case "${_ve_is5:-}:${_ves:-}" in
-        "$_cp_is5":6b03000a01dd??00a040?*) _cp_sub=${_ves#6b03000a01dd??00a040} ;;
-        *) _cp_sub=$(carplay_ie_subtlvs "$_cp_is5") ;;
-      esac
-      if [ -n "$_cp_sub" ]; then
-        _cp_len=$(( 3 + ${#_cp_sub} / 2 ))
-        _vie=$("$_wln" -i wlan0 vndr_ie 2>/dev/null || true)
-        if printf '%s' "$_vie" | grep -qi '00:a0:40'; then
-          "$_wln" -i wlan0 del_ie 4 "$_cp_len" 00:A0:40 "$_cp_sub" >/dev/null 2>&1 || true
-          "$_wln" -i wlan0 add_ie 4 "$_cp_len" 00:A0:40 "$_cp_sub" >/dev/null 2>&1 || true
-        else
-          "$_wln" -i wlan0 del_ie 7 "$_cp_len" 00:A0:40 "$_cp_sub" >/dev/null 2>&1 || true
-          "$_wln" -i wlan0 add_ie 7 "$_cp_len" 00:A0:40 "$_cp_sub" >/dev/null 2>&1 || true
-        fi
-      fi
-    fi
   fi
   if chanim_wanted; then
     if [ -n "$_wln" ]; then
@@ -995,12 +1002,9 @@ radio_report(){
   L "power save: $(iw dev wlan0 get power_save 2>&1 | tr '\n' ' ')"
   [ ! -d "$USB_WIFI" ] || return 0
   if [ -n "${_cp_sub:-}" ]; then
-    _wln=${_wln:-$(wl_native_bin || true)}
-    _hw_cpie=no
-    [ -n "$_wln" ] && "$_wln" -i wlan0 vndr_ie 2>/dev/null | grep -qi '00:a0:40' && _hw_cpie=yes
     carplay_ie_meta
     [ "$_cp_is5" = "1" ] && _cp_fl="0x0021(5G)" || _cp_fl="0x0022(2.4G)"
-    L "carplay_ie: 802.11u vehicular (6b03000a01) + Apple CarPlay (00:A0:40, flags=$_cp_fl, mfg=$_cp_mfg, model='$_cp_model', len=$_cp_len, hw_vndr_ie=$_hw_cpie)"
+    L "carplay_ie: 802.11u vehicular (6b03000a01) + Apple CarPlay (00:A0:40, flags=$_cp_fl, mfg=$_cp_mfg, model='$_cp_model', len=$_cp_len, ie_ioctl=${_cp_ie_st:-none})"
   fi
   chanim_wanted && L "CIM after: chanim_mode $(wl_ chanim_mode) / chanspec $(wl_ chanspec)"
   return 0
@@ -1091,8 +1095,8 @@ ap_keeper(){
         dhcp_up
         ap_creds
         write_aa_env
-        ap_ready_set
         chanim_apply
+        ap_ready_set
         radio_report
         fails=0; _on_air=1
       else

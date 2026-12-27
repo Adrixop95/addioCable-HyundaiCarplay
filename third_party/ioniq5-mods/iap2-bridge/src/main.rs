@@ -4633,12 +4633,41 @@ async fn main() {
     }
     if mode == "wlcmd" {
         let iface = args.get(2).map(String::as_str).unwrap_or("wlan0");
-        let cmd = args[3.min(args.len())..].join(" ");
-        match wlcmd::run(iface, &cmd) {
-            Ok((rc, reply)) => println!("wlcmd {iface} '{cmd}' -> rc={rc} reply='{reply}'"),
-            Err(e) => {
-                println!("wlcmd {iface} '{cmd}' -> FAILED: {e}");
-                std::process::exit(1);
+        if args.get(3).map(String::as_str) == Some("--batch") {
+            let cmds: Vec<&str> = args[4.min(args.len())..].iter().map(String::as_str).collect();
+            match wlcmd::run_batch(iface, &cmds) {
+                Ok(items) => {
+                    for it in &items {
+                        let shown = wlcmd::redact_cmd_for_log(&it.cmd);
+                        match &it.result {
+                            Ok((rc, reply)) => {
+                                println!("wlcmd {iface} '{shown}' -> rc={rc} reply='{reply}'");
+                            }
+                            Err(e) => {
+                                let tag = if it.optional { "OPTIONAL_FAILED" } else { "FAILED" };
+                                println!("wlcmd {iface} '{shown}' -> {tag}: {e}");
+                            }
+                        }
+                    }
+                    let rc = wlcmd::batch_exit_code(&items);
+                    if rc != 0 {
+                        std::process::exit(rc);
+                    }
+                }
+                Err(e) => {
+                    println!("wlcmd {iface} --batch -> FAILED: {e}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            let cmd = args[3.min(args.len())..].join(" ");
+            let shown = wlcmd::redact_cmd_for_log(&cmd);
+            match wlcmd::run(iface, &cmd) {
+                Ok((rc, reply)) => println!("wlcmd {iface} '{shown}' -> rc={rc} reply='{reply}'"),
+                Err(e) => {
+                    println!("wlcmd {iface} '{shown}' -> FAILED: {e}");
+                    std::process::exit(1);
+                }
             }
         }
         return;
