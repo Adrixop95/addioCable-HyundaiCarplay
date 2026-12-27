@@ -138,7 +138,9 @@ if [ "$SKIP_WIFI" = "0" ]; then
 				"$VBTD63_SHA_260128") ;;
 				"$VBTD63_SHA_260820")
 					_iap2bt="$(dirname "$0")/../iap2/iap2bt"
-					if [ -z "$ROOT" ] || [ -f "$_iap2bt" ]; then
+					if [ "${PREFLIGHT_PROBE_ONLY:-0}" = "1" ] && [ ! -f "$_iap2bt" ]; then
+						say "vbtd-63: known 260820 sha verified (probe-only; ELF anchor check runs on install)"
+					elif [ -z "$ROOT" ] || [ -f "$_iap2bt" ]; then
 						[ -f "$_iap2bt" ] || fail "iap2bt missing on USB stick for vbtd-63 verify"
 						# FAT32 / Tuxera texfat mounts USB sticks at /media/usb/* without +x / exec permission (#49):
 						# stage iap2bt into /tmp (tmpfs) and chmod 755 before running `patch-vbtd --verify`.

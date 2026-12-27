@@ -51,4 +51,44 @@ if USB_WIFI="$tmp/usb-wifi" sh -c '
     echo "ap_on_air accepted mismatched USB Wi-Fi frequency" >&2
     exit 1
 fi
+# EV6 260820 vbtd-63 standalone USB-WiFi-Probe (no iap2/iap2bt on stick, ioniqApp#61):
+# PREFLIGHT_PROBE_ONLY=1 passes on known 260820 sha without iap2/iap2bt, while normal deploy
+# (unset PREFLIGHT_PROBE_ONLY on real-car empty ROOT) still fails closed if iap2/iap2bt is absent.
+pr="$tmp/probe-ev6"
+mkdir -p "$pr/bin" "$pr/scripts" "$pr/iap2/usb-wifi" "$pr/app/bin" "$pr/app/lib" "$pr/rw_data" "$pr/tmp"
+pr=$(cd "$pr" && pwd -P)
+cp scripts/preflight.sh "$pr/scripts/"
+cp scripts/probe-usb-wifi.sh "$pr/payload.sh"
+cat > "$pr/iap2/usb-wifi/usb-wifi.sh" <<'SH'
+#!/bin/sh
+case "$1" in
+  verify|check) echo "verified 2357:012e 88x2bu"; exit 0 ;;
+  status) echo "2357:012e 88x2bu"; exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+touch "$pr/app/bin/vbtd-51" "$pr/app/bin/vbtd-63" "$pr/app/lib/libCarPlayAppFramework.so"
+ln -s "$pr/app/bin/vbtd-63" "$pr/tmp/vbtd"
+cat > "$pr/bin/sha256sum" <<'SH'
+#!/bin/sh
+case "$1" in
+  */vbtd-51) echo "36276845dce4d3ff0e7236d30b6e011762f57a3333e22708b37ada248b630b16" ;;
+  */vbtd-63) echo "8de06ef7039c7d48c824419df20448e328525ef50f3ecd34b3bd348cbd5ae75b" ;;
+  */libCarPlayAppFramework.so) echo "ac95ce65edf575d278f8d89ba4b7d054da28b623d83ccc6c745d489288fd1793" ;;
+  *) echo "0000000000000000000000000000000000000000000000000000000000000000" ;;
+esac
+SH
+chmod +x "$pr/bin/sha256sum"
+PATH="$pr/bin:$PATH" ROOT_PREFIX="$pr" sh "$pr/payload.sh" "$pr"
+grep -q 'vbtd-63: known 260820 sha verified (probe-only; ELF anchor check runs on install)' "$pr/USB-WIFI.log"
+grep -q 'OK: supported' "$pr/USB-WIFI.log"
+! grep -q 'Installation refused' "$pr/USB-WIFI.log"
+sed 's/elif \[ -z "\$ROOT" \] || \[ -f "\$_iap2bt" \]; then/elif true; then/' "$pr/scripts/preflight.sh" > "$pr/scripts/preflight-realcar.sh"
+if PATH="$pr/bin:$PATH" ROOT_PREFIX="$pr" sh "$pr/scripts/preflight-realcar.sh" > "$pr/deploy.out" 2>&1; then
+    echo "deploy preflight without iap2bt unexpectedly succeeded on EV6 260820" >&2
+    exit 1
+fi
+grep -q 'iap2bt missing on USB stick for vbtd-63 verify' "$pr/deploy.out"
+PATH="$pr/bin:$PATH" ROOT_PREFIX="$pr" PREFLIGHT_PROBE_ONLY=1 sh "$pr/scripts/preflight-realcar.sh" > "$pr/probe.out" 2>&1
+grep -q 'OK: supported' "$pr/probe.out"
 echo "USB adapter failure message checks passed"

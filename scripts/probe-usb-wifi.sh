@@ -9,7 +9,7 @@ root=${1:-}
     echo "Bluetooth target: $(readlink -f /tmp/vbtd 2>/dev/null)"
     sh "$root/iap2/usb-wifi/usb-wifi.sh" check || echo "USB Wi-Fi check failed"
     echo "Installer compatibility (read only)"
-    sh "$root/scripts/preflight.sh" || echo "Installation refused"
+    PREFLIGHT_PROBE_ONLY=1 sh "$root/scripts/preflight.sh" || echo "Installation refused"
     echo "probe_complete=1"
 } > "$root/USB-WIFI.log" 2>&1
 sync 2>/dev/null || true

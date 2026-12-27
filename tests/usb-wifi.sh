@@ -128,6 +128,29 @@ BT63_HASH=8de06ef7039c7d48c824419df20448e328525ef50f3ecd34b3bd348cbd5ae75b \
 refuse sh scripts/preflight.sh
 grep -q 'failed ELF patch anchor verification' result
 rm -f iap2/iap2bt
+# Standalone USB-WiFi-Probe (no iap2/iap2bt on stick) on EV6 260820 vbtd-63: probe-only passes,
+# while normal deploy (real-car empty ROOT / unset PREFLIGHT_PROBE_ONLY) still fails closed.
+BT_HASH=36276845dce4d3ff0e7236d30b6e011762f57a3333e22708b37ada248b630b16 \
+FW_HASH=ac95ce65edf575d278f8d89ba4b7d054da28b623d83ccc6c745d489288fd1793 \
+BT63_HASH=8de06ef7039c7d48c824419df20448e328525ef50f3ecd34b3bd348cbd5ae75b \
+sh payload.sh "$PWD"
+grep -q 'vbtd-63: known 260820 sha verified (probe-only; ELF anchor check runs on install)' USB-WIFI.log
+grep -q 'OK: supported' USB-WIFI.log
+! grep -q 'Installation refused' USB-WIFI.log
+# Simulate real-car ROOT="" condition on the elif branch: deploy without iap2bt must still fail closed,
+# whereas PREFLIGHT_PROBE_ONLY=1 takes the probe-only branch and succeeds.
+sed 's/elif \[ -z "\$ROOT" \] || \[ -f "\$_iap2bt" \]; then/elif true; then/' scripts/preflight.sh > scripts/preflight-realcar.sh
+BT_HASH=36276845dce4d3ff0e7236d30b6e011762f57a3333e22708b37ada248b630b16 \
+FW_HASH=ac95ce65edf575d278f8d89ba4b7d054da28b623d83ccc6c745d489288fd1793 \
+BT63_HASH=8de06ef7039c7d48c824419df20448e328525ef50f3ecd34b3bd348cbd5ae75b \
+refuse sh scripts/preflight-realcar.sh
+grep -q 'iap2bt missing on USB stick for vbtd-63 verify' result
+PREFLIGHT_PROBE_ONLY=1 \
+BT_HASH=36276845dce4d3ff0e7236d30b6e011762f57a3333e22708b37ada248b630b16 \
+FW_HASH=ac95ce65edf575d278f8d89ba4b7d054da28b623d83ccc6c745d489288fd1793 \
+BT63_HASH=8de06ef7039c7d48c824419df20448e328525ef50f3ecd34b3bd348cbd5ae75b \
+sh scripts/preflight-realcar.sh > report && grep -q 'OK: supported' report
+rm -f scripts/preflight-realcar.sh USB-WIFI.log
 rm -f tmp/vbtd; : > tmp/vbtd
 mkdir -p rw_data/om/iap2
 echo 1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff > rw_data/om/iap2/vbtd63-patched.sha
