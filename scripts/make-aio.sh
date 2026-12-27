@@ -159,7 +159,7 @@ HOW TO INSTALL OR UPDATE (NO COMPUTER TOOLS NEEDED):
        directly on the USB drive (for example E:\\payload.sh), NOT in a subfolder!
   2. In your car (parked, car ON in READY mode, screen finished loading):
      Plug the USB stick into the front USB data port.
-  3. Wait 15-30 seconds:
+  3. Wait 2-4 minutes. A message on the screen says that the installation is running:
      - Both packages verify your car and SHA-256 checksums before installing.
      - Once installed, the screen reboots automatically.
   4. Unplug the USB stick while the screen restarts (Hyundai logo).
