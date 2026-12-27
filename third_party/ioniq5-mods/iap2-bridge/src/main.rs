@@ -983,6 +983,52 @@ async fn ensure_vbtd_autoconnect_paused(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BtAutoSignalAction {
+    Ignore,
+    RePauseAndStop,
+    AbortPaging { also_disable_autoconnectable: bool },
+}
+
+fn decide_bt_autoconnect_signal(
+    sig: &vbtd::AutoConnectSignal,
+    projection_active: bool,
+    autopause_disabled: bool,
+    already_paused: bool,
+    adapters: &[vbtd::Obj],
+) -> BtAutoSignalAction {
+    if !projection_active || autopause_disabled || !sig.value {
+        return BtAutoSignalAction::Ignore;
+    }
+    if !adapters.is_empty()
+        && !sig.path.is_empty()
+        && !adapters.iter().any(|a| a.path == sig.path)
+    {
+        return BtAutoSignalAction::Ignore;
+    }
+    match sig.kind {
+        vbtd::AutoConnectSignalKind::AutoConnectableChanged => BtAutoSignalAction::RePauseAndStop,
+        vbtd::AutoConnectSignalKind::AutoConnectingChanged => {
+            BtAutoSignalAction::AbortPaging { also_disable_autoconnectable: !already_paused }
+        }
+    }
+}
+
+async fn next_bt_auto_signal(
+    rx: &mut Option<mpsc::UnboundedReceiver<vbtd::AutoConnectSignal>>,
+) -> Option<vbtd::AutoConnectSignal> {
+    match rx.as_mut() {
+        Some(r) => {
+            let v = r.recv().await;
+            if v.is_none() {
+                *rx = None;
+            }
+            v
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// Returns `Some(true)` only when a `Device` is BOTH bonded (`Paired != false`) and BT-connected,
 /// so `connect_after_bt=1` never fires `ConnectSPP` mid-PIN-exchange on a phone being paired.
 async fn device_ready_for_auto_spp(conn: &Connection, d: &vbtd::Obj) -> Option<bool> {
@@ -2063,6 +2109,20 @@ async fn run(mut c: conf::Conf) {
     let mut precond = precond::Precond::default();
     let mut hud_tick = tokio::time::interval(Duration::from_millis(200));
     hud_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut bt_auto_rx = match vbtd::spawn_autoconnect_watcher(&conn).await {
+        Ok(rx) => {
+            log!(
+                "vbtd: subscribed to {} & {} signals (real-time BT page guard)",
+                vbtd::SIG_AUTOCONNECTABLE_CHANGED,
+                vbtd::SIG_AUTOCONNECTING_CHANGED
+            );
+            Some(rx)
+        }
+        Err(e) => {
+            log!("vbtd: auto-connect signal watcher unavailable ({e}) - falling back to periodic guard");
+            None
+        }
+    };
 
     loop {
         let bt_idle = tun.is_none()
@@ -2105,6 +2165,57 @@ async fn run(mut c: conf::Conf) {
                 .await;
                 state("shutdown");
                 return;
+            }
+            Some(sig) = next_bt_auto_signal(&mut bt_auto_rx) => {
+                match decide_bt_autoconnect_signal(
+                    &sig,
+                    tun.is_some() || aa_was_active,
+                    bt_autopause_disabled(),
+                    vbtd_autoconnect_paused,
+                    &adapters,
+                ) {
+                    BtAutoSignalAction::Ignore => {}
+                    BtAutoSignalAction::RePauseAndStop => {
+                        log!(
+                            "vbtd: {}(true) on {} during active wireless projection - cancelling 10 ms BT page timer immediately",
+                            vbtd::SIG_AUTOCONNECTABLE_CHANGED,
+                            sig.path
+                        );
+                        vbtd_autoconnect_paused = false;
+                        set_vbtd_autoconnect_paused(
+                            &conn,
+                            &adapters,
+                            &mut vbtd_autoconnect_paused,
+                            true,
+                            "D-Bus onAutoConnectableAttributeChanged(true)",
+                        )
+                        .await;
+                    }
+                    BtAutoSignalAction::AbortPaging { also_disable_autoconnectable } => {
+                        log!(
+                            "vbtd: {}(true) on {} during active wireless projection - aborting in-flight BT page immediately",
+                            vbtd::SIG_AUTOCONNECTING_CHANGED,
+                            sig.path
+                        );
+                        for a in adapters.iter().filter(|o| o.has("StartAutoConnect")) {
+                            let r = vbtd::call_i32(&conn, a, "StartAutoConnect", &(0u32,)).await;
+                            log!(
+                                "vbtd: StartAutoConnect(0/stop) on {} (D-Bus onAutoConnectingAttributeChanged(true)): {r:?}",
+                                a.path
+                            );
+                        }
+                        if also_disable_autoconnectable {
+                            set_vbtd_autoconnect_paused(
+                                &conn,
+                                &adapters,
+                                &mut vbtd_autoconnect_paused,
+                                true,
+                                "D-Bus onAutoConnectingAttributeChanged(true)",
+                            )
+                            .await;
+                        }
+                    }
+                }
             }
             Some(rec) = rec_rx.recv() => {
                 if rec.event != 3 {
@@ -3121,6 +3232,12 @@ async fn run(mut c: conf::Conf) {
                                 }
                             }
                             if relisten.finish(&wanted) {
+                                if bt_auto_rx.is_none() {
+                                    if let Ok(rx) = vbtd::spawn_autoconnect_watcher(&conn).await {
+                                        log!("vbtd restart: re-subscribed to auto-connect signals");
+                                        bt_auto_rx = Some(rx);
+                                    }
+                                }
                                 if vbtd_autoconnect_paused {
                                     vbtd_autoconnect_paused = false;
                                     set_vbtd_autoconnect_paused(
@@ -4911,6 +5028,126 @@ mod tests {
         assert!(
             watch.observe(t, true, 1, 1, &states).is_some(),
             "Classic fallback session must schedule immediately after step-down cooldown"
+        );
+    }
+
+    #[test]
+    fn bt_autoconnect_signal_filter_prevents_feedback_and_cancels_10ms_timer() {
+        let adapter = crate::vbtd::Obj {
+            bus: ":1.12".into(),
+            path: "/lge1".into(),
+            iface: "org.bluez.Adapter.Adapter.v2_0".into(),
+            methods: vec![
+                "setAutoConnectableAttribute".into(),
+                "StartAutoConnect".into(),
+            ],
+        };
+        let adapters = [adapter];
+
+        let mk = |kind, path: &str, value| crate::vbtd::AutoConnectSignal {
+            kind,
+            path: path.into(),
+            value,
+        };
+
+        // Active projection: AutoConnectable(true) -> immediately re-pause & stop (cancels 10 ms timer)
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectableChanged, "/lge1", true),
+                true,
+                false,
+                true,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::RePauseAndStop
+        );
+
+        // False value must ALWAYS be ignored (zero RPCs -> impossible to feedback-loop)
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectableChanged, "/lge1", false),
+                true,
+                false,
+                true,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::Ignore
+        );
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectingChanged, "/lge1", false),
+                true,
+                false,
+                false,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::Ignore
+        );
+
+        // Active projection: AutoConnecting(true) -> abort paging immediately (+ disable if not paused)
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectingChanged, "/lge1", true),
+                true,
+                false,
+                true,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::AbortPaging { also_disable_autoconnectable: false }
+        );
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectingChanged, "/lge1", true),
+                true,
+                false,
+                false,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::AbortPaging { also_disable_autoconnectable: true }
+        );
+
+        // Idle (no projection) or disabled opt-out -> ignore
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectableChanged, "/lge1", true),
+                false,
+                false,
+                false,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::Ignore
+        );
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectableChanged, "/lge1", true),
+                true,
+                true,
+                true,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::Ignore
+        );
+
+        // Unknown adapter path ignored when adapters are known, accepted when list is empty
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectableChanged, "/other", true),
+                true,
+                false,
+                true,
+                &adapters,
+            ),
+            super::BtAutoSignalAction::Ignore
+        );
+        assert_eq!(
+            super::decide_bt_autoconnect_signal(
+                &mk(crate::vbtd::AutoConnectSignalKind::AutoConnectableChanged, "/lge1", true),
+                true,
+                false,
+                true,
+                &[],
+            ),
+            super::BtAutoSignalAction::RePauseAndStop
         );
     }
 }

@@ -15,11 +15,32 @@
 
 use std::time::Duration;
 
+use tokio::sync::mpsc;
 use zbus::Connection;
+use zbus::MatchRule;
+use zbus::Message;
+use zbus::MessageStream;
 use zbus::fdo::DBusProxy;
+use zbus::message::Type as MessageType;
 use zbus::names::BusName;
 
 const DBUS_RPC_TIMEOUT: Duration = Duration::from_millis(500);
+
+pub const SIG_AUTOCONNECTABLE_CHANGED: &str = "onAutoConnectableAttributeChanged";
+pub const SIG_AUTOCONNECTING_CHANGED: &str = "onAutoConnectingAttributeChanged";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoConnectSignalKind {
+    AutoConnectableChanged,
+    AutoConnectingChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoConnectSignal {
+    pub kind: AutoConnectSignalKind,
+    pub path: String,
+    pub value: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct Obj {
@@ -270,6 +291,90 @@ pub async fn attr_u16(conn: &Connection, o: &Obj, method: &str) -> Option<u16> {
     reply.body().deserialize::<u16>().ok()
 }
 
+pub(crate) fn parse_autoconnect_signal(msg: &Message) -> Option<AutoConnectSignal> {
+    let hdr = msg.header();
+    if hdr.message_type() != MessageType::Signal {
+        return None;
+    }
+    let kind = match hdr.member()?.as_str() {
+        SIG_AUTOCONNECTABLE_CHANGED => AutoConnectSignalKind::AutoConnectableChanged,
+        SIG_AUTOCONNECTING_CHANGED => AutoConnectSignalKind::AutoConnectingChanged,
+        _ => return None,
+    };
+    let path = hdr.path().map(|p| p.as_str()).unwrap_or("").to_string();
+    let value = msg.body().deserialize::<bool>().ok()?;
+    Some(AutoConnectSignal { kind, path, value })
+}
+
+async fn stream_next<S: std::marker::Unpin + zbus::export::futures_core::Stream>(
+    s: &mut S,
+) -> Option<S::Item> {
+    std::future::poll_fn(|cx| std::pin::Pin::new(&mut *s).poll_next(cx)).await
+}
+
+/// Subscribe to `vbtd`'s CommonAPI `onAutoConnectableAttributeChanged(b)` and
+/// `onAutoConnectingAttributeChanged(b)` D-Bus signals without hardcoding an interface version
+/// (matches `vbtd-51`, EV6 `vbtd-63`, and survives `vbtd` restarts on the same session bus).
+///
+/// Reacting via signal lets `iap2bt` call `setAutoConnectableAttribute(false)` within ~1-2 ms,
+/// cancelling `vbtd`'s 10 ms `VBTTimer` (`ConnectionStateManager::SetAutoConnectable`) before
+/// `TryConnect()` pages an absent phone over the shared Broadcom Wi-Fi/BT radio (#115, #34).
+pub async fn spawn_autoconnect_watcher(
+    conn: &Connection,
+) -> Result<mpsc::UnboundedReceiver<AutoConnectSignal>, String> {
+    let rule_connectable = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .member(SIG_AUTOCONNECTABLE_CHANGED)
+        .build()
+        .map_err(|e| format!("match rule ({SIG_AUTOCONNECTABLE_CHANGED}): {e}"))?;
+    let rule_connecting = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .member(SIG_AUTOCONNECTING_CHANGED)
+        .build()
+        .map_err(|e| format!("match rule ({SIG_AUTOCONNECTING_CHANGED}): {e}"))?;
+
+    let max_queued = std::num::NonZeroUsize::new(16);
+    let mut s_connectable = tokio::time::timeout(
+        DBUS_RPC_TIMEOUT,
+        MessageStream::for_match_rule(rule_connectable, conn, max_queued),
+    )
+    .await
+    .map_err(|_| format!("AddMatch ({SIG_AUTOCONNECTABLE_CHANGED}) timed out"))?
+    .map_err(|e| format!("AddMatch ({SIG_AUTOCONNECTABLE_CHANGED}): {e}"))?;
+
+    let mut s_connecting = tokio::time::timeout(
+        DBUS_RPC_TIMEOUT,
+        MessageStream::for_match_rule(rule_connecting, conn, max_queued),
+    )
+    .await
+    .map_err(|_| format!("AddMatch ({SIG_AUTOCONNECTING_CHANGED}) timed out"))?
+    .map_err(|e| format!("AddMatch ({SIG_AUTOCONNECTING_CHANGED}): {e}"))?;
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let tx2 = tx.clone();
+    tokio::spawn(async move {
+        while let Some(item) = stream_next(&mut s_connectable).await {
+            if let Ok(msg) = item
+                && let Some(sig) = parse_autoconnect_signal(&msg)
+                && tx.send(sig).is_err()
+            {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        while let Some(item) = stream_next(&mut s_connecting).await {
+            if let Ok(msg) = item
+                && let Some(sig) = parse_autoconnect_signal(&msg)
+                && tx2.send(sig).is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok(rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,7 +525,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_autoconnect_signal_accepts_both_signals_and_ignores_others() {
+        let m1 = Message::signal("/lge1", "org.bluez.Adapter.Adapter.v2_0", SIG_AUTOCONNECTABLE_CHANGED)
+            .build(&(true,))
+            .unwrap();
+        assert_eq!(
+            parse_autoconnect_signal(&m1),
+            Some(AutoConnectSignal {
+                kind: AutoConnectSignalKind::AutoConnectableChanged,
+                path: "/lge1".into(),
+                value: true,
+            })
+        );
+
+        // Version-agnostic (e.g. EV6 vbtd-63 or newer CommonAPI interface version)
+        let m2 = Message::signal("/lge1", "org.bluez.Adapter.Adapter.v3_0", SIG_AUTOCONNECTING_CHANGED)
+            .build(&(false,))
+            .unwrap();
+        assert_eq!(
+            parse_autoconnect_signal(&m2),
+            Some(AutoConnectSignal {
+                kind: AutoConnectSignalKind::AutoConnectingChanged,
+                path: "/lge1".into(),
+                value: false,
+            })
+        );
+
+        let unrelated = Message::signal("/lge1", "org.bluez.Adapter.Adapter.v2_0", "onDiscoverableAttributeChanged")
+            .build(&(true,))
+            .unwrap();
+        assert_eq!(parse_autoconnect_signal(&unrelated), None);
+
+        let bad_body = Message::signal("/lge1", "org.bluez.Adapter.Adapter.v2_0", SIG_AUTOCONNECTABLE_CHANGED)
+            .build(&("not-a-bool",))
+            .unwrap();
+        assert_eq!(parse_autoconnect_signal(&bad_body), None);
+    }
+
     async fn futures_next<S: std::marker::Unpin + zbus::export::futures_core::Stream>(s: &mut S) -> Option<S::Item> {
-        std::future::poll_fn(|cx| std::pin::Pin::new(&mut *s).poll_next(cx)).await
+        stream_next(s).await
     }
 }
