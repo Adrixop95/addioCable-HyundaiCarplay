@@ -2914,6 +2914,7 @@ EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 #define WANT_OLD_MS 11500.0
 #define WANT_AUTO_MS 300	/* by the times in the log; seen: 14 to 76 ms */
 #define WANT_TOLD_MS 8000.0	/* how long the screen says that the phone did not answer */
+#define LEFT_MS 3000.0	/* the phone may still have the screen for a moment after the driver opened something else */
 #define LOST_TOLD_MS 45000.0	/* a phone that is still there is back after 8 to 20 s */
 #define OPENING_FILE CPAAC_RUNDIR "/cpaac.opening"
 #define WANT_CHAIN 3
@@ -2930,8 +2931,14 @@ static struct {			/* only cp_ctrl_thread uses it */
 	int blind;		/* given up although the phone had the screen: no picture came */
 } g_want;
 static double g_lost_ms;	/* the session ended while the phone had the screen, 0 = it did not, or that is over */
+static struct {
+	double had;	/* when the phone was last seen with the screen, 0 = the driver has left CarPlay since */
+	double left;	/* when the driver opened something else during a session */
+	int linked;	/* a wireless session was there at the last look */
+	int meant;	/* we ended the session ourselves, for example for Android Auto; under g_sess_mu */
+} g_front;
 
-enum { WANT_NONE, WANT_CARPLAY, WANT_HOME, WANT_OTHER, WANT_ROLLBACK };
+enum { WANT_NONE, WANT_CARPLAY, WANT_HOME, WANT_CAMERA, WANT_OTHER, WANT_ROLLBACK };
 
 static int want_line(const char *s)
 {
@@ -2941,7 +2948,7 @@ static int want_line(const char *s)
 	p = strstr(p, "][");
 	if (!p) return WANT_NONE;
 	long app = strtol(p + 2, NULL, 10);
-	return app == 110 ? WANT_CARPLAY : app == 11 ? WANT_HOME : WANT_OTHER;
+	return app == 110 ? WANT_CARPLAY : app == 11 ? WANT_HOME : app == 12 || app == 25 ? WANT_CAMERA : WANT_OTHER;
 }
 
 /* "... | (2026-12-27)19:18:18.062 " -> ms of the day, -1 = no time in the line */
@@ -2970,10 +2977,15 @@ static void want_event(int e, double now, long at, int with_phone)
 		g_want.since = 0;
 		g_want.rolled = now;
 		g_want.rolled_at = at;
-	} else if (e == WANT_OTHER || e == WANT_HOME) {
+	} else if (e == WANT_OTHER || e == WANT_HOME || e == WANT_CAMERA) {
 		if (e == WANT_OTHER) g_lost_ms = 0;	/* Home is where the car goes when the session ends */
+		if (e != WANT_CAMERA && g_front.linked) {	/* with a session it is the driver, Home too */
+			g_front.had = 0;
+			g_front.left = now;
+		}
 		memset(&g_want, 0, sizeof g_want);
 	} else if (e == WANT_CARPLAY && g_want.since <= 0) {	/* repeated while one is open: the same one */
+		g_front.left = 0;
 		long gap = at >= 0 && g_want.rolled_at >= 0 ? (at - g_want.rolled_at + 86400000L) % 86400000L : 0;
 		if (g_want.rolled <= 0 || gap > WANT_AUTO_MS || now - g_want.rolled > 2500.0) memset(&g_want, 0, sizeof g_want);
 		g_want.chain++;
@@ -3089,25 +3101,31 @@ static void want_tell(double now)
 	}
 }
 
-/* Did the session end while the phone had the screen? Looked at twice a second, so the end is seen a little late */
+/* Did the session end while the phone had the screen? Looked at twice a second, so the end is seen a little late:
+ * the phone may give the screen back just before that, therefore 1.5 s. Not if the driver left CarPlay before. When
+ * Home and the end of the session come between the same two looks nobody can tell, and it counts as broken off. */
 static void lost_poll(double now)
 {
-	static double had;	/* when the phone was last seen with the screen */
 	pthread_mutex_lock(&g_sess_mu);
-	int connected = g_session != NULL;
+	int connected = g_session != NULL, meant = g_front.meant;
+	g_front.meant = 0;
 	pthread_mutex_unlock(&g_sess_mu);
+	g_front.linked = connected;
+	if (meant) g_front.had = 0;
 	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
 	if (connected) {
-		if (priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1) {
-			had = now;
+		if (priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1 &&
+		    (g_front.left <= 0 || now - g_front.left > LEFT_MS)) {
+			g_front.had = now;
+			g_front.left = 0;
 			g_lost_ms = 0;
 		}
-	} else if (had > 0) {
-		if (now - had <= 1500.0) {
+	} else if (g_front.had > 0) {
+		if (now - g_front.had <= 1500.0) {
 			g_lost_ms = now;
 			L("screen: the session ended while CarPlay was in front");
 		}
-		had = 0;
+		g_front.had = 0;
 	}
 	if (g_lost_ms > 0 && now - g_lost_ms > LOST_TOLD_MS) g_lost_ms = 0;
 }
@@ -6892,6 +6910,7 @@ int cpaac_teardown_wireless_session(void)
 	if (sess != NULL && sess_is_wl) {
 		g_torn_session = sess;
 		g_session = NULL;
+		g_front.meant = 1;
 		__atomic_store_n(&g_session_wireless, 0, __ATOMIC_RELEASE);
 		cleared_wl = 1;
 	}

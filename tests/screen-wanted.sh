@@ -199,6 +199,31 @@ int main(void)
 	add(HOME); CUR = 2; run(3); g_session = NULL; run(2); CHECK(phase() == 0, "the driver had left CarPlay before");
 	fresh(); CUR = 1; run(1); g_session = NULL; run(1); add(SHOW("APP_RADIO", "2", "30")); run(1);
 	CHECK(phase() == 0, "the driver went to the radio");
+	/* the driver leaves CarPlay, and the session ends <ms> later: nothing has broken off */
+	for (int radio = 0; radio < 2; radio++) for (int slow = 0; slow < 2; slow++) for (int ms = 250; ms <= 2500; ms += 250) {
+		fresh(); add(CP); CUR = 1; run(5);
+		add(radio ? SHOW("APP_RADIO", "2", "30") : HOME); if (!slow) CUR = 2;	/* slow: the phone still has it */
+		run(ms / 1e3); g_session = NULL; CUR = 2; run(0.25); CHECK(phase() == 0, "the driver had just left CarPlay");
+		run(1); CHECK(phase() == 0, "the driver had just left CarPlay, a moment later");
+	}
+	/* the car gives the screen back just before the session ends, and goes Home after it or between the same two looks */
+	fresh(); add(CP); CUR = 1; run(5); CUR = 2; run(0.5); g_session = NULL; run(0.25); add(HOME); run(1);
+	CHECK(phase() == 3, "broke off, the screen was given back first");
+	fresh(); add(CP); CUR = 1; run(5); add(HOME); g_session = NULL; CUR = 2; run(1);
+	CHECK(phase() == 3, "Home and the end between the same two looks");
+	/* left and came back, by a request or because the car did not change after all */
+	fresh(); add(CP); CUR = 1; run(5); add(HOME); CUR = 2; run(1); add(CP); CUR = 1; run(0.5); g_session = NULL; run(0.5);
+	CHECK(phase() == 3, "back in CarPlay when it broke off");
+	fresh(); add(CP); CUR = 1; run(5); add(HOME); run(4); g_session = NULL; run(0.5);
+	CHECK(phase() == 3, "CarPlay stayed in front");
+	/* a camera is not the driver leaving: before the end, and after it */
+	fresh(); add(CP); CUR = 1; run(5); add(SHOW("APP_CAMERA", "12", "800")); run(1); g_session = NULL; run(0.5);
+	CHECK(phase() == 3, "broke off behind the camera");
+	add(SHOW("APP_CAMERAFRONT", "25", "800")); run(1); CHECK(phase() == 3, "the camera ended it");
+	/* a new session replaces the old one, and we end one ourselves */
+	fresh(); add(CP); CUR = 1; run(5); { static int other; g_session = &other; } CUR = 2; run(3); CHECK(phase() == 0, "a new session took over");
+	fresh(); add(CP); CUR = 1; run(5); g_session = NULL; g_front.meant = 1; run(2); CHECK(phase() == 0, "ended by us");
+	g_session = &wireless; CUR = 1; run(1); g_session = NULL; run(1); CHECK(phase() == 3, "and the next one that breaks off");
 	fresh(); CUR = 1; run(1); g_session = NULL; CUR = 2; run(47); CHECK(phase() == 0, "told for too long that it broke off");
 
 	/* a line with a NUL, one written in two parts, and a log that starts again */
