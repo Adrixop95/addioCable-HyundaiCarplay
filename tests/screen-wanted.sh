@@ -31,12 +31,16 @@ cat > "$TMP/t.c" <<'E2'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifndef CLOCK_BOOTTIME
 #define CLOCK_BOOTTIME CLOCK_MONOTONIC
 #endif
 #define fsetxattr(...) 0
+static int no_fstat;
+static void run(double s);
+#define syscall(what, fd, st) (no_fstat ? -1 : fstat(fd, st))	/* the shim makes the call without glibc */
 #define CPAAC_RUNDIR "."
 #define APPMGR_LOG "am.log"
 static double clk = 1e6;
@@ -75,6 +79,20 @@ static void add(const char *s)	/* @ = the time now */
 	for (; *s; s++)
 		if (*s == '@') fprintf(f, "%02ld:%02ld:%02ld.%03ld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
 		else fputc(*s, f);
+	fclose(f);
+}
+/* Another file takes the place of the log: <by> bytes longer than the old one, the first line is s */
+static void replace(const char *s, int by, int with_gap)
+{
+	struct stat st;
+	stat("am.log", &st);
+	rename("am.log", "am.old");
+	if (with_gap) run(1);
+	add(s);
+	FILE *f = fopen("am.log", "a");
+	fseek(f, 0, SEEK_END);
+	while (ftell(f) < (long)st.st_size + by - 1) fputc('x', f);
+	fputc('\n', f);
 	fclose(f);
 }
 static int phase(void) { int p = 0; FILE *f = fopen("cpaac.opening", "r"); if (f) { if (fscanf(f, "%d", &p) != 1) p = -1; fclose(f); } return p; }
@@ -221,6 +239,19 @@ int main(void)
 	  snprintf(l, sizeof l, OLD "%02ld:%02ld:%02ld.000 \n", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60); add(l); }
 	run(3);
 	CHECK(cms == 0, "a request of yesterday, later in the day, copied to a new log file");
+	/* a new file that is as long as the old one, or longer */
+	for (int by = -1; by < 2; by++) for (int gap = 0; gap < 2; gap++) {
+		fresh(); clk += 100; replace(CP, by, gap); run(1.5);
+		CHECK(cms == 1, "a request at the start of another file");
+		fresh(); clk -= 80000; replace(CP, by, gap); clk += 80000; run(3);
+		CHECK(cms == 0, "an old request at the start of another file");
+	}
+	fresh(); clk += 100; replace(CP HOME, 200, 0); run(3); CHECK(cms == 0, "Home after the request, in another file");
+	fresh(); clk += 100; replace(CP, 20000, 0); run(3); CHECK(cms == 0, "only the last 8 KB are read");
+	fresh(); no_fstat = 1; fclose(fopen("am.log", "w")); clk += 100; add(CP); run(1.5);
+	CHECK(cms == 1, "a shorter file, without fstat");
+	fresh(); add(CP); run(1.5); CHECK(cms == 1, "no other file, only no fstat"); no_fstat = 0;
+	fresh(); add(CP); run(1.5); CHECK(cms == 1, "fstat works again");
 	puts("PASS");
 	return 0;
 }
