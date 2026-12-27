@@ -60,4 +60,38 @@ sh scripts/collect_logs.sh "$tmp/usb" > /dev/null 2>&1 & p=$!
 sleep 2; kill -TERM $p
 rc=0; wait $p || rc=$?
 [ "$rc" -eq 143 ] && [ ! -e "$tmp/usb/LOGS-READY.txt" ] && [ ! -e "$tmp/usb/addioCable-bugreport.txt" ] || fail "stopped collector: rc=$rc"
+# Shared USB export lock in usb-control/payload.sh: stale PID recovery + live serialization + cleanup
+awk '/^USB_EXPORT_LOCK=/{on=1} on{print} on && /^\}$/{if(seen_lock)exit; seen_lock=1}' usb-control/payload.sh > "$tmp/lock.sh"
+(
+    log() { :; }
+    USB_EXPORT_LOCK="$tmp/export.lock"
+    USB_EXPORT_LOCK_WAIT=5
+    . "$tmp/lock.sh"
+    # 1) Stale PID lock is reaped immediately
+    mkdir "$USB_EXPORT_LOCK" && echo 999999 > "$USB_EXPORT_LOCK/pid"
+    usb_export_lock || exit 20
+    [ -d "$USB_EXPORT_LOCK" ] && [ "$(cat "$USB_EXPORT_LOCK/pid")" = "$$" ] || exit 21
+    usb_export_unlock
+    [ ! -e "$USB_EXPORT_LOCK" ] || exit 22
+    # 2) Live holder serializes second exporter cleanly
+    USB_EXPORT_LOCK="$USB_EXPORT_LOCK" USB_EXPORT_LOCK_WAIT=5 sh -c '
+        log() { :; }
+        . "$1"
+        usb_export_lock || exit 30
+        echo "hold-start" >> "$2"
+        sleep 1
+        echo "hold-end" >> "$2"
+        usb_export_unlock
+    ' _ "$tmp/lock.sh" "$tmp/lock.seq" &
+    hp=$!
+    # Wait until holder has written its own PID
+    w=0; while [ "$(cat "$USB_EXPORT_LOCK/pid" 2>/dev/null)" != "$hp" ] && [ $w -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; w=$((w+1)); done
+    [ "$(cat "$USB_EXPORT_LOCK/pid" 2>/dev/null)" = "$hp" ] || exit 27
+    usb_export_lock || exit 23
+    echo "waiter-got" >> "$tmp/lock.seq"
+    usb_export_unlock
+    wait "$hp" || exit 24
+    [ ! -e "$USB_EXPORT_LOCK" ] || exit 25
+    [ "$(tr '\n' ',' < "$tmp/lock.seq")" = "hold-start,hold-end,waiter-got," ] || exit 26
+) || fail "usb_export_lock test failed (rc=$?)"
 echo "collect-logs: ok"

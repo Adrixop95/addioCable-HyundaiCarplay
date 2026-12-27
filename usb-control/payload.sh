@@ -166,6 +166,52 @@ consume_marker() {
 	done
 }
 
+USB_EXPORT_LOCK="${USB_EXPORT_LOCK:-/tmp/ioniq-usb-export.lock}"
+_USB_EXPORT_LOCK_HELD=0
+usb_export_unlock() {
+	[ "${_USB_EXPORT_LOCK_HELD:-0}" = "1" ] || return 0
+	_USB_EXPORT_LOCK_HELD=0
+	rm -rf "$USB_EXPORT_LOCK" 2>/dev/null || true
+	trap - EXIT INT TERM HUP
+}
+usb_export_lock() {
+	_uel_max=${USB_EXPORT_LOCK_WAIT:-90}
+	_uel_w=0
+	_uel_empty=0
+	while [ "$_uel_w" -lt "$_uel_max" ]; do
+		if mkdir "$USB_EXPORT_LOCK" 2>/dev/null; then
+			printf '%s\n' "$$" > "$USB_EXPORT_LOCK/pid" 2>/dev/null || true
+			chmod 777 "$USB_EXPORT_LOCK" 2>/dev/null || true
+			chsmack -a '_' "$USB_EXPORT_LOCK" "$USB_EXPORT_LOCK/pid" 2>/dev/null || true
+			_USB_EXPORT_LOCK_HELD=1
+			trap 'usb_export_unlock' EXIT
+			trap 'usb_export_unlock; exit 130' INT
+			trap 'usb_export_unlock; exit 143' TERM
+			trap 'usb_export_unlock; exit 129' HUP
+			return 0
+		fi
+		_uel_pid=$(cat "$USB_EXPORT_LOCK/pid" 2>/dev/null | tr -dc '0-9')
+		if [ -n "$_uel_pid" ]; then
+			_uel_empty=0
+			if ! kill -0 "$_uel_pid" 2>/dev/null && { [ ! -d "/proc/$$" ] || [ ! -d "/proc/$_uel_pid" ]; }; then
+				rm -rf "$USB_EXPORT_LOCK" 2>/dev/null || true
+				continue
+			fi
+		else
+			_uel_empty=$((_uel_empty + 1))
+			if [ "$_uel_empty" -ge 2 ]; then
+				rm -rf "$USB_EXPORT_LOCK" 2>/dev/null || true
+				_uel_empty=0
+				continue
+			fi
+		fi
+		sleep 1
+		_uel_w=$((_uel_w + 1))
+	done
+	log "collect: timed out waiting ${_uel_max}s for $USB_EXPORT_LOCK (pid ${_uel_pid:-?}) - proceeding"
+	return 1
+}
+
 log "=== control start usb_root=[$usb_root] bb=[$BB]"
 
 if [ "${IONIQAIO_FROM_IQ:-0}" != "1" ] && [ -f "$usb_root/ioniqapp/payload.sh" ]; then
@@ -354,6 +400,7 @@ fi
 
 # ---- Log & diagnostics collection (no reboot) ----------------------------------------------
 if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has_marker deploy && ! has_marker deploy-all; then
+	usb_export_lock || true
 	_collector=""; _collect_bad=0
 	if [ -f "$usb_root/scripts/collect_logs.sh" ]; then
 		_collector="$usb_root/scripts/collect_logs.sh"
@@ -450,6 +497,7 @@ if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has
 	if [ -n "$_collector" ] && [ "$_collect_bad" = 0 ]; then
 		sh "$_collector" --popup-only "$usb_root" >/dev/null 2>&1 || true
 	fi
+	usb_export_unlock
 	if has_marker deploy || has_marker deploy-all; then
 		log "collect done - deploy follows in this insert"
 	fi

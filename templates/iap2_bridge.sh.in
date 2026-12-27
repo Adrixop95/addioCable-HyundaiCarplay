@@ -484,7 +484,15 @@ ap_on_air(){
 }
 ap_ssid(){ s=$(wpa_st | sed -n 's/^ssid=//p' | head -1); [ -n "$s" ] && echo "$s" || iw dev wlan0 info 2>/dev/null | sed -n 's/^[[:space:]]*ssid //p' | head -1; }
 ap_chan(){ wpa_st | awk -F= '$1=="freq"{f=$2} END{if(f==2484)print 14; else if(f>=2412&&f<=2472)print (f-2407)/5; else if(f>=5000)print (f-5000)/5}'; }
-ap_brief(){ echo "ctl=$([ -n "$(wpa_st)" ] && echo ok || echo NONE) mode=$(wpa_st | sed -n 's/^mode=//p') state=$(wpa_st | sed -n 's/^wpa_state=//p') ssid='$(ap_ssid)' ch=$(ap_chan) iw=$(iw dev wlan0 info 2>/dev/null | awk '/type/{print $2}')"; }
+ap_brief(){
+  _iwi=$(iw dev wlan0 info 2>/dev/null)
+  _iwt=""; _im=""
+  if [ -n "$_iwi" ]; then
+    _iwt=$(printf '%s\n' "$_iwi" | awk '/type/{print $2}')
+    _im=$(printf '%s\n' "$_iwi" | sed -n 's/.*(\([0-9][0-9]*\) MHz).*/\1/p' | head -1)
+  fi
+  echo "ctl=$([ -n "$(wpa_st)" ] && echo ok || echo NONE) mode=$(wpa_st | sed -n 's/^mode=//p') state=$(wpa_st | sed -n 's/^wpa_state=//p') ssid='$(ap_ssid)' ch=$(ap_chan) iw=$_iwt${_im:+ iw_mhz=$_im}"
+}
 # wait_ap <seconds>: looks four times a second - with one look a second every other boot lost ~1 s
 wait_ap(){ i=0; while [ $i -lt $(($1 * 4)) ]; do ap_on_air && return 0; sleep 0.25 2>/dev/null || { sleep 1; i=$((i+3)); }; i=$((i+1)); done; return 1; }
 ap_pids(){

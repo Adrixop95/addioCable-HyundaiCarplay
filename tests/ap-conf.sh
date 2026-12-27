@@ -97,4 +97,24 @@ printf '/dev/sda1 /media/usb/test vfat rw 0 0\n' > "$TMP/pre_mounts"
     [ "$(usb_mounts)" = "/media/usb/test" ] || exit 3
 ) 2>"$TMP/pre.err" || fail "preamble failed (rc=$?, stderr=$(cat "$TMP/pre.err"))"
 [ ! -s "$TMP/pre.err" ] || fail "preamble emitted stderr: $(cat "$TMP/pre.err")"
+# ap_brief: captures iw once and logs iw_mhz when iw reports a channel (e.g. wedged 88x2bu), omits when absent (bcmdhd)
+awk '/^ap_brief\(\)\{/{on=1} on{print} on && /^\}/{exit}' "$SRC" > "$TMP/ap_brief.sh"
+(
+    . "$TMP/ap_brief.sh"
+    wpa_st() { printf 'mode=AP\nwpa_state=COMPLETED\nssid=EV6-CarPlay\nfreq=5180\n'; }
+    ap_ssid() { echo "EV6-CarPlay"; }
+    ap_chan() { echo "36"; }
+    iw() {
+        printf 'x\n' >> "$TMP/iw.calls"
+        printf 'Interface wlan0\n\ttype AP\n\tchannel 1 (2412 MHz), width: 20 MHz, center1: 2412 MHz\n'
+    }
+    : > "$TMP/iw.calls"
+    out=$(ap_brief)
+    [ "$(wc -l < "$TMP/iw.calls" | tr -d ' ')" = "1" ] || exit 10
+    case "$out" in *"ch=36 iw=AP iw_mhz=2412"*) ;; *) echo "got: $out" >&2; exit 11 ;; esac
+    iw() { printf 'Interface wlan0\n\ttype AP\n'; }
+    out2=$(ap_brief)
+    case "$out2" in *"ch=36 iw=AP") ;; *) echo "got2: $out2" >&2; exit 12 ;; esac
+    case "$out2" in *iw_mhz=*) echo "unexpected iw_mhz: $out2" >&2; exit 13 ;; esac
+) || fail "ap_brief iw_mhz check failed (rc=$?)"
 echo "ap-conf: ok ($n configurations)"
