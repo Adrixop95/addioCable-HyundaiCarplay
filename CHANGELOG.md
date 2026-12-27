@@ -4,6 +4,26 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.69 — 2026-12-27 — Instant Manual CarPlay Tile & Star Button Retries + Ordered Screen Timeline in Bug Reports (`#137`)
+
+- **Every manual tap on the CarPlay tile or Star ★ button now gets a fresh, fast screen request (`#137`, contributed by `@Adrixop95`):**
+  - Distinguishes the driver's manual CarPlay tile (`reason 41`) and Star ★ button (`reason 316`) presses from `ApplicationManager`'s automatic 10-second retries so background retries or pre-connection presses can never exhaust the retry budget.
+  - Reacts ~2× faster (~1 s after a press), retries once more after 4 s if the phone missed the first request, waits cleanly while Reverse Camera or a system pop-up borrows the screen instead of dropping the request, and keeps the `#74` locked-phone loop blocked.
+  - Publishes `/run/iap2bt/cpaac.opening` while CarPlay is opening (cleared immediately once CarPlay takes the screen) so `IONIQ Tools` can show live connection feedback.
+- **Ordered CarPlay screen timeline in bug reports (`#137`):**
+  - Adds a **`CarPlay requests in order`** section to `00-overview.txt` interleaving `ApplicationManager` requests/rollbacks, `cpaac` screen-ownership transitions, first video frame, and `IONIQ Tools` tile taps, and includes a redacted tail of `AppManager_info.txt` in the diagnostic archive.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/cpaac.c`, `tests/screen-wanted.sh` (`#137`):
+  - Classifies `requestShow AppId[APP_CARPLAY][110]` within `WANT_AUTO_MS = 300 ms` of a `rollbackTransition` (`want_time()`) as part of the car's auto-retry chain (`g_want.chain++`), while any fresh user press resets the chain; ignores pre-connection requests (`!connected`); waits across screen borrows (`priv + 0x1e8 > 0`); calls `session_is_wireless()` before taking `g_mode_mu` in `CarPlayAppFrameworkRequestUI`; preserves `g_sess_mu` teardown-UAF locking in `want_ask()`; writes `/run/iap2bt/cpaac.opening` (`<phase 1|2> <CLOCK_BOOTTIME s>`, `SMACK64=*`) and unlinks it immediately once `g_want.got` is set (`cur == 1`).
+- `scripts/collect_logs.sh`, `tests/log-overview.sh`:
+  - Adds `CarPlay requests in order` (`wanted()`, `tapped()`, `screen_line()`, `events_of()`) using `ENVIRON["ST_IQ"]` (zero `awk -v`, BusyBox `1.23.2` safe) and archives a redacted `384 KB` tail of `AppManager_info.txt`.
+</details>
+
+---
+
 ## v1.2.68 — 2026-12-27 — Fix Unresponsive Home CarPlay Tile After Cold Boot & Hyundai Tucson NX4 HEV Support (`#135`, `#136`)
 
 - **Fixes Home screen CarPlay tile becoming unresponsive for minutes after a cold boot (`#136`, diagnosed & contributed by `@Adrixop95`):**
