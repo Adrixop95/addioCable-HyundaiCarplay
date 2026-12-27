@@ -4,6 +4,22 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.71 — 2026-12-27 — Accurate Date-and-Time Comparison Across `ApplicationManager` Log Rotations (`#141`)
+
+- **Prevents false screen requests and preserves same-millisecond events when `ApplicationManager`'s log rotates (`#141`, contributed by `@Adrixop95`):**
+  - Compares full calendar **date and time** (not just time of day) against the last line read before a log rotation, so old lines copied from yesterday or across midnight/year boundaries are never mistaken for a fresh CarPlay button press, while forward post-GPS clock jumps and first-boot rotations still work cleanly.
+  - Compares every line in a newly rotated log batch against the pre-rotation timestamp so two events recorded in the same millisecond (e.g. a CarPlay request immediately followed by Home) are both processed instead of dropping the second line.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/cpaac.c`, `tests/screen-wanted.sh` (`#141`, `f4af33b`):
+  - Adds `want_stamp()` (`((y * 12LL + m) * 31 + d) * 86400000LL + at`) as a strictly monotonic 64-bit integer ordinal across midnight, month, year, and post-GPS forward jumps (`0` `timegm`/locale deps).
+  - Snapshots `long long from = seen` before the line loop in `want_read()` (`!restarted || from < 0 || stamp > from`), preserving `4fc8841`'s first-boot rotation handling and adding 2 regression cases in `tests/screen-wanted.sh`.
+</details>
+
+---
+
 ## v1.2.70 — 2026-12-27 — Faster Hotspot Failure Recovery, Mid-Drive Drop Detection, IONIQ 5 EU `260820` & Tucson NX4 Verification & Bundled `IONIQ Tools v2.8.38` (`#135`, `#138`, `#139`, `#140`)
 
 - **Faster hotspot recovery & uninterrupted screen-request tracking across log rotations (`#139`, contributed by `@Adrixop95`):**
