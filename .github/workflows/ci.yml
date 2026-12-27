@@ -66,6 +66,7 @@ jobs:
 
       - name: Run shell regression tests
         run: |
+          sh tests/car-name.sh
           sh tests/redact.sh
           sh tests/cpu-sample.sh
           sh tests/collect-logs.sh
