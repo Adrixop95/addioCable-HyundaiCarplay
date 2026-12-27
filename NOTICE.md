@@ -20,6 +20,11 @@
   Android Auto sensor channel (`SensorSourceService`, `SensorRequest`, `SensorBatch`,
   `FuelType`, `EVConnectorType`) protocol message definitions used as a clean-room reference for
   Android Auto EV telemetry in `vendor/aawireless.c` and `third_party/ioniq5-mods/iap2-bridge/src/ev.rs`.
+- **xwtk/projection.ev-routing** — https://github.com/xwtk/projection.ev-routing (GPL-3.0-or-later):
+  iAP2 `StartRouteGuidanceUpdates` (`0x5200` parameter `5` `supportsPreconditioning`) and
+  `RouteGuidanceUpdate` (`0x5201` parameters `22`–`24`: `StopType`, `ChargingStationInfoList`,
+  `ArrivalBatteryLevel`) wire parameter documentation used as reference for Apple Maps EV Routing
+  automatic battery preconditioning in `third_party/ioniq5-mods/iap2-bridge/src/ev.rs` and `src/hud.rs`.
 - **Opus 1.6.1** — https://opus-codec.org/ (BSD-3-Clause): statically compiled into `libcpaac.so`
   from `third_party/ioniq5-mods/iap2-bridge/third_party/opus-1.6.1/`.
   Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry,

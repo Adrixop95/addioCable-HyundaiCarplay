@@ -1,4 +1,5 @@
-//! Automatic battery preconditioning on the way to a DC fast charger in Google Maps (Android Auto).
+//! Automatic battery preconditioning on the way to a DC fast charger in Google Maps (Android Auto)
+//! or Apple Maps EV Routing (Apple CarPlay, #140).
 //!
 //! Off unless `FLAG` exists (stick marker `aa-precond-on`). The CAN frames come from the IONIQ Tools
 //! script behind the preconditioning button, so the button shows and stops an automatic start too.

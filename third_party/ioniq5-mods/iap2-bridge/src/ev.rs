@@ -33,6 +33,7 @@ pub const BATTERY_WH: u32 = 77_400;
 #[cfg(test)]
 pub const PLUGS: &str = "Combo2:235000,Mennekes:10900";
 const IDENTIFICATION_INFO: u16 = 0x1D01;
+const START_ROUTE_GUIDANCE: u16 = 0x5200;
 const STATUS_SUB_START: u16 = 0xA100;
 const STATUS_UPDATE: u16 = 0xA101;
 const STATUS_SUB_STOP: u16 = 0xA102;
@@ -2190,6 +2191,35 @@ pub fn fix_identification(frame: Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// Add iAP2 `StartRouteGuidanceUpdates` (`0x5200`) void parameter `5` (`supportsPreconditioning`,
+/// alongside `4` `destination_time_zone_offset_minutes`) so Apple Maps EV Routing sends charging
+/// stop metadata (`0x5201` params `22`–`24`) for automatic battery preconditioning (#140).
+pub fn enable_route_guidance_precond(frame: Vec<u8>) -> Vec<u8> {
+    if frame.len() < 6
+        || frame[..2] != [0x40, 0x40]
+        || u16::from_be_bytes([frame[4], frame[5]]) != START_ROUTE_GUIDANCE
+    {
+        return frame;
+    }
+    let mut params: Vec<(u16, Vec<u8>)> = split_params(&frame[6..])
+        .into_iter()
+        .map(|(id, v)| (id, v.to_vec()))
+        .collect();
+    for id in [4u16, 5u16] {
+        if !params.iter().any(|(pid, _)| *pid == id) {
+            params.push((id, Vec::new()));
+        }
+    }
+    params.sort_by_key(|(id, _)| *id);
+    let mut out = vec![0x40, 0x40, 0, 0, 0x52, 0x00];
+    for (id, val) in params {
+        put_param(&mut out, id, &val);
+    }
+    let len = out.len() as u16;
+    out[2..4].copy_from_slice(&len.to_be_bytes());
+    out
+}
+
 pub fn with_models_for(models: &EvModels, frame: Vec<u8>) -> Vec<u8> {
     if frame.len() < 6
         || frame[..2] != [0x40, 0x40]
@@ -2262,6 +2292,7 @@ pub fn with_models(frame: Vec<u8>) -> Vec<u8> {
 pub struct EvChannel<C> {
     inner: C,
     models: EvModels,
+    supports_precond: bool,
     heartbeat: Duration,
     subscribed: bool,
     last_status: Option<Vec<u8>>,
@@ -2273,11 +2304,17 @@ impl<C> EvChannel<C> {
         Self {
             inner,
             models,
+            supports_precond: false,
             heartbeat: STATUS_HEARTBEAT,
             subscribed: false,
             last_status: None,
             last_status_at: None,
         }
+    }
+
+    pub fn with_precond(mut self, enabled: bool) -> Self {
+        self.supports_precond = enabled;
+        self
     }
 }
 
@@ -2295,6 +2332,14 @@ impl<C: ControlChannel + Send> ControlChannel for EvChannel<C> {
                         );
                     }
                     fixed
+                }
+                START_ROUTE_GUIDANCE if self.supports_precond => {
+                    let out = enable_route_guidance_precond(frame);
+                    log!(
+                        "ev: StartRouteGuidanceUpdates -> phone ({} bytes, preconditioning param 5 enabled)",
+                        out.len()
+                    );
+                    out
                 }
                 STATUS_UPDATE => {
                     let out = with_models_for(&self.models, frame);
@@ -3991,6 +4036,52 @@ mod tests {
         assert_eq!(dl0, Some(t0 + FOLLOW_EVERY));
         assert_eq!(dl1, dl0, "push_deadline must stay anchored to dirty_since");
         assert_eq!(compute_push_deadline(false, None, None, None, t1), None);
+    }
+
+    #[tokio::test]
+    async fn start_route_guidance_adds_precond_param_5_only_when_enabled() {
+        use tokio::sync::mpsc;
+
+        struct MockChan {
+            tx: mpsc::UnboundedSender<Vec<u8>>,
+        }
+        impl ControlChannel for MockChan {
+            fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), ChannelError>> + Send {
+                let _ = self.tx.send(frame);
+                async { Ok(()) }
+            }
+            fn recv(&mut self) -> impl Future<Output = Option<Vec<u8>>> + Send {
+                async { None }
+            }
+        }
+
+        // Stock LIVI StartRouteGuidanceUpdates (0x5200) with void flags 1, 2, 3, 4
+        let mut stock = vec![0x40, 0x40, 0, 0, 0x52, 0x00];
+        for id in [1u16, 2, 3, 4] {
+            put_param(&mut stock, id, &[]);
+        }
+        let len = stock.len() as u16;
+        stock[2..4].copy_from_slice(&len.to_be_bytes());
+
+        // Non-EV (supports_precond = false): untouched wire bytes
+        let (tx_off, mut rx_off) = mpsc::unbounded_channel();
+        let mut ch_off = EvChannel::new(MockChan { tx: tx_off }, EvModels::default());
+        ch_off.send(stock.clone()).await.unwrap();
+        assert_eq!(rx_off.try_recv().unwrap(), stock);
+
+        // EV (supports_precond = true): adds void param 5 (supportsPreconditioning)
+        let (tx_on, mut rx_on) = mpsc::unbounded_channel();
+        let mut ch_on = EvChannel::new(MockChan { tx: tx_on }, EvModels::default()).with_precond(true);
+        ch_on.send(stock.clone()).await.unwrap();
+        let sent = rx_on.try_recv().unwrap();
+        assert_eq!(sent.len(), stock.len() + 4);
+        assert_eq!(u16::from_be_bytes([sent[2], sent[3]]) as usize, sent.len());
+        let params = split_params(&sent[6..]);
+        let ids: Vec<u16> = params.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
+        assert!(params.iter().all(|(_, v)| v.is_empty()), "params 1..=5 must be void flags");
+        // Idempotent when called again
+        assert_eq!(enable_route_guidance_precond(sent.clone()), sent);
     }
 
     fn serde_json_value(s: &str) -> serde_json::Value {

@@ -773,6 +773,85 @@ pub struct Frames {
     pub lanes: Option<Vec<u8>>,
 }
 
+/// Apple Maps EV Routing next charging stop from `RouteGuidanceUpdate` (`0x5201` params `22`–`24`,
+/// ref. `xwtk/projection.ev-routing` `rg.c`, GPL-3.0-or-later).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct CpChargingStop {
+    /// Param `22`: 0 unclassified, 1 charge station, 2 charging uncertain, 3 charging expected.
+    stop_type: u8,
+    /// True if any param `23` connector is a DC type (0 CCS1, 1 CCS2, 3 CHAdeMO, 5 GB/T DC, 7 NACS DC)
+    /// or reports `Power >= 50_000 W`.
+    is_dc: bool,
+    /// Highest connector power (W) from param `23` sub-param `2`.
+    max_power_w: u32,
+    /// Optional arrival battery energy (Wh) from param `24`.
+    arrival_wh: Option<u32>,
+}
+
+fn cp_dc_connector(connector_type: u8) -> bool {
+    matches!(connector_type, 0 | 1 | 3 | 5 | 7)
+}
+
+/// Extract Apple Maps EV charging-stop parameters `22`–`24` from a raw `0x5201` frame.
+/// Parameter `22` begins a fresh stop set (clearing prior connector/power/arrival values);
+/// omitted parameters leave the existing state untouched across delta updates.
+fn parse_cp_charging_stop(frame: &[u8], cur: Option<CpChargingStop>) -> (Option<CpChargingStop>, bool) {
+    let Ok((0x5201, payload)) = iap2_csm::frame_header(frame) else {
+        return (cur, false);
+    };
+    let mut next = cur;
+    let mut changed = false;
+    for (id, b) in iap2_csm::split_params(payload) {
+        match id {
+            22 if !b.is_empty() => {
+                next = Some(CpChargingStop {
+                    stop_type: b[0],
+                    is_dc: false,
+                    max_power_w: 0,
+                    arrival_wh: None,
+                });
+                changed = true;
+            }
+            23 => {
+                let mut ctype: Option<u8> = None;
+                let mut power_w: u32 = 0;
+                for (sub, sb) in iap2_csm::split_params(b) {
+                    match sub {
+                        0 if !sb.is_empty() => ctype = Some(sb[0]),
+                        2 if sb.len() >= 4 => {
+                            power_w = u32::from_be_bytes([sb[0], sb[1], sb[2], sb[3]]);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(ref mut s) = next {
+                    let prev = *s;
+                    if power_w > s.max_power_w {
+                        s.max_power_w = power_w;
+                    }
+                    if ctype.is_some_and(cp_dc_connector) || power_w >= 50_000 {
+                        s.is_dc = true;
+                    }
+                    if *s != prev {
+                        changed = true;
+                    }
+                }
+            }
+            24 if b.len() >= 4 => {
+                let wh = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                if let Some(ref mut s) = next {
+                    if s.arrival_wh != Some(wh) {
+                        s.arrival_wh = Some(wh);
+                        changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (next, changed)
+}
+
 #[derive(Default)]
 struct Route {
     state: Option<u8>,
@@ -789,6 +868,8 @@ struct Route {
     aa_next_stop: Option<String>,
     aa_charging_station: Option<AaChargingStation>,
     aa_next_stop_s: Option<u64>,
+    /// Apple CarPlay (Apple Maps EV Routing): next charging stop from `0x5201` params `22`–`24`
+    cp_stop: Option<CpChargingStop>,
     source: Option<String>,
     lane_index: Option<u16>,
     lanes_shown: bool,
@@ -1203,6 +1284,27 @@ impl Hud {
                     }
                 };
                 self.guidance(m);
+                if matches!(self.route.state, Some(0) | Some(2)) {
+                    self.route.cp_stop = None;
+                } else {
+                    let (next_stop, changed) = parse_cp_charging_stop(frame, self.route.cp_stop);
+                    self.route.cp_stop = next_stop;
+                    if changed {
+                        if let Some(s) = next_stop {
+                            log!(
+                                "hud: Apple Maps EV next stop: type={} dc={} max_power={}W arrival={:?}Wh",
+                                s.stop_type,
+                                s.is_dc,
+                                s.max_power_w,
+                                s.arrival_wh
+                            );
+                        }
+                    }
+                }
+            }
+            0x5203 => {
+                self.route.cp_stop = None;
+                return;
             }
             0x5202 => {
                 let m = match RouteGuidanceManeuverUpdate::decode(frame) {
@@ -1444,6 +1546,9 @@ impl Hud {
     ///   `T\t<turn_side>\t<event>\t<turn_angle>\t<turn_number>\t<road>` (legacy PDK < 1.6 fallback)
     ///   `D\t<dist_m>\t<time_s>\t<disp_e3>\t<unit>` (legacy PDK < 1.6 fallback)
     pub fn on_aa_nav_packet(&mut self, pkt: &str) {
+        if !self.aa_guiding {
+            self.route.cp_stop = None;
+        }
         for raw in pkt.lines() {
             let line = raw.trim_end_matches('\r');
             if line.is_empty() {
@@ -1979,11 +2084,30 @@ impl Hud {
         self.render(Refresh::No);
     }
 
-    /// The next stop of the Android Auto route, when it is a charging station.
+    /// The next stop of the active route (Android Auto Google Maps or CarPlay Apple Maps EV Routing),
+    /// when it is a DC charging station eligible for automatic battery preconditioning (#140).
     pub fn next_charger(&self) -> Option<crate::precond::Charger> {
+        if self.aa_guiding {
+            return Some(crate::precond::Charger {
+                kw: self.route.aa_charging_station?.max_power_kw?,
+                secs: self.route.aa_next_stop_s,
+            });
+        }
+        if self.route.state != Some(1) || self.last_rx.is_some_and(|t| t.elapsed() > STALE) {
+            return None;
+        }
+        let stop = self.route.cp_stop?;
+        if stop.stop_type < 2 || !stop.is_dc {
+            return None;
+        }
+        let kw = if stop.max_power_w > 0 {
+            (stop.max_power_w / 1000).min(i32::MAX as u32) as i32
+        } else {
+            50
+        };
         Some(crate::precond::Charger {
-            kw: self.route.aa_charging_station?.max_power_kw?,
-            secs: self.route.aa_next_stop_s,
+            kw,
+            secs: self.route.time_remaining,
         })
     }
 
@@ -4811,5 +4935,119 @@ mod tests {
         assert_eq!(m5204.lanes.len(), 1);
         assert_eq!(m5204.lanes[0].status, Some(2));
         assert_eq!(m5204.description.as_deref(), Some("Lane"));
+    }
+
+    #[test]
+    fn apple_maps_ev_charging_stop_drives_precond_charger_and_clears_cleanly() {
+        fn put_tlv(buf: &mut Vec<u8>, id: u16, val: &[u8]) {
+            let len = (4 + val.len()) as u16;
+            buf.extend_from_slice(&len.to_be_bytes());
+            buf.extend_from_slice(&id.to_be_bytes());
+            buf.extend_from_slice(val);
+        }
+        fn make_5201(state: Option<u8>, secs: Option<u64>, extra: &[(u16, Vec<u8>)]) -> Vec<u8> {
+            let mut f = vec![0x40, 0x40, 0, 0, 0x52, 0x01];
+            if let Some(s) = state {
+                put_tlv(&mut f, 1, &[s]);
+            }
+            if let Some(t) = secs {
+                put_tlv(&mut f, 6, &t.to_be_bytes());
+            }
+            for (id, v) in extra {
+                put_tlv(&mut f, *id, v);
+            }
+            let len = f.len() as u16;
+            f[2..4].copy_from_slice(&len.to_be_bytes());
+            f
+        }
+        fn connector_group(ctype: u8, volts: Option<u16>, watts: Option<u32>) -> Vec<u8> {
+            let mut g = Vec::new();
+            put_tlv(&mut g, 0, &[ctype]);
+            if let Some(v) = volts {
+                put_tlv(&mut g, 1, &v.to_be_bytes());
+            }
+            if let Some(w) = watts {
+                put_tlv(&mut g, 2, &w.to_be_bytes());
+            }
+            g
+        }
+
+        let mut h = Hud::new_for_car("", "3gen", "IONIQ 5");
+
+        // 1. Apple Maps EV stop: type 3 (charging expected), CCS2 (1) 800V 250 kW, arrival 15480 Wh
+        let f_dc = make_5201(
+            Some(1),
+            Some(1200),
+            &[
+                (22, vec![3]),
+                (23, connector_group(4, Some(400), Some(22_000))), // AC Mennekes alongside DC
+                (23, connector_group(1, Some(800), Some(250_000))), // CCS2 250 kW
+                (24, 15_480u32.to_be_bytes().to_vec()),
+            ],
+        );
+        // Confirm strict iap2-csm RouteGuidanceUpdate::decode accepts unknown params 22..24 without error
+        assert!(RouteGuidanceUpdate::decode(&f_dc).is_ok());
+        h.on_frame(&f_dc);
+        assert_eq!(
+            h.next_charger(),
+            Some(crate::precond::Charger { kw: 250, secs: Some(1200) })
+        );
+
+        // 2. Delta update omitting params 22..24 updates remaining time and keeps the charger
+        h.on_frame(&make_5201(None, Some(900), &[]));
+        assert_eq!(
+            h.next_charger(),
+            Some(crate::precond::Charger { kw: 250, secs: Some(900) })
+        );
+
+        // 3. AC-only charging stop (Mennekes 11 kW) must NOT trigger DC preconditioning
+        h.on_frame(&make_5201(
+            Some(1),
+            Some(600),
+            &[(22, vec![3]), (23, connector_group(4, Some(230), Some(11_000)))],
+        ));
+        assert_eq!(h.next_charger(), None);
+
+        // 4. DC connector with omitted power field still qualifies at 50 kW floor (type 2 = uncertain)
+        h.on_frame(&make_5201(
+            Some(1),
+            Some(720),
+            &[(22, vec![2]), (23, connector_group(1, None, None))],
+        ));
+        assert_eq!(
+            h.next_charger(),
+            Some(crate::precond::Charger { kw: 50, secs: Some(720) })
+        );
+
+        // 5. Non-charging stop (type 0 unclassified) clears previous charger
+        h.on_frame(&make_5201(Some(1), Some(600), &[(22, vec![0])]));
+        assert_eq!(h.next_charger(), None);
+
+        // 6. Restore DC charger, then arrive (state 2) -> clears charger
+        h.on_frame(&f_dc);
+        assert_eq!(
+            h.next_charger(),
+            Some(crate::precond::Charger { kw: 250, secs: Some(1200) })
+        );
+        h.on_frame(&make_5201(Some(2), Some(0), &[]));
+        assert_eq!(h.next_charger(), None);
+
+        // 7. Restore DC charger, then cancel guidance (state 0) -> clears charger
+        h.on_frame(&f_dc);
+        assert!(h.next_charger().is_some());
+        h.on_frame(&make_5201(Some(0), None, &[]));
+        assert_eq!(h.next_charger(), None);
+
+        // 8. Restore DC charger, then CarPlay session ends -> clears charger
+        h.on_frame(&f_dc);
+        assert!(h.next_charger().is_some());
+        h.end("the CarPlay session ended");
+        assert_eq!(h.next_charger(), None);
+
+        // 9. Restore DC charger, then Android Auto navigation takes over -> CarPlay charger does not leak
+        h.on_frame(&f_dc);
+        assert!(h.next_charger().is_some());
+        h.on_aa_nav_packet("S\t1\n");
+        assert_eq!(h.next_charger(), None);
     }
 }

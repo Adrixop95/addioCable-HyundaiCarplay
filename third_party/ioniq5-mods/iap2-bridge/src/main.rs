@@ -2461,7 +2461,7 @@ async fn run(mut c: conf::Conf) {
             }
         });
         tokio::spawn(tx_pump(rd, chan_rx.clone(), c.tx_fifo.clone()));
-        let (auth, mut id, cp, ev_tx, end_tx, vfeed, ev_models) = (
+        let (auth, mut id, cp, ev_tx, end_tx, vfeed, ev_models, ev_precond) = (
             auth.clone(),
             id.clone(),
             cp.clone(),
@@ -2469,6 +2469,7 @@ async fn run(mut c: conf::Conf) {
             end_tx.clone(),
             feed(c.ev),
             ev_models.clone(),
+            c.ev,
         );
         if !c.name_pinned {
             if let Some(fresh) = conf::vbt_display_name() {
@@ -2525,7 +2526,7 @@ async fn run(mut c: conf::Conf) {
             if cp.device_id.is_none() {
                 cp.device_id = iface_mac_colon(&wifi_if_name);
             }
-            run_accessory(ev::EvChannel::new(channel, ev_models), auth, id, cp, ev_tx, vfeed).await;
+            run_accessory(ev::EvChannel::new(channel, ev_models).with_precond(ev_precond), auth, id, cp, ev_tx, vfeed).await;
             let _ = end_tx.send(sid);
         });
         Sess { sid, ch: None, wr, gated, dropped: 0, start_sent: None, wifi_sent: None, quick: false, started_at: Instant::now() }
@@ -3163,8 +3164,9 @@ async fn run(mut c: conf::Conf) {
                     }
                     let tun_end_tx = tun_end_tx.clone();
                     let my_tun_n = tun_n;
+                    let ev_precond = c.ev;
                     tokio::spawn(async move {
-                        run_accessory(ev::EvChannel::new(channel, ev_models), auth, id, cp, tev_tx, vfeed).await;
+                        run_accessory(ev::EvChannel::new(channel, ev_models).with_precond(ev_precond), auth, id, cp, tev_tx, vfeed).await;
                         log!("tunnel: iAP2 session T{my_tun_n} ended");
                         let _ = tun_end_tx.send(my_tun_n);
                     });
