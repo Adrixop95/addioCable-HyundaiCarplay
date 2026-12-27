@@ -4,6 +4,28 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.68 — 2026-12-27 — Fix Unresponsive Home CarPlay Tile After Cold Boot & Hyundai Tucson NX4 HEV Support (`#135`, `#136`)
+
+- **Fixes Home screen CarPlay tile becoming unresponsive for minutes after a cold boot (`#136`, diagnosed & contributed by `@Adrixop95`):**
+  - On some cold boots (notably with CarPlay Ultra enabled), `AppProjection` received a foreground request (`reason 316`) while the screen was still owned by the car (`screen=accessory`), returned without asking the iPhone for the screen stream, and left `ApplicationManager` stuck in a repeating 10-second timeout/rollback loop that swallowed Home CarPlay tile taps.
+  - The audio/display shim now detects when `ApplicationManager` has been waiting `1.5 s` for CarPlay without `AppProjection` requesting the screen, releases screen ownership (`Screen=Untake`) and calls `RequestUI("")` (capped at 3 attempts per episode, wireless-only, never interfering with wired CarPlay, Home, or Reverse Camera).
+  - Bug reports now flag `rollbackTransition` screen-display failures in **Problems found**.
+- **Verified Hyundai Tucson (`NX4` HEV, 2023 EU, `260820`) support (`#135`, verified by `@brightsider`):**
+  - Adds automatic `Tucson-CarPlay` hotspot naming, CarPlay IE model identification, and compatibility documentation for EU Hyundai Tucson `NX4` HEV head units.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/cpaac.c`, `tests/screen-wanted.sh`, `scripts/collect_logs.sh`, `tests/log-overview.sh` (`#136`):
+  - Disassembly of `AppProjection` `CCarPlayCtrl::showWindowFG` (`0xdbeac..0xdbf85`) confirmed `reason 316` (`eUSER_INPUT_KEY_XXXX_CUSTOM`) with `getScreenAllowed == true` skips `CarPlayAppFrameworkRequestUI` whenever `*(priv->state + 0xa4) != 7`, causing 10 s `ResponseHandler::rollbackTransition [1][11][110]` loops.
+  - `cp_ctrl_thread` tails `/log_data/backtrace/AppManager_info.txt` (read-only, `App::projection Log::backtrace rwxat-`, `lseek` + `pread`) via `poll_screen_wanted()` and invokes `CarPlayAppFrameworkChangeModes(Screen=Untake)` + `CarPlayAppFrameworkRequestUI("")` under recursive `g_sess_mu` (preventing teardown UAF since neither `libCarPlayAppFramework.so` function holds an internal mutex on `priv->session +0x240`), honoring `cpaac.norequi_take` and `session_is_wireless()`.
+  - `scripts/collect_logs.sh` summarizes `rollbackTransition [1][*][110|111]` counts and uptime spans in **Problems found**.
+- `templates/iap2_bridge.sh.in`, `third_party/ioniq5-mods/iap2-bridge/src/conf.rs`, `README.md`, `docs/SUPPORTED.md`, `tests/ap-conf.sh` (`#135`, `e6508a2`):
+  - Adds `Tucson-CarPlay` SSID mapping, `_cp_model="Tucson"`, `infer_name_from_ssid("Tucson-CarPlay")`, and verified vehicle entries.
+</details>
+
+---
+
 ## v1.2.67 — 2026-12-27 — Faster Cold-Boot Startup, Smarter Self-Diagnosing Bug Reports & Bundled `IONIQ Tools v2.8.37` (`#130`–`#134`)
 
 - **Faster cold-boot startup (`#133`, `#134`, contributed by `@Adrixop95`):**
