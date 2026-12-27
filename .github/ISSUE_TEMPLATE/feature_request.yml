@@ -1,0 +1,52 @@
+name: "Feature Request / Idea"
+description: "Suggest a new feature, vehicle capability, or improvement for addioCable."
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Have an idea to make `addioCable` better?
+        Describe what you'd like to see and how you'd use it in your car. If you're reporting a **bug**, please use the **Bug Report** template instead; if you're reporting a **new car model or TBT issue**, please use **New Car / Turn-by-Turn**.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Which area does this relate to?"
+      options:
+        - "Wireless Apple CarPlay"
+        - "Wireless Android Auto"
+        - "Dashboard / HUD Turn-by-Turn directions"
+        - "EV Routing / Automatic Battery Preconditioning"
+        - "CarPlay Climate Bar / Car Page / CarPlay Ultra"
+        - "USB Wi-Fi fallback"
+        - "USB Installer / Diagnostics / Logs"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: car
+    attributes:
+      label: "Car Brand, Model, Year & Region (optional)"
+      placeholder: "e.g. 2023 Hyundai IONIQ 5 (EU), 2024 Kia EV6 GT (UK), 2024 Hyundai Elantra CN7 PE"
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "What problem or goal does this solve?"
+      description: "Tell us what you're trying to do in your car and what's missing today."
+      placeholder: "e.g. When routing to a DC fast charger in Apple Maps EV Routing, automatically trigger battery preconditioning..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: "Proposed Solution & Extra Context (optional)"
+      description: "Share any technical references, CAN/iAP2 details, screenshots, or sketches if you have them."
+      placeholder: "Optional details, links, or mockups..."
+    validations:
+      required: false
