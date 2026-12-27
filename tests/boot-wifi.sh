@@ -14,6 +14,18 @@ awk '/^bootrun\)/{b=1} b&&/^  _wifi_bg=""/{on=1} on{print} on&&/^  fi/{exit}' "$
 awk '/^bootrun\)/{b=1} b&&/_wifi_bg" \] \|\| wait/{on=1} on{print} on&&/^  fi/{exit}' "$SRC" > "$TMP/late.sh"
 sed "s|/sys/class/net/wlan0|$TMP/wlan0|g" "$TMP/early.sh" > "$TMP/e.sh"; sed "s|/sys/class/net/wlan0|$TMP/wlan0|g" "$TMP/late.sh" > "$TMP/l.sh"
 grep -q load_wifi "$TMP/e.sh" && grep -q load_wifi "$TMP/l.sh" || fail "driver steps not found in bootrun"
+# --- 0. a log line: clock, uptime at boot only, the text as it is; one process (date), and it eats no input ---
+grab L > "$TMP/logline.sh"; . "$TMP/logline.sh"
+LOG=$TMP/lines; UPTIME_FILE=$TMP/uptime; echo "6.57 9.10" > "$UPTIME_FILE"
+date() { echo "$1" >> "$TMP/dates"; echo 10:00:06; }; sync() { echo x >> "$TMP/syncs"; }; cut() { fail "a process for the uptime"; }
+UP=1; printf 'a\nb\n' | while read -r x; do L "ssid='My  Car' $x"; done
+UP=""; L done
+[ "$(cat "$LOG")" = "[10:00:06 up 6.57] ssid='My  Car' a
+[10:00:06 up 6.57] ssid='My  Car' b
+[10:00:06] done" ] || fail "log lines: $(cat "$LOG")"
+[ "$(grep -c . "$TMP/dates")" = 3 ] && [ "$(grep -c . "$TMP/syncs")" = 1 ] || fail "processes per log line"
+UP=1; UPTIME_FILE=$TMP/none; L x; [ "$(tail -n 1 "$LOG")" = "[10:00:06 up ] x" ] || fail "no uptime file"
+unset -f date sync cut
 L() { :; }
 OM=$TMP/om; USB_WIFI=$TMP/usb-wifi; LOG=$TMP/log; mkdir -p "$OM/iap2"; : > "$LOG"
 . "$TMP/fns.sh"

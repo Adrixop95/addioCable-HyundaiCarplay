@@ -131,7 +131,12 @@ mkdir -p "$OM" "$B" 2>/dev/null
 # At boot (UP=1) every line carries the uptime and there is no sync per line: a sync can stall for
 # a long time while the rest of the unit boots.
 UP=""
-L(){ echo "[$(date '+%H:%M:%S' 2>/dev/null)${UP:+ up $(cut -d' ' -f1 /proc/uptime)}] $*" >> "$LOG" 2>/dev/null; [ -n "$UP" ] || sync 2>/dev/null; }
+# The uptime is read without a process: the boot has some 60 of these lines, 24 of them while the launcher waits.
+UPTIME_FILE=${UPTIME_FILE:-/proc/uptime}
+L(){
+  _lup=""; [ -z "$UP" ] || read -r _lup _lrest 2>/dev/null < "$UPTIME_FILE" || :
+  echo "[$(date '+%H:%M:%S' 2>/dev/null)${UP:+ up $_lup}] $*" >> "$LOG" 2>/dev/null; [ -n "$UP" ] || sync 2>/dev/null
+}
 R_(){ echo "$*" >> "$LOG" 2>/dev/null; }
 copy_usb(){
   _red=""
