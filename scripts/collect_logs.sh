@@ -364,14 +364,28 @@ start_times() {
 		CS[k] = 1; CW[++cn] = when; CT[cn] = name sprintf(" (%.0f s after power-on)", stamp(l)) note
 	}
 	# ApplicationManager notes each app that ended: "... a_nSigNum[15] a_strName[AppNavi] ... time (2026-12-27)13:57:02.141"
-	function ended(l,    d, t, o, b, w, s, best, name, sig, k) {
-		if (l !~ /a_nSigNum\[[0-9]+\] a_strName\[[A-Za-z0-9_]+\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
+	# The power-on that a line of ApplicationManager with "(2026-12-27)13:57:02" belongs to; its age goes to AGE.
+	function boot_at(l,    d, t, o, b, w, s, best) {
 		match(l, /\(20[0-9-]+\)/); d = substr(l, RSTART + 1, 10); t = secs(substr(l, RSTART + 12, 8))
-		best = -1
+		best = -1; b = ""
 		for (o = 1; o <= on && o <= 10; o++) {	# the last power-on before it, on the same day
 			w = heading(ORDER[o]); s = wrap(t - CK[ORDER[o]])
 			if (index(w, " " d " ") && t >= s && s <= LT[ORDER[o]] + 60 && (best < 0 || s < best)) { best = s; b = ORDER[o] }
 		}
+		AGE = best
+		return b
+	}
+	# CarPlay (110) was wanted in front, but had no picture after 10 s: "rollbackTransition [1][11][110] ... (2026-12-27)19:18:27.994"
+	function rolled(l,    b) {
+		if (l !~ /rollbackTransition \[1\]\[[0-9]+\]\[11[01]\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
+		b = boot_at(l)
+		if (AGE < 0) return
+		if (!RB[b]++ || AGE < RF[b]) RF[b] = AGE
+		if (AGE > RL[b]) RL[b] = AGE
+	}
+	function ended(l,    b, best, name, sig, k) {
+		if (l !~ /a_nSigNum\[[0-9]+\] a_strName\[[A-Za-z0-9_]+\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
+		b = boot_at(l); best = AGE
 		if (best < 0) return
 		name = l; sub(/^.*a_strName\[/, "", name); sub(/\].*/, "", name)
 		sig = l; sub(/^.*a_nSigNum\[/, "", sig); sig += 0; k = b SUBSEP name SUBSEP sig
@@ -617,6 +631,9 @@ start_times() {
 		f = ENVIRON["ST_LD"] "/backtrace/AppManager_deregister.txt"; n = 0
 		while (n++ < 5000 && (getline s < f) > 0) ended(s)
 		close(f)
+		f = ENVIRON["ST_LD"] "/backtrace/AppManager_info.txt"; n = 0
+		while (n++ < 20000 && (getline s < f) > 0) if (index(s, "rollbackTransition [1][")) rolled(s)
+		close(f)
 
 		# The filter for the cluster has a log of its own, started anew at each boot. Only when addioCable starts
 		# at boot; the reason is one of these fixed texts, never the line itself.
@@ -665,6 +682,7 @@ start_times() {
 			if (AM[b]) problem(w, AM[b] " audio packets could not be decoded")
 			stutters_of(b, w)
 			ended_of(b)
+			if (RB[b]) problem(w, "the car could not show CarPlay / Android Auto " (RB[b] == 1 ? "once" : RB[b] " times") sprintf(", at %.0f s", RF[b]) (RB[b] > 1 ? sprintf(" to %.0f s", RL[b]) : "") " after power-on: no picture came within 10 s, and the screen went back")
 		}
 		for (b = rn; b >= 0 && b > rn - 10; b--) gaps_of(b)
 		for (i = cn; i > 0 && i > cn - 8; i--) problem(CW[i], CT[i])
