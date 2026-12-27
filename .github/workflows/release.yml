@@ -94,6 +94,7 @@ jobs:
           sh tests/collect-logs.sh
           sh tests/start-times.sh
           sh tests/log-overview.sh
+          sh tests/compare-reports.sh
           sh tests/ultra-keepalive.sh
           sh tests/split-coldboot.sh
 
