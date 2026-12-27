@@ -170,6 +170,47 @@ pub(crate) async fn introspect(conn: &Connection, bus: &str, path: &str) -> Opti
     reply.body().deserialize::<String>().ok()
 }
 
+/// Resolve the unique bus owner of `service`, verify it belongs to `want_pid`, and invoke
+/// `org.freedesktop.DBus.Introspectable.Introspect` on `path` within `timeout`.
+///
+/// On Gen5W_L (Qt 5.4.1 `libQt5DBus.so.5.4.1`, which has no worker thread and dispatches
+/// `Introspect` strictly on the Qt main thread inside `QGuiApplication::exec()`), a reply from
+/// `AppProjection` proves `CEngineMain::sendLaunched()` has already executed and disarmed
+/// `AppLauncher`'s 10 s `appLoadTimeoutSlot` `SIGTERM` watchdog.
+pub async fn probe_service_introspect(
+    conn: &Connection,
+    service: &str,
+    path: &str,
+    want_pid: u32,
+    timeout: Duration,
+) -> Option<String> {
+    let dbus = tokio::time::timeout(timeout, DBusProxy::new(conn)).await.ok()?.ok()?;
+    let svc = BusName::try_from(service).ok()?;
+    let owner = tokio::time::timeout(timeout, dbus.get_name_owner(svc)).await.ok()?.ok()?;
+    let owner_bus = BusName::try_from(owner.as_str()).ok()?;
+    let owner_pid = tokio::time::timeout(timeout, dbus.get_connection_unix_process_id(owner_bus))
+        .await
+        .ok()?
+        .ok()?;
+    if owner_pid != want_pid {
+        return None;
+    }
+    let reply = tokio::time::timeout(
+        timeout,
+        conn.call_method(
+            Some(owner.as_str()),
+            path,
+            Some("org.freedesktop.DBus.Introspectable"),
+            "Introspect",
+            &(),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    reply.body().deserialize::<String>().ok()
+}
+
 /// Minimal introspection XML scan (both quote styles): interfaces with their methods, child nodes.
 pub(crate) fn parse(xml: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
     let attr = |tag: &str, s: &str| -> Option<String> {

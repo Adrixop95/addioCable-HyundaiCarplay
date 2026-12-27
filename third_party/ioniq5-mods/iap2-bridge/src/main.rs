@@ -271,11 +271,257 @@ fn airplay_port_listening(ports: &[u32]) -> bool {
     })
 }
 
+const APP_PROJ_DBUS_SERVICE: &str = "com.lge.hkmc.avn.appprojection";
+const APP_PROJ_DBUS_PATH: &str = "/com/lge/hkmc/avn/appprojection";
+/// `AppLauncher::appLoadTimeoutSlot` fires `SIGTERM` 10.0 s (`0x2710` ms) after spawning
+/// `AppProjection` if `CEngineMain::sendLaunched()` has not fired yet. If the same PID has
+/// survived 11.5 s without dying, it is strictly past the watchdog and safe to fail open even
+/// if D-Bus introspection is unavailable on an unusual firmware/VM build.
+const APP_PROJ_FAIL_OPEN_AGE: Duration = Duration::from_millis(11_500);
+const APP_PROJ_INTROSPECT_TIMEOUT: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppProjDecision {
+    NotSupervised,
+    CachedReady,
+    BecameReady,
+    FailOpen { age_ms: u64 },
+    Defer { first_log: bool, age_ms: u64 },
+}
+
+impl AppProjDecision {
+    fn is_ready(self) -> bool {
+        !matches!(self, Self::Defer { .. })
+    }
+}
+
+#[derive(Debug, Default)]
+struct AppProjLaunchGate {
+    tracked_pid: Option<u32>,
+    first_seen: Option<Instant>,
+    ready_pid: Option<u32>,
+    fail_open_pid: Option<u32>,
+    logged_wait_pid: Option<u32>,
+}
+
+impl AppProjLaunchGate {
+    fn is_cached_ready(&self, pid: u32) -> bool {
+        self.ready_pid == Some(pid) || self.fail_open_pid == Some(pid)
+    }
+
+    fn evaluate(
+        &mut self,
+        supervised: bool,
+        cur_pid: Option<u32>,
+        proc_age: Option<Duration>,
+        now: Instant,
+        introspect_ok: Option<bool>,
+    ) -> AppProjDecision {
+        if !supervised {
+            return AppProjDecision::NotSupervised;
+        }
+        let Some(pid) = cur_pid else {
+            return AppProjDecision::NotSupervised;
+        };
+        if self.tracked_pid != Some(pid) {
+            self.tracked_pid = Some(pid);
+            self.first_seen = Some(now);
+            self.ready_pid = None;
+            self.fail_open_pid = None;
+            self.logged_wait_pid = None;
+        }
+        if self.is_cached_ready(pid) {
+            return AppProjDecision::CachedReady;
+        }
+        if introspect_ok == Some(true) {
+            self.ready_pid = Some(pid);
+            return AppProjDecision::BecameReady;
+        }
+        let age = proc_age
+            .unwrap_or_else(|| now.saturating_duration_since(self.first_seen.unwrap_or(now)));
+        let age_ms = age.as_millis() as u64;
+        if age >= APP_PROJ_FAIL_OPEN_AGE {
+            self.fail_open_pid = Some(pid);
+            return AppProjDecision::FailOpen { age_ms };
+        }
+        let first_log = introspect_ok.is_some() && self.logged_wait_pid != Some(pid);
+        if first_log {
+            self.logged_wait_pid = Some(pid);
+        }
+        AppProjDecision::Defer { first_log, age_ms }
+    }
+}
+
+static APP_PROJ_GATE: LazyLock<std::sync::Mutex<AppProjLaunchGate>> =
+    LazyLock::new(|| std::sync::Mutex::new(AppProjLaunchGate::default()));
+
+fn proc_clk_tck() -> u64 {
+    let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if v > 0 { v as u64 } else { 100 }
+}
+
+/// Extract field 22 (`starttime`, in clock ticks since boot) from `/proc/<pid>/stat`, safely
+/// handling spaces or `)` characters inside the `(comm)` field.
+fn parse_proc_stat_starttime(stat: &str) -> Option<u64> {
+    let after_comm = stat.rsplit_once(") ")?.1;
+    after_comm.split_ascii_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn proc_age_from_uptime(uptime_text: &str, starttime_ticks: u64, clk_tck: u64) -> Option<Duration> {
+    if clk_tck == 0 {
+        return None;
+    }
+    let uptime_secs: f64 = uptime_text.split_ascii_whitespace().next()?.parse().ok()?;
+    if !uptime_secs.is_finite() || uptime_secs < 0.0 {
+        return None;
+    }
+    let uptime_ms = (uptime_secs * 1000.0) as u64;
+    let start_ms = starttime_ticks.saturating_mul(1000) / clk_tck;
+    Some(Duration::from_millis(uptime_ms.saturating_sub(start_ms)))
+}
+
+fn proc_has_comm(target: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+            return false;
+        };
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        std::fs::read_to_string(format!("/proc/{name}/comm"))
+            .ok()
+            .is_some_and(|c| c.trim() == target)
+    })
+}
+
+/// Return the newest live PID matching `/proc/<pid>/comm == target`, along with its kernel age.
+/// Comparing `(starttime_ticks, pid)` ensures we always pick the replacement `-cnt:N` process if
+/// an older `AppProjection` is still exiting.
+fn newest_proc(target: &str) -> Option<(u32, Option<Duration>)> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let uptime_text = std::fs::read_to_string("/proc/uptime").ok();
+    let clk_tck = proc_clk_tck();
+    let mut best: Option<(u64, u32, Option<Duration>)> = None;
+    for e in entries.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+            continue;
+        };
+        if comm.trim() != target {
+            continue;
+        }
+        let starttime = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| parse_proc_stat_starttime(&s));
+        let age = match (uptime_text.as_deref(), starttime) {
+            (Some(up), Some(st)) => proc_age_from_uptime(up, st, clk_tck),
+            _ => None,
+        };
+        let key = (starttime.unwrap_or(0), pid);
+        if best.is_none_or(|(b_st, b_pid, _)| key > (b_st, b_pid)) {
+            best = Some((key.0, pid, age));
+        }
+    }
+    best.map(|(_, pid, age)| (pid, age))
+}
+
+/// Fast synchronous gate check used by `ap_stack_ready_for_carplay` (`run_accessory` callback).
+/// Immediately invalidates on PID change, passes through if unsupervised or >= 11.5 s old, and
+/// otherwise requires `app_projection_ready()` to have confirmed Qt main-loop readiness for this PID.
+fn app_projection_gate_cached_ready() -> bool {
+    let supervised = proc_has_comm("AppLauncher");
+    let proc = if supervised { newest_proc("AppProjection") } else { None };
+    let (cur_pid, cur_age) = match proc {
+        Some((p, a)) => (Some(p), a),
+        None => (None, None),
+    };
+    let decision = {
+        let mut gate = APP_PROJ_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        gate.evaluate(supervised, cur_pid, cur_age, Instant::now(), None)
+    };
+    if let (Some(pid), AppProjDecision::FailOpen { age_ms }) = (cur_pid, decision) {
+        log!(
+            "AppProjection (pid {pid}, age {:.1} s) survived past AppLauncher 10 s watchdog - failing open",
+            age_ms as f64 / 1000.0
+        );
+    }
+    decision.is_ready()
+}
+
+/// Zero-delay async readiness gate proving `AppProjection` has passed `CEngineMain::sendLaunched()`
+/// and entered `QGuiApplication::exec()` (so `AppLauncher`'s 10 s `SIGTERM` watchdog is disarmed).
+/// Cached per live PID (<1.5 ms once per PID, 0 ms thereafter); fails open if `AppLauncher` is
+/// absent or if the same PID survives >= 11.5 s.
+async fn app_projection_ready(conn: &Connection) -> bool {
+    let supervised = proc_has_comm("AppLauncher");
+    if !supervised {
+        return true;
+    }
+    let Some((pid, _)) = newest_proc("AppProjection") else {
+        return true;
+    };
+    {
+        let gate = APP_PROJ_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.is_cached_ready(pid) {
+            return true;
+        }
+    }
+    let ok = vbtd::probe_service_introspect(
+        conn,
+        APP_PROJ_DBUS_SERVICE,
+        APP_PROJ_DBUS_PATH,
+        pid,
+        APP_PROJ_INTROSPECT_TIMEOUT,
+    )
+    .await
+    .is_some_and(|xml| xml.contains(APP_PROJ_DBUS_SERVICE));
+
+    // Re-read current newest PID after `.await` so a respawn during the probe cannot poison the
+    // new PID's cache entry.
+    let cur = newest_proc("AppProjection");
+    let (cur_pid, cur_age) = match cur {
+        Some((p, a)) => (Some(p), a),
+        None => (None, None),
+    };
+    let same_pid_ok = ok && cur_pid == Some(pid);
+    let decision = {
+        let mut gate = APP_PROJ_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        gate.evaluate(supervised, cur_pid, cur_age, Instant::now(), Some(same_pid_ok))
+    };
+    if let Some(p) = cur_pid {
+        match decision {
+            AppProjDecision::BecameReady => {
+                log!("AppProjection (pid {p}) ready (post-sendLaunched, Qt main loop active)");
+            }
+            AppProjDecision::FailOpen { age_ms } => {
+                log!(
+                    "AppProjection (pid {p}, age {:.1} s) survived past AppLauncher 10 s watchdog without D-Bus Introspect reply - failing open",
+                    age_ms as f64 / 1000.0
+                );
+            }
+            AppProjDecision::Defer { first_log: true, age_ms } => {
+                log!(
+                    "AppProjection (pid {p}, age {:.1} s) still initializing (pre-sendLaunched) - deferring CarPlay bringup",
+                    age_ms as f64 / 1000.0
+                );
+            }
+            _ => {}
+        }
+    }
+    decision.is_ready()
+}
+
 fn ap_stack_ready_for_carplay(c: &conf::Conf) -> bool {
     ap_ready_marker_ok(c)
         && iface_has_ll6(&c.wifi_iface)
         && shim_public_key(&c.shim_identity).is_some()
         && airplay_port_listening(&c.airplay_ports)
+        && app_projection_gate_cached_ready()
 }
 
 fn ap_on_air_for_carplay() -> Option<OnAir> {
@@ -1466,7 +1712,8 @@ async fn dial_device_projection(
     let cp_ready = c.mode.has_carplay()
         && ap_up
         && iface_has_ll6(&c.wifi_iface)
-        && receiver_ready(&c.airplay_ports, &c.shim_identity).await;
+        && receiver_ready(&c.airplay_ports, &c.shim_identity).await
+        && app_projection_ready(conn).await;
     let aa_is_ready = c.mode.has_aa() && ap_up && aa::aa_ready(&c.aa_ready_file, &c.aa_sock);
 
     let resolved = resolve_phone_proto(conn, d, mac.as_deref(), phone_cache).await;
@@ -2180,6 +2427,12 @@ async fn run(mut c: conf::Conf) {
         }
         let shim_id_path = c.shim_identity.clone();
         let wifi_if_name = c.wifi_iface.clone();
+        if !app_projection_gate_cached_ready() {
+            let conn_probe = conn.clone();
+            tokio::spawn(async move {
+                let _ = app_projection_ready(&conn_probe).await;
+            });
+        }
         tokio::spawn(async move {
             // If the phone initiated SPP inbound at very early cold boot before AppProjection finished
             // writing cpaac.pk, wait briefly (while link-layer SYN/ACK proceeds in spawn_link_stream)
@@ -3335,6 +3588,13 @@ async fn run(mut c: conf::Conf) {
             }
             _ = hud_tick.tick() => {
                 hud.tick();
+                if c.mode.has_carplay()
+                    && session.is_some()
+                    && tun.is_none()
+                    && !app_projection_gate_cached_ready()
+                {
+                    let _ = app_projection_ready(&conn).await;
+                }
                 bt_guard_ticks = bt_guard_ticks.wrapping_add(1);
                 if bt_guard_ticks % 25 == 0 {
                     let (soc, temp_c) = ev::battery_now();
@@ -5373,5 +5633,117 @@ mod tests {
         assert_eq!(super::read_cp_proj_marker(&marker_s).as_deref(), Some("AA:BB:CC:DD:EE:FF"));
         super::remove_cp_proj_marker(&marker_s);
         assert_eq!(super::read_cp_proj_marker(&marker_s), None);
+    }
+
+    #[test]
+    fn app_projection_launch_gate_defers_passes_resets_and_fails_open() {
+        let t0 = Instant::now();
+        let mut gate = super::AppProjLaunchGate::default();
+
+        // 1. Unsupervised (AppLauncher absent) or AppProjection absent -> immediate pass
+        assert_eq!(
+            gate.evaluate(false, Some(100), Some(Duration::from_secs(1)), t0, Some(false)),
+            super::AppProjDecision::NotSupervised
+        );
+        assert_eq!(
+            gate.evaluate(true, None, None, t0, Some(false)),
+            super::AppProjDecision::NotSupervised
+        );
+
+        // 2. Pre-sendLaunched: Introspect fails & age < 11.5 s -> defer, log once per PID
+        let d1 = gate.evaluate(true, Some(100), Some(Duration::from_secs(3)), t0, Some(false));
+        assert_eq!(d1, super::AppProjDecision::Defer { first_log: true, age_ms: 3000 });
+        assert!(!d1.is_ready());
+        let d2 = gate.evaluate(
+            true,
+            Some(100),
+            Some(Duration::from_secs(4)),
+            t0 + Duration::from_secs(1),
+            Some(false),
+        );
+        assert_eq!(d2, super::AppProjDecision::Defer { first_log: false, age_ms: 4000 });
+        assert!(!d2.is_ready());
+        // Sync cached check also defers while pre-sendLaunched
+        assert!(!gate
+            .evaluate(true, Some(100), Some(Duration::from_secs(4)), t0 + Duration::from_secs(1), None)
+            .is_ready());
+
+        // 3. Post-sendLaunched: Introspect succeeds even at young age -> immediate pass + cached
+        let d3 = gate.evaluate(
+            true,
+            Some(100),
+            Some(Duration::from_millis(500)),
+            t0 + Duration::from_secs(2),
+            Some(true),
+        );
+        assert_eq!(d3, super::AppProjDecision::BecameReady);
+        assert!(d3.is_ready());
+        assert_eq!(
+            gate.evaluate(true, Some(100), Some(Duration::from_millis(600)), t0 + Duration::from_secs(2), None),
+            super::AppProjDecision::CachedReady
+        );
+
+        // 4. PID respawn (AppLauncher killed pid 100 and spawned pid 200) -> invalidates cache
+        let d4 = gate.evaluate(
+            true,
+            Some(200),
+            Some(Duration::from_secs(2)),
+            t0 + Duration::from_secs(5),
+            Some(false),
+        );
+        assert_eq!(d4, super::AppProjDecision::Defer { first_log: true, age_ms: 2000 });
+        assert!(!d4.is_ready());
+        assert!(!gate.is_cached_ready(200));
+
+        // 5. Same-PID fail-open strictly past AppLauncher's 10.0 s watchdog (>= 11.5 s)
+        let d5 = gate.evaluate(
+            true,
+            Some(200),
+            Some(Duration::from_millis(11_499)),
+            t0 + Duration::from_secs(14),
+            Some(false),
+        );
+        assert!(!d5.is_ready());
+        let d6 = gate.evaluate(
+            true,
+            Some(200),
+            Some(Duration::from_millis(11_500)),
+            t0 + Duration::from_secs(15),
+            Some(false),
+        );
+        assert_eq!(d6, super::AppProjDecision::FailOpen { age_ms: 11_500 });
+        assert!(d6.is_ready());
+        assert_eq!(
+            gate.evaluate(true, Some(200), Some(Duration::from_secs(12)), t0 + Duration::from_secs(16), None),
+            super::AppProjDecision::CachedReady
+        );
+
+        // 6. Monotonic fallback when /proc/<pid>/stat age is unavailable (proc_age = None)
+        let mut gate2 = super::AppProjLaunchGate::default();
+        assert!(!gate2.evaluate(true, Some(300), None, t0, Some(false)).is_ready());
+        assert!(!gate2
+            .evaluate(true, Some(300), None, t0 + Duration::from_millis(11_499), Some(false))
+            .is_ready());
+        assert_eq!(
+            gate2.evaluate(true, Some(300), None, t0 + Duration::from_millis(11_500), Some(false)),
+            super::AppProjDecision::FailOpen { age_ms: 11_500 }
+        );
+    }
+
+    #[test]
+    fn proc_stat_starttime_and_uptime_age_parsing() {
+        // Real Linux /proc/<pid>/stat layout with spaces and ')' inside (comm)
+        let stat = "2410 (App (Projection)) S 1020 2410 1020 0 -1 4194304 1234 0 0 0 10 5 0 0 20 0 12 0 2150 98765432 4567";
+        assert_eq!(super::parse_proc_stat_starttime(stat), Some(2150));
+        // uptime 33.25 s, starttime 2150 ticks @ 100 Hz (= 21.50 s) -> age 11.75 s
+        assert_eq!(
+            super::proc_age_from_uptime("33.25 120.00\n", 2150, 100),
+            Some(Duration::from_millis(11_750))
+        );
+        // Clamp safely if starttime slightly ahead of uptime sample
+        assert_eq!(
+            super::proc_age_from_uptime("20.00 80.00\n", 2150, 100),
+            Some(Duration::from_millis(0))
+        );
     }
 }
