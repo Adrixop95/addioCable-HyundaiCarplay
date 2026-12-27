@@ -1674,6 +1674,7 @@ fn run(
     let mut state = build_car(&active_profile);
     let mut ui_sync = ui_sync::UiSync::default();
     let mut logged = 0u32;
+    let mut last_logged: Option<(Instant, serde_json::Map<String, Value>)> = None;
 
     let mut vol_list: Vec<u8> = Vec::new();
     let mut last_non_muted_media: u8 = 10;
@@ -1734,10 +1735,16 @@ fn run(
                         spawn_initial_can_query(sender_prog.clone(), "CAN is back after 2 min of silence");
                     }
                     if frames.take(id, &data) {
+                        // Every change of what the phone is shown, the raw frames otherwise every 10 s: counters in
+                        // them change all the time, and with a line for each the log ended before the drive did.
                         if logged < 3000 {
-                            logged += 1;
-                            let values = Value::Object(frames.climate());
-                            vs_log!("[iap2vs] {} car {id:X} | {} | {values}", uptime(), frames.dump());
+                            let values = frames.climate();
+                            if last_logged.as_ref().is_none_or(|(at, v)| *v != values || at.elapsed() >= Duration::from_secs(10)) {
+                                logged += 1;
+                                last_logged = Some((Instant::now(), values.clone()));
+                                let values = Value::Object(values);
+                                vs_log!("[iap2vs] {} car {id:X} | {} | {values}", uptime(), frames.dump());
+                            }
                         }
                         if let Some(c) = copy {
                             let _ = std::fs::write(c, frames.dump());

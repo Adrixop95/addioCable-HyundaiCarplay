@@ -140,6 +140,7 @@ chsmack() { :; }
 trim_flog() { :; }
 W=$TMP; CPU_LOG=$TMP/cpu-top.log
 cpu_sample() { echo "[up 1] CPU line" >> "$CPU_LOG"; }
+note_radio() { radio="radio: phone at -61 dBm"; }
 . "$TMP/note.sh"
 copied() { grep -c 'audio glitch: ' "$FLOG" 2>/dev/null || true; }
 note_glitches; [ ! -e "$FLOG" ] || fail "wrote without a log"
@@ -148,6 +149,7 @@ note_glitches; [ ! -e "$FLOG" ] || fail "wrote without a glitch line"
 echo "[    2.000] audio glitch: count 0 -> 1" >> "$R/cpaac.log"
 note_glitches; note_glitches; [ "$(copied)" = 1 ] || fail "one glitch copied $(copied) times"
 grep -q '^  \[up 1\] CPU line' "$FLOG" || fail "no CPU line with the glitch"
+grep -q '^  radio: phone at -61 dBm' "$FLOG" || fail "no radio line with the glitch"
 i=0; while [ $i -lt 30 ]; do echo "[    3.000] audio glitch: count $i" >> "$R/cpaac.log"; i=$((i+1)); done
 note_glitches; [ "$(copied)" = 11 ] && grep -q 'last 10 shown' "$FLOG" || fail "limit per look"
 echo "[    4.000] audio glitch: count 0 -> 1" > "$R/cpaac.log"

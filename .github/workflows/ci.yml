@@ -69,6 +69,7 @@ jobs:
           sh tests/car-name.sh
           sh tests/redact.sh
           sh tests/cpu-sample.sh
+          sh tests/flight-watch.sh
           sh tests/collect-logs.sh
           sh tests/start-times.sh
           sh tests/log-overview.sh
@@ -99,7 +100,7 @@ jobs:
 
       - name: Run the log and boot tests with sh and awk of the car's BusyBox version
         run: |
-          sh scripts/test-busybox.sh tests/redact.sh tests/collect-logs.sh tests/start-times.sh tests/log-overview.sh tests/cpu-sample.sh tests/usb-startup.sh \
+          sh scripts/test-busybox.sh tests/redact.sh tests/collect-logs.sh tests/start-times.sh tests/log-overview.sh tests/cpu-sample.sh tests/flight-watch.sh tests/usb-startup.sh \
             tests/usb-workers.sh tests/usb-failed.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh \
             tests/boot-wifi.sh tests/boot-trial.sh tests/ap-conf.sh tests/carplay-ie.sh tests/split-coldboot.sh \
             tests/ultra-keepalive.sh
