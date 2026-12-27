@@ -184,8 +184,19 @@ static uint32_t g_w, g_h;
 static int g_mode; /* 0 = stock, 1 = classic+VS, 2 = apps, 3 = ultra */
 static int g_sq_corners;
 static int g_dock_cfg = -1;
+static uintptr_t g_wired_info_tid;
+static void *g_wired_test_session;
+static int g_fix_ids_called, g_wired_seen_in_real, g_wired_marked, g_wired_cleared;
 
 static int disabled(void) { return 0; }
+static int in_wired_info(void)
+{
+	uintptr_t tid = __atomic_load_n(&g_wired_info_tid, __ATOMIC_ACQUIRE);
+	return tid != 0 && tid == (uintptr_t)pthread_self();
+}
+static int session_is_wireless(void *s) { return s != g_wired_test_session; }
+static void mark_wired_session(void *s, int wf) { (void)s; if (wf) g_wired_marked++; }
+static void clear_wired_session(void *s, const char *why) { (void)s; (void)why; g_wired_cleared++; }
 static void corners_cfg(long *m, long *va, long *feat)
 {
 	if (m) *m = g_sq_corners ? 1 : 0;
@@ -199,7 +210,7 @@ static int apps_effective(void) { return g_mode == 2 || (g_mode == 3 && ultra_sp
 static int dock_edge(void) { return g_dock_cfg; }
 static void sync_rhd_flag(int r) { (void)r; }
 static int resolve_night_mode(int fb) { return fb < 0 ? 1 : fb; }
-static void fix_ids(void *info) { (void)info; }
+static void fix_ids(void *info) { (void)info; g_fix_ids_called++; }
 static void dump_plist(const char *w, int n, const void *p) { (void)w; (void)n; (void)p; }
 static void vs_info(void *info, int u, int r) { (void)info; (void)u; (void)r; }
 
@@ -221,7 +232,8 @@ static void *real_copy_info(void *a, void *b, void *c, void *d, void *e, void *f
 	cfl_int(&cf, d0, "heightPhysical", 110);
 	cfl_int(&cf, d0, "features", 8);
 	cf.add(displays, d0);
-	corners_apply(displays, g_w, g_h);
+	if (in_wired_info()) g_wired_seen_in_real++;
+	else corners_apply(displays, g_w, g_h);
 	cfl_set(&cf, info, "displays", displays);
 	return info;
 }
@@ -346,6 +358,42 @@ int main(void)
 				}
 			}
 		}
+	}
+
+	/* 5. Wired USB CarPlay isolation: even with Ultra (mode=3) + sq=1 enabled, a wired session
+	 * must receive 100% untouched stock OEM /info (no fix_ids, no viewAreas, no cornerMasks,
+	 * no Cluster_Display, no displayPanels) and set g_in_wired_info during real(). */
+	{
+		int fake_wired = 0, fake_wireless = 0;
+		g_wired_test_session = &fake_wired;
+		g_w = 1920;
+		g_h = 720;
+		g_mode = 3;
+		g_sq_corners = 1;
+		g_fix_ids_called = 0;
+		g_wired_seen_in_real = 0;
+		g_wired_marked = 0;
+		g_wired_cleared = 0;
+
+		void *winfo = AirPlayCopyServerInfo(&fake_wired, 0, 0, 0, 0, 0);
+		ASSERT_MSG(winfo != NULL, "wired info is NULL");
+		ASSERT_MSG(g_wired_seen_in_real == 1, "in_wired_info() was not set during real()");
+		ASSERT_MSG(!in_wired_info(), "g_wired_info_tid leaked after return");
+		ASSERT_MSG(g_wired_marked == 1, "mark_wired_session not called for wired /info");
+		ASSERT_MSG(g_fix_ids_called == 0, "fix_ids must not mutate wired /info");
+		const void *wds = cfl_displays(&c, winfo);
+		ASSERT_MSG(wds != NULL && c.count(wds) == 1, "wired /info must keep 1 stock display");
+		const void *wd0 = c.at(wds, 0);
+		ASSERT_MSG(cfl_get(&c, wd0, "viewAreas") == NULL, "wired /info must omit viewAreas");
+		ASSERT_MSG(cfl_get(&c, wd0, "cornerMasks") == NULL, "wired /info must omit cornerMasks");
+		ASSERT_MSG(cfl_get(&c, winfo, "displayPanels") == NULL, "wired /info must omit displayPanels");
+
+		/* Subsequent wireless session clears wired state and restores Ultra /info */
+		void *wlinfo = AirPlayCopyServerInfo(&fake_wireless, 0, 0, 0, 0, 0);
+		ASSERT_MSG(wlinfo != NULL && g_wired_cleared == 1, "wireless /info did not clear wired state");
+		ASSERT_MSG(g_fix_ids_called == 1, "wireless /info skipped fix_ids");
+		ASSERT_MSG(c.count(cfl_displays(&c, wlinfo)) == 2, "wireless Ultra /info lost Cluster_Display");
+		g_wired_test_session = NULL;
 	}
 	return 0;
 }

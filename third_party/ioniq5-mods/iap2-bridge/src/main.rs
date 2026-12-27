@@ -516,8 +516,72 @@ async fn app_projection_ready(conn: &Connection) -> bool {
     decision.is_ready()
 }
 
+const WIRED_ACTIVE_FLAG: &str = "/run/iap2bt/wired.active";
+const WIRED_NO_GUARD_FLAG: &str = "/run/iap2bt/wired.no_guard";
+
+/// True when a wired USB CarPlay session is active (either `libcpaac.so` wrote its PID to
+/// `/run/iap2bt/wired.active` and that process is still alive, or Linux USB gadget NCM `ncm0` is
+/// up with carrier), unless opted out via `/run/iap2bt/wired.no_guard`.
+fn wired_carplay_active_at(
+    wired_flag: &std::path::Path,
+    no_guard_flag: &std::path::Path,
+    sys_net: &std::path::Path,
+    proc_dir: &std::path::Path,
+) -> bool {
+    if no_guard_flag.exists() {
+        return false;
+    }
+    if let Ok(raw) = std::fs::read_to_string(wired_flag) {
+        let trimmed = raw.trim();
+        if let Ok(pid) = trimmed.parse::<u32>() {
+            // `libcpaac.so` writes its PID so an unrespawned AppProjection crash cannot leave a
+            // stale lock; accept "1" or non-PID markers for tests / manual overrides.
+            if pid <= 1 || proc_dir.join(pid.to_string()).exists() {
+                return true;
+            }
+        } else {
+            return true;
+        }
+    }
+    let ncm0 = sys_net.join("ncm0");
+    if !ncm0.exists() {
+        return false;
+    }
+    if let Ok(op) = std::fs::read_to_string(ncm0.join("operstate"))
+        && op.trim().eq_ignore_ascii_case("up")
+    {
+        return true;
+    }
+    // On Linux 4.1 `usb_f_ncm`, operstate is often "unknown" while active: check IFF_UP + carrier.
+    let flags = std::fs::read_to_string(ncm0.join("flags"))
+        .ok()
+        .and_then(|s| {
+            u32::from_str_radix(
+                s.trim().trim_start_matches("0x").trim_start_matches("0X"),
+                16,
+            )
+            .ok()
+        })
+        .unwrap_or(0);
+    let carrier = std::fs::read_to_string(ncm0.join("carrier"))
+        .ok()
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+    (flags & 0x1) != 0 && carrier
+}
+
+fn wired_carplay_active() -> bool {
+    wired_carplay_active_at(
+        std::path::Path::new(WIRED_ACTIVE_FLAG),
+        std::path::Path::new(WIRED_NO_GUARD_FLAG),
+        std::path::Path::new("/sys/class/net"),
+        std::path::Path::new("/proc"),
+    )
+}
+
 fn ap_stack_ready_for_carplay(c: &conf::Conf) -> bool {
-    ap_ready_marker_ok(c)
+    !wired_carplay_active()
+        && ap_ready_marker_ok(c)
         && iface_has_ll6(&c.wifi_iface)
         && shim_public_key(&c.shim_identity).is_some()
         && airplay_port_listening(&c.airplay_ports)
@@ -1708,8 +1772,10 @@ async fn dial_device_projection(
     known_ports: &mut Vec<String>,
 ) -> DialOutcome {
     // the marker first: until it exists there is no need to run wpa_cli/iw on a unit busy booting
+    let wired_cp = wired_carplay_active();
     let ap_up = ap_ready_marker_ok(c) && ap_on_air().is_some();
-    let cp_ready = c.mode.has_carplay()
+    let cp_ready = !wired_cp
+        && c.mode.has_carplay()
         && ap_up
         && iface_has_ll6(&c.wifi_iface)
         && receiver_ready(&c.airplay_ports, &c.shim_identity).await
@@ -1720,7 +1786,11 @@ async fn dial_device_projection(
     let candidates: Vec<aa::SppProto> = match (c.mode, resolved) {
         (conf::WirelessMode::CarPlay, _) | (conf::WirelessMode::Both, Some(aa::SppProto::CarPlay)) => {
             if !cp_ready {
-                log!("ConnectSPP deferred: waiting for CarPlay readiness (cp_ready={cp_ready})");
+                if wired_cp {
+                    log!("ConnectSPP deferred: wired USB CarPlay active");
+                } else {
+                    log!("ConnectSPP deferred: waiting for CarPlay readiness (cp_ready={cp_ready})");
+                }
                 return DialOutcome::NotReady;
             }
             vec![aa::SppProto::CarPlay]
@@ -2505,8 +2575,20 @@ async fn run(mut c: conf::Conf) {
         }
     };
 
+    let mut wired_cp_was_active = false;
     loop {
+        let wired_cp_now = wired_carplay_active();
+        if wired_cp_now != wired_cp_was_active {
+            wired_cp_was_active = wired_cp_now;
+            if wired_cp_now {
+                log!("wired USB CarPlay active (ncm0/wired.active) - pausing wireless CarPlay Bluetooth bringup");
+                bt_watch.cancel_pending();
+            } else {
+                log!("wired USB CarPlay ended - resuming wireless CarPlay Bluetooth bringup");
+            }
+        }
         let bt_idle = tun.is_none()
+            && !wired_cp_now
             && aa_sess.is_none()
             && !aa_was_active
             && pending_uipc_ch.is_none()
@@ -2732,21 +2814,25 @@ async fn run(mut c: conf::Conf) {
                                     ));
                                 }
                                 Some(aa::SppProto::CarPlay) => {
-                                    if let Some(old) = aa_sess.take() {
-                                        old.close();
-                                    }
-                                    if session.as_ref().is_some_and(|s| s.ch.is_some() || s.gated) {
-                                        if let Some(mut old) = session.take() {
-                                            log!("new connection while session #{} runs - closing it", old.sid);
-                                            let _ = old.wr.shutdown().await;
-                                        }
-                                        sid += 1;
-                                        session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
-                                    } else if let Some(s) = &session {
-                                        log!("channel opened for session #{} (no data yet) - keeping it", s.sid);
+                                    if wired_cp_now {
+                                        log!("ignoring inbound Bluetooth CarPlay SPP on ch={} while wired USB CarPlay is active", rec.layer_specific);
                                     } else {
-                                        sid += 1;
-                                        session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
+                                        if let Some(old) = aa_sess.take() {
+                                            old.close();
+                                        }
+                                        if session.as_ref().is_some_and(|s| s.ch.is_some() || s.gated) {
+                                            if let Some(mut old) = session.take() {
+                                                log!("new connection while session #{} runs - closing it", old.sid);
+                                                let _ = old.wr.shutdown().await;
+                                            }
+                                            sid += 1;
+                                            session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
+                                        } else if let Some(s) = &session {
+                                            log!("channel opened for session #{} (no data yet) - keeping it", s.sid);
+                                        } else {
+                                            sid += 1;
+                                            session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
+                                        }
                                     }
                                 }
                                 None => {
@@ -2849,6 +2935,10 @@ async fn run(mut c: conf::Conf) {
                                     continue;
                                 }
                                 aa::SppProto::CarPlay => {
+                                    if wired_cp_now {
+                                        log!("ignoring classified inbound Bluetooth iAP2 on ch={pch} while wired USB CarPlay is active");
+                                        continue;
+                                    }
                                     sid += 1;
                                     session = Some(start(&format!("classified iAP2 on channel {pch}"), &cp, sid, false));
                                 }
@@ -2933,6 +3023,9 @@ async fn run(mut c: conf::Conf) {
                      rec.event, rec.data.len(), packet_head(&rec.data));
                 let marker = find(&rec.data, &DETECT_MARKER);
                 if session.is_none() {
+                    if wired_cp_now {
+                        continue;
+                    }
                     if marker.is_some() || fresh_conn {
                         state("bt_data");
                         sid += 1;
@@ -3384,8 +3477,12 @@ async fn run(mut c: conf::Conf) {
                     log!("Both mode: {PENDING_PROTO_WAIT_MS} ms silence on ch={pch} -> starting {chosen:?}");
                     match chosen {
                         aa::SppProto::CarPlay => {
-                            sid += 1;
-                            session = Some(start(&format!("deferred fallback on channel {pch}"), &cp, sid, false));
+                            if wired_cp_now {
+                                log!("Both mode: ignoring deferred CarPlay on ch={pch} while wired USB CarPlay is active");
+                            } else {
+                                sid += 1;
+                                session = Some(start(&format!("deferred fallback on channel {pch}"), &cp, sid, false));
+                            }
                         }
                         aa::SppProto::AndroidAuto => {
                             aa_same_peer_verify = None;
@@ -3972,8 +4069,12 @@ async fn run(mut c: conf::Conf) {
                     bt_watch.cancel_pending();
                     match chosen {
                         aa::SppProto::CarPlay if c.mode.has_carplay() => {
-                            sid += 1;
-                            session = Some(start(&format!("new SerialPort {:?}", inspected[0].0), &cp, sid, false));
+                            if wired_cp_now {
+                                log!("ignoring new CarPlay SerialPort {:?} while wired USB CarPlay is active", inspected[0].0);
+                            } else {
+                                sid += 1;
+                                session = Some(start(&format!("new SerialPort {:?}", inspected[0].0), &cp, sid, false));
+                            }
                         }
                         aa::SppProto::AndroidAuto if c.mode.has_aa() => {
                             if let Some(ch) = *chan_rx.borrow() {
@@ -4098,6 +4199,10 @@ async fn run(mut c: conf::Conf) {
             _ = tokio::time::sleep_until(early.first().copied().unwrap_or_else(tokio::time::Instant::now)), if !early.is_empty() => {
                 // only while the phone has opened nothing at all: no session, no channel
                 if sid == 0 && aid == 0 && chan_rx.borrow().is_none() {
+                    if wired_cp_now {
+                        early[0] = tokio::time::Instant::now() + Duration::from_millis(BT_DEFER_MS);
+                        continue;
+                    }
                     if adapter_is_discoverable(&conn, &adapters).await {
                         was_discoverable = true;
                         bt_watch.on_pairing_active(Instant::now());
@@ -4167,7 +4272,7 @@ async fn run(mut c: conf::Conf) {
                     early.clear();
                 }
             }
-            _ = connect_tick.tick(), if session.is_none() && tun.is_none() && aa_sess.is_none() && !aa_was_active && c.connect_out => {
+            _ = connect_tick.tick(), if session.is_none() && tun.is_none() && !wired_cp_now && aa_sess.is_none() && !aa_was_active && c.connect_out => {
                 if adapter_is_discoverable(&conn, &adapters).await {
                     was_discoverable = true;
                     bt_watch.on_pairing_active(Instant::now());
@@ -5774,5 +5879,61 @@ mod tests {
             super::proc_age_from_uptime("20.00 80.00\n", 2150, 100),
             Some(Duration::from_millis(0))
         );
+    }
+
+    #[test]
+    fn wired_carplay_detection_flag_ncm0_and_opt_out() {
+        let base = std::env::temp_dir().join(format!(
+            "iap2bt-wired-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let sys_net = base.join("sys_net");
+        let proc_dir = base.join("proc");
+        let wired_flag = base.join("wired.active");
+        let no_guard = base.join("wired.no_guard");
+        std::fs::create_dir_all(&sys_net).unwrap();
+        std::fs::create_dir_all(&proc_dir).unwrap();
+
+        // 1. Clean idle car (no flag, no ncm0) -> false
+        assert!(!super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+
+        // 2. wired.active with live PID -> true; dead PID -> false (prevents stale lock)
+        std::fs::create_dir_all(proc_dir.join("4242")).unwrap();
+        std::fs::write(&wired_flag, "4242\n").unwrap();
+        assert!(super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+        std::fs::write(&wired_flag, "99999\n").unwrap();
+        assert!(!super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+        // Manual "1\n" marker still works
+        std::fs::write(&wired_flag, "1\n").unwrap();
+        assert!(super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+        let _ = std::fs::remove_file(&wired_flag);
+
+        // 3. ncm0 present but down / no carrier -> false
+        let ncm0 = sys_net.join("ncm0");
+        std::fs::create_dir_all(&ncm0).unwrap();
+        std::fs::write(ncm0.join("operstate"), "down\n").unwrap();
+        std::fs::write(ncm0.join("flags"), "0x1002\n").unwrap();
+        std::fs::write(ncm0.join("carrier"), "0\n").unwrap();
+        assert!(!super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+
+        // 4. ncm0 Linux 4.1 usb_f_ncm active (operstate=unknown, IFF_UP=0x1003, carrier=1) -> true
+        std::fs::write(ncm0.join("operstate"), "unknown\n").unwrap();
+        std::fs::write(ncm0.join("flags"), "0x1003\n").unwrap();
+        std::fs::write(ncm0.join("carrier"), "1\n").unwrap();
+        assert!(super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+
+        // 5. ncm0 operstate=up -> true
+        std::fs::write(ncm0.join("operstate"), "up\n").unwrap();
+        std::fs::write(ncm0.join("flags"), "0x1002\n").unwrap();
+        std::fs::write(ncm0.join("carrier"), "0\n").unwrap();
+        assert!(super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+
+        // 6. Opt-out file overrides everything to false
+        std::fs::write(&wired_flag, "1\n").unwrap();
+        std::fs::write(&no_guard, "1\n").unwrap();
+        assert!(!super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

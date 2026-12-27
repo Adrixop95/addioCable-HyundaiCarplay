@@ -108,6 +108,8 @@ static void ultra_info(void *i) { (void)i; printf("ultra "); }
 static void vs_info(void *i, int u, int r) { (void)i, (void)u, (void)r; printf("description "); }
 static void vs_panels(void *i, int u) { (void)i, (void)u; printf("panels "); }
 static void dump_plist(const char *w, int n, const void *p) { (void)w, (void)n, (void)p; printf("dump "); }
+static int wired_info_enter(void *s) { (void)s; return 0; }
+static void wired_info_leave(int w) { (void)w; }
 #include "info.inc"
 int main(void)
 {

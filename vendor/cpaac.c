@@ -222,6 +222,26 @@ static int is_aa_only_mode(void)
 static int disabled(void) { return access(OFF_FLAG, F_OK) == 0 || is_aa_only_mode(); }
 static int diag_enabled(void) { return access(DIAG_FLAG, F_OK) == 0; }
 
+/* Wired USB CarPlay isolation:
+ *   - `g_in_wired_info` is set around libAirPlay's real AirPlayCopyServerInfo() when the incoming
+ *     session is wired (transportType != WiFi/BTLE/WiFiDirect), so synchronous sub-calls on the
+ *     same thread (AirPlayGetFeatures, AirPlayInfoArrayAddAudioFormat, AirPlayInfoArrayAddAudioLatency,
+ *     AirPlayInfoArrayAddScreenDisplay) return 100% untouched stock OEM receiver data.
+ *   - `WIRED_ACTIVE_FLAG` (/run/iap2bt/wired.active) + `g_wired_active` track an active wired
+ *     session so HTTPHeader_AddFieldF keeps stock AirTunes/320.17.6 and iap2bt stands down on
+ *     Bluetooth instead of colliding with wired USB CarPlay. */
+#define WIRED_ACTIVE_FLAG CPAAC_RUNDIR "/wired.active"
+static uintptr_t g_wired_info_tid;
+static int g_wired_active;
+static int session_is_wireless(void *session);
+static void mark_wired_session(void *session, int write_flag);
+static void clear_wired_session(void *session, const char *why);
+static int in_wired_info(void)
+{
+	uintptr_t tid = __atomic_load_n(&g_wired_info_tid, __ATOMIC_ACQUIRE);
+	return tid != 0 && tid == (uintptr_t)pthread_self();
+}
+
 /* key=value lines in a run-dir config file (space/tab/CR trimmed); 1 and *out when found */
 static int conf_get(const char *path, const char *key, long *out)
 {
@@ -357,6 +377,7 @@ EXPORT int32_t AirPlayInfoArrayAddAudioFormat(void **arr, uint32_t type, const v
 	static AddFmtFn real;
 	if (!real) real = (AddFmtFn)next("AirPlayInfoArrayAddAudioFormat");
 	if (!real) return ERR_PARAM;
+	if (in_wired_info()) return real(arr, type, audio_type, in, out);
 	/* as LIVI's receiver: Opus (mono) next to the PCM of the default/alert/telephony/speechRecognition
 	 * and 101/default entries, on BOTH sides of the in/out ones. Over Wi-Fi the phone fails the whole
 	 * table without it - "Error in creating formats for type 100 / telephony", kParamErr, "Buffered
@@ -405,6 +426,7 @@ EXPORT int32_t AirPlayInfoArrayAddAudioLatency(void **arr, uint32_t type, const 
 	static AddLatFn real;
 	if (!real) real = (AddLatFn)next("AirPlayInfoArrayAddAudioLatency");
 	if (!real) return ERR_PARAM;
+	if (in_wired_info()) return real(arr, type, audio_type, rate, size, channels, in_us, out_us);
 	int32_t st = real(arr, type, audio_type, rate, size, channels, in_us, out_us);
 	if (st == 0 && type == 100 && (is_type(audio_type, "media") || is_type(audio_type, "default")) && !disabled()) {
 		int32_t s2 = real(arr, 102, audio_type, rate, size, channels, in_us, out_us);
@@ -600,6 +622,7 @@ EXPORT int32_t AirPlayInfoArrayAddScreenDisplay(void **arr, const void *id, uint
 	static AddScreenFn real;
 	if (!real) real = (AddScreenFn)next("AirPlayInfoArrayAddScreenDisplay");
 	if (!real) return ERR_PARAM;
+	if (in_wired_info()) return real(arr, id, a, b, c, d, e, f, g);
 	CFCStrFn cstr = (CFCStrFn)dlsym(RTLD_DEFAULT, "CFStringGetCStringPtr");
 	const char *s = (id && cstr) ? cstr(id, 0x08000100 /* kCFStringEncodingUTF8 */) : NULL;
 	long v;
@@ -2014,13 +2037,38 @@ static void vs_panels(void *info, int ultra)
 	c.rel(panels);
 }
 
+static int wired_info_enter(void *session)
+{
+	if (!session || disabled()) return 0;
+	if (!session_is_wireless(session)) {
+		__atomic_store_n(&g_wired_info_tid, (uintptr_t)pthread_self(), __ATOMIC_RELEASE);
+		mark_wired_session(session, 1);
+		return 1;
+	}
+	clear_wired_session(NULL, "wireless /info");
+	return 0;
+}
+
+static void wired_info_leave(int is_wired)
+{
+	if (is_wired) __atomic_store_n(&g_wired_info_tid, 0, __ATOMIC_RELEASE);
+}
+
 EXPORT void *AirPlayCopyServerInfo(void *a, void *b, void *c, void *d, void *e, void *f)
 {
 	static CopyInfoFn real;
 	static int dumps;
+	static void *last_wired_info;
 	if (!real) real = (CopyInfoFn)next("AirPlayCopyServerInfo");
 	if (!real) return NULL;
+	int wired = wired_info_enter(a);
 	void *info = real(a, b, c, d, e, f);
+	wired_info_leave(wired);
+	if (wired) {
+		if (__atomic_exchange_n(&last_wired_info, a, __ATOMIC_RELAXED) != a)
+			L("/info: wired session %p - returning stock OEM receiver info untouched", a);
+		return info;
+	}
 	int info_rhd = -1;
 	if (info && !disabled()) {
 		struct cfl rc;
@@ -2060,6 +2108,7 @@ EXPORT uint64_t AirPlayGetFeatures(void *a, void *b, void *c, void *d, void *e, 
 	static uint64_t last = ~0ULL;
 	if (!real) real = (GetFeaturesFn)next("AirPlayGetFeatures");
 	if (!real) return 0;
+	if (in_wired_info()) return real(a, b, c, d, e, f);
 	uint64_t add = FEATURES_ADD | (ultra_effective() ? LIVI_ALL_FEATURES : 0ULL);
 	uint64_t v = real(a, b, c, d, e, f), out = disabled() ? v : (v | add);
 	if (out != last) L("features = 0x%llx -> 0x%llx", (unsigned long long)v, (unsigned long long)out);
@@ -2088,10 +2137,61 @@ static pthread_mutex_t g_sess_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static int g_tun_up = -1;
 static void *g_session;
 static int g_session_wireless;	/* set and cleared with g_session, under g_sess_mu; the audio path reads it without */
+static void *g_wired_session;	/* active wired USB session, guarded by g_sess_mu */
 static void *g_torn_session;
 static int g_playout_reset;
 static unsigned long g_tun_in, g_tun_out, g_tun_fail;
 static void release_pairing_session(void);
+
+static void write_wired_active_file(int active)
+{
+	if (!active) {
+		(void)unlink(WIRED_ACTIVE_FLAG);
+		return;
+	}
+	int fd = open(WIRED_ACTIVE_FLAG ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+	if (fd >= 0) {
+		char buf[32];
+		int n = snprintf(buf, sizeof buf, "%d\n", (int)getpid());
+		if (n > 0 && (size_t)n < sizeof buf) (void)!write(fd, buf, (size_t)n);
+		(void)fchmod(fd, 0644);
+		(void)fsetxattr(fd, "security.SMACK64", "*", 1, 0);
+		close(fd);
+		(void)rename(WIRED_ACTIVE_FLAG ".tmp", WIRED_ACTIVE_FLAG);
+	}
+}
+
+static void mark_wired_session(void *session, int write_flag)
+{
+	if (!session) return;
+	int changed = 0;
+	pthread_mutex_lock(&g_sess_mu);
+	if (g_wired_session != session) {
+		g_wired_session = session;
+		changed = 1;
+	}
+	__atomic_store_n(&g_wired_active, 1, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&g_sess_mu);
+	if (write_flag && changed) write_wired_active_file(1);
+}
+
+static void clear_wired_session(void *session, const char *why)
+{
+	int cleared = 0;
+	void *prev = NULL;
+	pthread_mutex_lock(&g_sess_mu);
+	if (g_wired_session && (!session || g_wired_session == session)) {
+		prev = g_wired_session;
+		g_wired_session = NULL;
+		__atomic_store_n(&g_wired_active, 0, __ATOMIC_RELEASE);
+		cleared = 1;
+	}
+	pthread_mutex_unlock(&g_sess_mu);
+	if (cleared) {
+		write_wired_active_file(0);
+		L("wired: session %p cleared via %s", prev, why ? why : "?");
+	}
+}
 
 static const void *cfkey(const char *s)
 {
@@ -2329,9 +2429,11 @@ static int session_command(void *session, const void *cmd, const void *params, c
 	if (strcmp(name, "startSession") == 0) {
 		fp_confirmed();
 		if (!session_is_wireless(session)) {
+			mark_wired_session(session, 1);
 			L("tunnel: wired session %p - leaving iAP2 to USB", session);
 			return 0;
 		}
+		clear_wired_session(NULL, "wireless startSession");
 		(void)aaw_force_disconnect();
 		long cm_now = 0;
 		corners_cfg(&cm_now, NULL, NULL);
@@ -2438,6 +2540,7 @@ static void end_tracked_session(void *session, const char *why)
 	}
 	never_started = had_setup && !ended && g_session == NULL;
 	pthread_mutex_unlock(&g_sess_mu);
+	if (session) clear_wired_session(session, why);
 	int was_resize = (ended || had_setup) ? __atomic_exchange_n(&g_resize_reconnect, 0, __ATOMIC_ACQ_REL) : 0;
 	if (ended || is_finalize) {
 		__atomic_store_n(&g_playout_reset, 1, __ATOMIC_RELEASE);
@@ -4039,6 +4142,9 @@ __attribute__((visibility("hidden"), used)) const char *srv_arg(const char *name
 {
 	resolve_addf_real();
 	if (g_srcvers[0] && name && fmt && strcmp(name, "Server") == 0 && strcmp(fmt, "AirTunes/%s") == 0 && !disabled()) {
+		if (__atomic_load_n(&g_wired_active, __ATOMIC_ACQUIRE) &&
+		    !__atomic_load_n(&g_session_wireless, __ATOMIC_ACQUIRE))
+			return arg;
 		static int said;
 		if (!said++) L("RTSP Server header: AirTunes/%s -> AirTunes/%s", arg ? arg : "?", g_srcvers);
 		return g_srcvers;
@@ -6239,7 +6345,10 @@ __attribute__((constructor)) static void hello(void)
 	static const char app_suffix[] = "/AppProjection";
 	size_t elen = strlen(exe), slen = sizeof app_suffix - 1;
 	int is_app_proj = (elen >= slen && strcmp(exe + elen - slen, app_suffix) == 0);
-	if (is_app_proj) snapshot_prev_log_on_restart();
+	if (is_app_proj) {
+		snapshot_prev_log_on_restart();
+		(void)unlink(WIRED_ACTIVE_FLAG);
+	}
 	L("cpaac loaded into pid %d (%s)%s", (int)getpid(), exe,
 	  access(OFF_FLAG, F_OK) == 0 ? " - DISABLED by " OFF_FLAG
 	                              : (is_aa_only_mode() ? " - CarPlay hooks off (mode=aa)" : ""));
