@@ -336,7 +336,7 @@ addio_version() {
 # NB: never use `awk -v`: Gen5W_L glibc-2.25 /bin/busybox awk 1.23.2 aborts with `free(): invalid pointer`.
 FLIGHT_DIR="${COLLECT_FLIGHT_DIR:-/tmp/flight_watch}"
 start_times() {
-	LC_ALL=C ST_FW="$FLIGHT_DIR" ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
+	LC_ALL=C ST_LD="$LOG_DATA" ST_FW="$FLIGHT_DIR" ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
 	function first(b, k, t) { if (!((b, k) in M) || t < M[b, k]) M[b, k] = t }
 	function session(b, t, kind) {
 		if (!((b, "session") in M) || t < M[b, "session"]) { M[b, "session"] = t; K[b] = kind }
@@ -361,6 +361,33 @@ start_times() {
 		k = stamp(l) name	# the kernel log and the flight recorder have the same line
 		if (k in CS) return
 		CS[k] = 1; CW[++cn] = when; CT[cn] = name sprintf(" (%.0f s after power-on)", stamp(l)) note
+	}
+	# ApplicationManager notes each app that ended: "... a_nSigNum[15] a_strName[AppNavi] ... time (2026-12-27)13:57:02.141"
+	function ended(l,    d, t, o, b, w, s, best, name, sig, k) {
+		if (l !~ /a_nSigNum\[[0-9]+\] a_strName\[[A-Za-z0-9_]+\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
+		match(l, /\(20[0-9-]+\)/); d = substr(l, RSTART + 1, 10); t = secs(substr(l, RSTART + 12, 8))
+		best = -1
+		for (o = 1; o <= on && o <= 10; o++) {	# the last power-on before it, on the same day
+			w = heading(ORDER[o]); s = wrap(t - CK[ORDER[o]])
+			if (index(w, " " d " ") && t >= s && s <= LT[ORDER[o]] + 60 && (best < 0 || s < best)) { best = s; b = ORDER[o] }
+		}
+		if (best < 0) return
+		name = l; sub(/^.*a_strName\[/, "", name); sub(/\].*/, "", name)
+		sig = l; sub(/^.*a_nSigNum\[/, "", sig); sig += 0; k = b SUBSEP name SUBSEP sig
+		if (!(k in EN)) { EK[++en] = k; ES[k] = best }
+		EN[k]++; if (best < ES[k]) ES[k] = best
+	}
+	function ended_of(b,    i, a, n, t) {
+		for (i = 1; i <= en; i++) {
+			split(EK[i], a, SUBSEP); n = EN[EK[i]]
+			if (a[1] != b) continue
+			t = a[3] == 15 ? " was stopped by the system" : " crashed (signal " a[3] ")"
+			if (n > 1) t = t " " n " times, first"
+			t = t sprintf(" %.0f s after power-on", ES[EK[i]])
+			if (a[3] == 15 && ES[EK[i]] < 180) t = t ", as it does with an app that takes over 10 s to start"
+			if (a[2] == "AppProjection") t = t ": CarPlay and Android Auto end with it"
+			problem(substr(heading(b), 6), a[2] t)
+		}
 	}
 	# The flight recorder copies the "audio glitch" lines of the shim, then a CPU line. One gap can have
 	# several of them: its start (now - age of the newest packet) stays the same.
@@ -567,6 +594,10 @@ start_times() {
 			}
 		close(f)
 
+		f = ENVIRON["ST_LD"] "/backtrace/AppManager_deregister.txt"; n = 0
+		while (n++ < 5000 && (getline s < f) > 0) ended(s)
+		close(f)
+
 		for (b in OPEN) DE[b, OPEN[b]] = LT[b]	# still on: the CarPlay log can go on longer than iap2bt.log
 		print "== Problems found (newest boot first) =="
 		if (uw != "") problem(substr(heading("usb"), 6), uw)
@@ -590,6 +621,7 @@ start_times() {
 				else if (i < DN[b]) problem(w, sprintf("%s was gone for %s (from %.0f s)", DK[b], span(DS[b, i + 1] - DE[b, i]), DE[b, i]))
 			}
 			if (AM[b]) problem(w, AM[b] " audio packets could not be decoded")
+			ended_of(b)
 		}
 		for (b = rn; b >= 0 && b > rn - 10; b--) gaps_of(b)
 		for (i = cn; i > 0 && i > cn - 8; i--) problem(CW[i], CT[i])
