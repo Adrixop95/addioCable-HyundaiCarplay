@@ -3038,7 +3038,7 @@ static void want_tell(double now)
 	static double when;
 	int phase = 0;
 	if (disabled()) phase = 0;
-	else if (g_want.since > 0) phase = g_want.chain > 1 ? 2 : 1;
+	else if (g_want.since > 0 && !g_want.got) phase = g_want.chain > 1 ? 2 : 1;
 	else if (g_want.rolled > 0 && now - g_want.rolled < WANT_TOLD_MS) phase = 2;
 	if (phase == told && (!phase || now - when < 3000.0)) return;
 	if (!phase) {

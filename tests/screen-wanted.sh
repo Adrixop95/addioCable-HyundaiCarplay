@@ -185,6 +185,8 @@ int main(void)
 	run(9.5); add(ROLL); run(1); CHECK(phase() == 2, "not told that the phone did not answer");
 	run(9); CHECK(phase() == 0, "told for too long");
 	add(CP); run(1); CHECK(phase() == 1, "new try"); add(HOME); run(0.5); CHECK(phase() == 0, "the driver went Home");
+	fresh(); gets_screen = 1; add(CP); run(0.5); CHECK(phase() == 1, "opening before screen taken");
+	run(1); CHECK(CUR == 1 && phase() == 0, "cpaac.opening cleared as soon as CarPlay takes screen");
 
 	/* a line with a NUL, one written in two parts, and a log that starts again */
 	fresh(); { FILE *f = fopen("am.log", "a"); fwrite("x\0y\n", 1, 4, f); fclose(f); }
