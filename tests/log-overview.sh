@@ -11,8 +11,8 @@ chmod +x "$tmp/bin/date" "$tmp/bin/dmesg"
 export PATH="$tmp/bin:$PATH" LC_ALL=C
 om="$tmp/om"; run="$tmp/run"; fw="$tmp/fw"; h="$om/history"
 fail(){ echo "FAIL: $*"; cat "$tmp/out"; exit 1; }
-new(){ rm -rf "$om" "$run" "$fw" "$tmp/dmesg.txt"; mkdir -p "$om" "$run" "$fw" "$h/prev-1/last-session" "$h/prev-2/last-session"; }
-overview(){ COLLECT_RW_OM="$om" COLLECT_RUN_DIR="$run" COLLECT_FLIGHT_DIR="$fw" sh scripts/collect_logs.sh --overview > "$tmp/out" 2>&1 || fail "exit code"; }
+new(){ rm -rf "$om" "$run" "$fw" "$tmp/ld" "$tmp/dmesg.txt"; mkdir -p "$om" "$run" "$fw" "$h/prev-1/last-session" "$h/prev-2/last-session"; }
+overview(){ COLLECT_LOG_DATA="$tmp/ld" COLLECT_RW_OM="$om" COLLECT_RUN_DIR="$run" COLLECT_FLIGHT_DIR="$fw" sh scripts/collect_logs.sh --overview > "$tmp/out" 2>&1 || fail "exit code"; }
 has(){ grep -qxF -- "$1" "$tmp/out" || fail "missing: $1"; }
 problems(){ [ "$(grep -c '^- [^=]' "$tmp/out")" -eq "$1" ] || fail "not $1 problems"; }
 boot_log(){  # HH:MM pid
@@ -147,9 +147,25 @@ has '- 2026-12-26 12:03  no audio packets from the phone for 3.3 s (at 100 s), C
 has '- 2026-12-26 10:06  no audio packets from the phone for 6.2 s (at 400 s), the longest of 2 such gaps, CPU 18% busy: it was the phone or the radio link, not a busy unit'
 has '- 2026-12-26 09:10  no audio packets from the phone for 5.0 s (at 601 s), CPU 90% busy'
 
+# Apps that ApplicationManager saw ending: only those of the listed boots, on the same day.
+new
+boot_log 10:00 46 > "$om/iap2-bridge-boot.log"; bt_log 46 20 "$ON" 1200 "$OFF" > "$om/iap2bt.log"
+printf '[2026-12-26 10:01:00 | up 60.00s] EVENT=WATCH_START | y\n' > "$om/flight-recorder.log"
+mkdir -p "$tmp/ld/backtrace"
+app_end(){ echo "APPM_LWP[3901]: XXXXXXXXXX Registration::deregistration() a_nSigNum[$1] a_strName[$2] XXXXXXXXXX | time ($3)$4.005 "; }
+{
+  app_end 15 AppProjection 2026-12-26 10:00:30; app_end 15 AppProjection 2026-12-26 10:00:40; app_end 15 AppProjection 2026-12-26 10:00:51
+  app_end 11 AppHomeScreen 2026-12-26 10:10:00
+  app_end 15 AppNavi 2026-12-25 10:00:40; app_end 15 AppNavi 2026-12-26 09:59:00; app_end 15 AppNavi 2026-12-26 20:00:00; echo 'a_nSigNum[15] a_strName['
+} > "$tmp/ld/backtrace/AppManager_deregister.txt"
+overview; problems 2
+has '- 2026-12-26 10:00  AppProjection was stopped by the system 3 times, first 30 s after power-on, as it does with an app that takes over 10 s to start: CarPlay and Android Auto end with it'
+has '- 2026-12-26 10:00  AppHomeScreen crashed (signal 11) 600 s after power-on'
+
 # Nothing there, and damaged logs.
 new; overview; problems 0; has none
 head -c 20000 /dev/urandom > "$om/iap2bt.log"; cp "$om/iap2bt.log" "$run/cpaac.log"; cp "$om/iap2bt.log" "$fw/cpu-top.log"; cp "$om/iap2bt.log" "$om/flight-recorder.log"
+mkdir -p "$tmp/ld/backtrace"; cp "$om/iap2bt.log" "$tmp/ld/backtrace/AppManager_deregister.txt"
 dd if=/dev/zero of="$om/iap2-bridge-boot.log" bs=1024 count=64 2>/dev/null
 overview; problems 0
 echo "log-overview: ok"
