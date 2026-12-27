@@ -349,6 +349,7 @@ start_times() {
 		DS[b, ++DN[b]] = OP[b]; DE[b, DN[b]] = t; DK[b] = OK[b]
 		delete OP[b]
 	}
+	function isfile(f,    l, r) { r = (getline l < f) >= 0; close(f); return r }	# also an empty file
 	function stamp(l) { return l ~ /^\[ *[0-9]+\.[0-9]+\] / ? substr(l, 2, index(l, "] ") - 2) + 0 : -1 }
 	function reach(b, t) { if (t > LT[b]) LT[b] = t }
 	function span(t) { return t < 100 ? sprintf("%.1f s", t) : sprintf("%.0f min", t / 60) }
@@ -598,9 +599,31 @@ start_times() {
 		while (n++ < 5000 && (getline s < f) > 0) ended(s)
 		close(f)
 
+		# The filter for the cluster has a log of its own, started anew at each boot. Only when addioCable starts
+		# at boot; the reason is one of these fixed texts, never the line itself.
+		hs = ""
+		if (c && !OFF[c] && isfile(om "/iap2/libhudshim.so") && isfile(om "/iap2/autostart") && !isfile(om "/iap2/nohudshim") && !isfile(om "/iap2/wiredboot")) {
+			f = om "/iap2-hudshim.log"; n = 0; hs = "it was never started"
+			while (n++ < 200 && (getline s < f) > 0) {
+				if (!(i = index(s, "] hudshim early: "))) continue
+				m = substr(s, i + 17)
+				if (m ~ /^ON - /) hs = ""
+				else if (m ~ /^shim bound over/) hs = "micommanager did not take it"
+				else if (m ~ /did not map the shim in time/) hs = "micommanager did not take it"
+				else if (m ~ /too late, left stock/) hs = "micommanager was running already"
+				else if (m ~ /did not fully come up/) hs = "the last boots with it did not fully come up"
+				else if (m ~ /^unsupported libdlt/) hs = "the libdlt of this firmware is not known"
+				else if (m ~ /^sha check failed/) hs = "its files failed the check"
+				else if (m ~ /^bind FAILED/) hs = "it could not be bound"
+				else if (m ~ /^this build has no/) hs = ""
+			}
+			close(f)
+		}
+
 		for (b in OPEN) DE[b, OPEN[b]] = LT[b]	# still on: the CarPlay log can go on longer than iap2bt.log
 		print "== Problems found (newest boot first) =="
 		if (uw != "") problem(substr(heading("usb"), 6), uw)
+		if (hs != "") problem(substr(heading(c), 6), "the cluster filter is not active (" hs "): the compass of the built-in navigation can blink over the turn arrows")
 		if (un) problem(c ? substr(heading(c), 6) : "this boot", "the USB Wi-Fi adapter was disconnected" (un > 1 ? " " un " times, first" : "") sprintf(" %.0f s after power-on", ut))
 		for (o = 1; o <= on && o <= 10; o++) {
 			b = ORDER[o]; w = substr(heading(b), 6)
@@ -1292,6 +1315,7 @@ EOF
 	append_section "cpaac-run.log (tail)" "$STAGE/logs/cpaac-run.log" 65536
 	append_section "cpaac-ultra.log (tail)" "$STAGE/logs/cpaac-ultra.log" 16384
 	append_section "iap2vs.log (CarPlay Ultra)" "$STAGE/logs/iap2vs.log" 40960
+	append_section "iap2-hudshim.log" "$STAGE/logs/iap2-hudshim.log" 4096
 	append_section "hud-shim.log" "$STAGE/logs/hud-shim.log" 32768
 	for _af in iap2-ap.log iap2-wpa5.log iap2-dhcp.log; do
 		append_section "$_af" "$STAGE/logs/$_af" 24576

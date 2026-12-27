@@ -38,6 +38,21 @@ printf '[up 151] 96 s: CPU 95%% of 2 cores busy, percent of one core: iap2bt 62 
 overview; problems 0; has none
 has 'drive 10:00  CarPlay for 120 min, no interruption  audio: 1 streams, 0 bad packets  CPU up to 95% busy, iap2bt up to 69% of a core  logs reach 121 min'
 
+# The cluster filter: only when it is installed and wanted, with the reason from its own log.
+mkdir -p "$om/iap2"; echo x > "$om/iap2/libhudshim.so"; overview; problems 0
+: > "$om/iap2/autostart"
+filter(){ overview; problems 1; has "- 10:00  the cluster filter is not active ($1): the compass of the built-in navigation can blink over the turn arrows"; }
+filter 'it was never started'
+echo '[10:00:05 up 5.08] hudshim early: shim bound over /usr/lib/libdlt.so.2.17.0 before micommanager starts (waiter pid 3013)' > "$om/iap2-hudshim.log"
+filter 'micommanager did not take it'
+echo '[10:00:06 up 6.55] hudshim early: ON - micommanager_userspace pid 3041 mapped the shim (bind removed)' >> "$om/iap2-hudshim.log"
+overview; problems 0
+echo '[10:00:05 up 5.08] hudshim early: the last 2 boots with the filter did not fully come up - left stock' > "$om/iap2-hudshim.log"
+filter 'the last boots with it did not fully come up'
+echo '[10:00:05 up 5.08] hudshim early: unsupported libdlt sha (0123abcd) - left stock' > "$om/iap2-hudshim.log"
+filter 'the libdlt of this firmware is not known'
+: > "$om/iap2/nohudshim"; overview; problems 0
+
 # Interrupted, a session that ended at once, bad audio. The flight recorder's copies count only once.
 new
 boot_log 11:00 42 > "$h/prev-1/iap2-bridge-boot.log"
