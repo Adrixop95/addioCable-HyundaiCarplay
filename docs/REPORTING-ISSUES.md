@@ -81,3 +81,6 @@ If an issue happens randomly **30+ minutes into a drive** (like a sudden disconn
 1. Create an empty file named **`flight-box`** on your `addioCable` USB stick and plug it into the car once for 15 seconds (no reboot). This starts a zero-flash-wear RAM watcher that snapshots crashes/disconnects the instant they happen.
 2. After the glitch occurs, plug the same USB stick in again and leave it in for about two minutes, because every file passes the privacy filter (or run `collect.txt`) and attach **`addioCable-bugreport.txt`** + **`FLIGHT-SUMMARY.txt`** to your GitHub Issue.
 3. To turn the flight recorder off later, create an empty **`flight-off`** file on the stick and plug it in once.
+
+**Did an update help?** Compare a report from before with one from after it, on a computer with Python 3.8 or later:
+`python3 scripts/compare_reports.py old/addioCable-bugreport.txt new/addioCable-bugreport.txt`
