@@ -4,6 +4,21 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.66 — 2026-12-27 — Bundled `IONIQ Tools v2.8.36` (Home Screen Wireless Connection Status Pill)
+
+- **Bundled [`IONIQ Tools v2.8.36`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.36) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Tapping the **Phone Projection / Apple CarPlay / Android Auto** tile on the Home screen while your phone is still connecting now shows a live **9-language status pill** (*"Connecting to the phone…"* / *"CarPlay is starting…"*) instead of an unhelpful factory *"Connect a phone by USB"* prompt (`ioniqApp#68`).
+- **Includes all `addioCable v1.2.65` fixes** (Apple CarPlay `00:A0:40:00` Beacon OUI-Type alignment `#34`, USB Wi-Fi Kia EV6 early cluster TBT filter `#129`, single CarPlay Ultra volume bar `#125`, and 9-language USB install progress notice `#124`).
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniqapp.env`:
+  - Pins `IONIQAPP_VERSION=v2.8.36` (`d4ad002d4a62d656acaecffbfd8c798304142901`), adding the projection-only (`itemID 8/9`) Home screen connection status pill across all 9 supported languages.
+</details>
+
+---
+
 ## v1.2.65 — 2026-12-27 — Apple CarPlay Wi-Fi Beacon Alignment, USB Wi-Fi EV6 Cluster TBT Fix, Single Volume Bar in CarPlay Ultra, On-Screen USB Install Progress & Bundled `IONIQ Tools v2.8.35` (`#34`, `#115`–`#129`)
 
 - **Fixes Apple CarPlay Wi-Fi Beacon alignment to eliminate periodic ~75-second iPhone scan pauses (`#34`, `#115`, reported with logs by `@Fikatje`):**
