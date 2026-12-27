@@ -90,8 +90,11 @@ int main(void)
 
 	run(3);
 	CHECK(logs == 1 && strstr(last, "cannot open"), "no log yet: one line, not one per poll");
-	add(CP); run(5);
+	add(CP); add(CP); run(5);
 	CHECK(cms == 0, "a request from before the start was used");
+	/* first-boot rotation before any prior line was ever read (seen == -1) */
+	fclose(fopen("am.log", "w")); add(CP); run(1.5);
+	CHECK(cms == 1, "first-boot log rotation before any prior line was read");
 
 	/* the custom button: AppProjection does not ask */
 	fresh(); gets_screen = 1;

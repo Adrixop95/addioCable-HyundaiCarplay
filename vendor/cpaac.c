@@ -3007,7 +3007,7 @@ static void want_read(double now, int with_phone)
 			long at = want_time(s);
 			long later = at >= 0 && seen >= 0 ? (at - seen + 86400000L) % 86400000L : 0;
 			/* of a new file only lines later than the last one read, not a copy of old ones */
-			if (!restarted || (later > 0 && later < 43200000L)) {
+			if (!restarted || seen < 0 || (later > 0 && later < 43200000L)) {
 				want_event(want_line(s), now, at, with_phone);
 				if (at >= 0) seen = at;
 			}
