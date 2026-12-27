@@ -51,6 +51,21 @@ has '- 11:00  CarPlay was gone for 65.0 s (from 1340 s)'
 has '- 11:00  4 audio packets could not be decoded'
 has 'drive 11:00  CarPlay for 32 min, interrupted 1x for 65.0 s in all  audio: 1 streams, 4 bad packets  logs reach 33 min'
 
+# The sound runs dry again and again, without the flight recorder (addioCable #34). A break can have two lines,
+# a late read of the car is no missing packet, and two breaks are not worth a line.
+new
+boot_log 11:30 47 > "$om/iap2-bridge-boot.log"; bt_log 47 20 "$ON" 420 "$OFF" > "$om/iap2bt.log"
+glitch(){ printf '[%9.3f] audio glitch: count %s, margin %s ms, newest packet %s ms ago, read gap 19.6 ms (prev 0.4), 0 jumps and longest decode 0.4 ms in this window\n' "$@" >> "$run/cpaac.log"; }
+glitch 100 '0 -> 1' 300 40; glitch 151.4 '1 -> 2' -10 1070; glitch 153.3 '2 -> 3' 764 290; glitch 225.6 '3 -> 4' -4 700
+overview; problems 0
+glitch 300.9 '4 -> 5' -8 690; glitch 303.5 '5 -> 6' -2 700; glitch 372.7 '6 -> 7' -1 710
+overview; problems 1
+has '- 11:30  the sound stopped for a moment 4 times (first at 151 s, about every 74 s): no audio packets from the phone for up to 1.1 s, so it was the phone or the radio link'
+glitch 390 '7 -> 8' -20 4200; overview; problems 2
+has '- 11:30  no audio packets from the phone for 4.2 s (at 390 s)'
+glitch 400 '8 -> 9' -5 900; overview
+has '- 11:30  the sound stopped for a moment 5 times (first at 151 s): no audio packets from the phone for up to 1.1 s, so it was the phone or the radio link'
+
 # No hotspot; a hotspot at the second try; a phone that is there without a session; the bridge kept off.
 new
 boot_log 12:00 43 | sed '$d' > "$om/iap2-bridge-boot.log"

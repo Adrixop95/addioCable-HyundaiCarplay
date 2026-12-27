@@ -509,6 +509,23 @@ start_times() {
 		reach(b, t0 + t); BT[b] = 1
 		if (b in OP) { closed(b, LT[b]); OPEN[b] = DN[b] }
 	}
+	# The shim logs its "audio glitch" lines always, the flight recorder copies them only when it runs. Here:
+	# the sound ran dry (margin below zero) because no packet had come for a while. A break of 3 s or more is
+	# left to gaps_of() when there is a recording. One break can have several lines.
+	function stutter(b, l, t,    age) {
+		if (l !~ /, margin -[0-9]+ ms, newest packet [0-9]+ ms ago/) return
+		age = l; sub(/^.*, newest packet /, "", age); age = age / 1000
+		if (age < 0.3 || age > 600) return
+		if (age >= 3) { if (t > LX[b]) { LG[b]++; LX[b] = t + 5; if (age > LA[b]) { LA[b] = age; LS[b] = t } } return }
+		if (TN[b] && t - TT[b, TN[b]] < 5) { if (age > TA[b]) TA[b] = age; return }
+		TT[b, ++TN[b]] = t; if (age > TA[b]) TA[b] = age
+	}
+	function stutters_of(b, w,    i, d, lo, hi) {
+		if (LG[b] && !rn) problem(w, sprintf("no audio packets from the phone for %.1f s (at %.0f s)", LA[b], LS[b]) (LG[b] > 1 ? ", the longest of " LG[b] " such gaps" : ""))
+		if (TN[b] < 3) return	# one or two happen in any drive, or when the phone leaves
+		for (i = 2; i <= TN[b]; i++) { d = TT[b, i] - TT[b, i - 1]; if (i == 2 || d < lo) lo = d; if (d > hi) hi = d }
+		problem(w, sprintf("the sound stopped for a moment %d times (first at %.0f s", TN[b], TT[b, 1]) (hi - lo <= hi / 10 ? sprintf(", about every %.0f s", (TT[b, TN[b]] - TT[b, 1]) / (TN[b] - 1)) : "") sprintf("): no audio packets from the phone for up to %.1f s, so it was the phone or the radio link", TA[b]))
+	}
 	function read_shim(f,    l, n, i, t, m, a, ua) {
 		if (!cur || SH[cur] == 2) return
 		SH[cur] = 1
@@ -519,6 +536,7 @@ start_times() {
 			if (m ~ /^AudioConverterDispose: [0-9]+ packets, /) {
 				split(substr(l, i + 2), a, " "); AS[cur]++; AM[cur] += a[9]
 			}
+			if (m ~ /^audio glitch: count /) stutter(cur, l, t)
 			# CarPlay Ultra: accepted for the session, then the phone asks for its uiSync stream
 			if (m ~ /^enabledFeatures: \[/) ua = index(l, "uiSync") ? t : 0
 			else if (m ~ /^session command "startSession"/ && !ua) ua = t	# the flight recorder may miss the line above
@@ -621,6 +639,7 @@ start_times() {
 				else if (i < DN[b]) problem(w, sprintf("%s was gone for %s (from %.0f s)", DK[b], span(DS[b, i + 1] - DE[b, i]), DE[b, i]))
 			}
 			if (AM[b]) problem(w, AM[b] " audio packets could not be decoded")
+			stutters_of(b, w)
 			ended_of(b)
 		}
 		for (b = rn; b >= 0 && b > rn - 10; b--) gaps_of(b)
