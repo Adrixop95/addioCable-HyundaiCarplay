@@ -4,6 +4,30 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.67 — 2026-12-27 — Faster Cold-Boot Startup, Smarter Self-Diagnosing Bug Reports & Bundled `IONIQ Tools v2.8.37` (`#130`–`#134`)
+
+- **Faster cold-boot startup (`#133`, `#134`, contributed by `@Adrixop95`):**
+  - Patches the Bluetooth daemon (`vbtd`) in parallel alongside the CarPlay audio shim and UI binds while the head unit launcher waits (`#133`), and reads `/proc/uptime` directly in-shell without spawning ~60 extra processes per boot (`#134`) — trimming roughly a second off cold-boot startup.
+- **Smarter self-diagnosing bug reports (`#130`, `#131`, `#132`, contributed by `@Adrixop95`):**
+  - Automatically flags an inactive cluster Turn-by-Turn filter (`libhudshim.so`) in **Problems found** with the exact reason and includes `iap2-hudshim.log` in the report (`#130`).
+  - Detects repeated brief audio dropouts (and periodic scan cadences) right in **Problems found** even when the flight recorder is off (`#131`).
+  - Notes in **Start times** when a phone initiated the CarPlay session by itself without the car dialling it first (`#132`).
+- **Bundled [`IONIQ Tools v2.8.37`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.37) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Reliable **Star ★** button return-to-Home toggle (`front_drawing_application`), faster parallel boot with startup duration logs, a **Problems found** summary header in `ioniqApp` logs, and Qt 5 status-bar regression tests (`ioniqApp#72`–`#76`).
+
+<details>
+<summary>Technical details</summary>
+
+- `templates/iap2_bridge.sh.in`, `tests/boot-wifi.sh` (`#133`, `#134`):
+  - Runs `patch_vbtd` in a background subshell beside `audio_bind`/`popup_bind`/`bt_ui_bind` during `boot)` and reaps it with `wait "$_vbtd_bg"` before starting `bootrun`; replaces `$(cut -d' ' -f1 /proc/uptime)` in `L()` with zero-fork `read -r _lup _lrest 2>/dev/null < "$UPTIME_FILE"`.
+- `scripts/collect_logs.sh`, `tests/log-overview.sh`, `tests/start-times.sh` (`#130`, `#131`, `#132`):
+  - Parses `iap2-hudshim.log` via POSIX awk `isfile()` and appends it to `addioCable-bugreport.txt`; adds `stutter()`/`stutters_of()` for `cpaac.log` negative-margin packet-age clusters (`TN[b] >= 3`, periodic spacing detection); tracks phone-initiated `starting iAP2 session #1` when `dialled` is absent.
+- `third_party/ioniqapp.env`:
+  - Pins `IONIQAPP_VERSION=v2.8.37` (`21dd3c6284e200d41ed7339f37acb957bce0ae7f`).
+</details>
+
+---
+
 ## v1.2.66 — 2026-12-27 — Bundled `IONIQ Tools v2.8.36` (Home Screen Wireless Connection Status Pill)
 
 - **Bundled [`IONIQ Tools v2.8.36`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.36) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
