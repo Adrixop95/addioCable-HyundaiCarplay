@@ -19,7 +19,7 @@ Check **Software Version**:
 | Car | Software Version | Wireless CarPlay | Wireless Android Auto | Dashboard / HUD Directions | Status |
 |---|---|:---:|:---:|:---:|---|
 | **Hyundai IONIQ 6** | `260128` / `260820` | Verified | Working | Gen3 cluster + HUD (km & miles) | **Verified** |
-| **Hyundai IONIQ 5** | `260128` / `260820` | Verified | Verified | Gen3 cluster + HUD (CarPlay & Android Auto, km & miles) | **Verified** |
+| **Hyundai IONIQ 5 (`NE`, incl. EU MY22 AWD LR)** | `260128` / `260820` | Verified *(incl. CarPlay Ultra & Apple Maps EV routing)* | Verified | Gen3 cluster + Windscreen HUD (CarPlay & Android Auto, km & miles) | **Verified** |
 | **Hyundai Inster (EU)** | `260128` / `260820` | Verified | Working | 2D cluster (auto-detected) | **Verified** |
 | **Kia EV6 (Wi-Fi-equipped trims)** | `260128` / `260820` | Verified | Working | Gen3 cluster + HUD + Apple Maps EV Routing | **Verified** |
 | **Hyundai i30 Sedan / i30 Sedan N / Elantra (`CN7_PE` / `CN7N_PE`)** | `260128` / `260820` | Verified | Verified | 2D cluster (auto-detected via `CANService` / `VBTConfig`) | **Verified** |
