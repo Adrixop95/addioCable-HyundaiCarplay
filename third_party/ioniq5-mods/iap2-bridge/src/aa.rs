@@ -344,6 +344,10 @@ impl PhoneCache {
         self.entries.last().map(|(m, _)| m.clone())
     }
 
+    pub fn most_recent_mac_for(&self, proto: SppProto) -> Option<String> {
+        self.entries.iter().rev().find(|(_, p)| *p == proto).map(|(m, _)| m.clone())
+    }
+
     pub fn record(&mut self, mac_or_path: &str, proto: SppProto) {
         let Some(mac) = extract_mac(mac_or_path) else {
             return;

@@ -766,10 +766,13 @@ async fn adapter_is_discoverable(conn: &Connection, adapters: &[vbtd::Obj]) -> b
     false
 }
 
+const VBTD_PROJ_TYPE_CARPLAY: u32 = 1;
 const VBTD_PROJ_TYPE_AA: u32 = 2;
 const VBTD_WIRE_TYPE_WIRED: u32 = 1;
+const VBTD_WIRE_TYPE_WIRELESS: u32 = 2;
 const VBTD_PROJ_STATUS_DISCONNECTED: u32 = 1;
 const VBTD_PROJ_STATUS_CONNECTED: u32 = 3;
+const CP_VBTD_PROJ_MARKER: &str = "/run/iap2bt/cp.vbtd_proj_mac";
 
 /// Notify `vbtd` (`org.bluez.Adapter.Adapter.v2_0::SetProjectionConnectionState`) when Wireless
 /// Android Auto projection starts or ends on a Bluetooth-connected phone.
@@ -861,6 +864,126 @@ async fn set_vbtd_aa_projection_state(
                 "vbtd: SetProjectionConnectionState({prev}, AA, disconnected) on {}: {r:?}",
                 a.path
             );
+        }
+    }
+}
+
+fn cp_vbtd_proj_tuple(raw_mac: &str, connected: bool) -> (&str, u32, u32, u32) {
+    (
+        raw_mac,
+        VBTD_PROJ_TYPE_CARPLAY,
+        VBTD_WIRE_TYPE_WIRELESS,
+        if connected { VBTD_PROJ_STATUS_CONNECTED } else { VBTD_PROJ_STATUS_DISCONNECTED },
+    )
+}
+
+fn resolve_cp_projection_mac(
+    active_bt_mac: Option<&str>,
+    last_cp_bt_mac: Option<&str>,
+    cached_cp_mac: Option<&str>,
+) -> Option<String> {
+    active_bt_mac
+        .and_then(aa::extract_mac)
+        .or_else(|| last_cp_bt_mac.and_then(aa::extract_mac))
+        .or_else(|| cached_cp_mac.and_then(aa::extract_mac))
+}
+
+fn read_cp_proj_marker(path: &str) -> Option<String> {
+    let s = std::fs::read_to_string(path).ok()?;
+    aa::extract_mac(s.trim())
+}
+
+fn write_cp_proj_marker(path: &str, raw_mac: &str) {
+    let _ = std::fs::write(path, format!("{raw_mac}\n"));
+}
+
+fn remove_cp_proj_marker(path: &str) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// Notify `vbtd` (`SetProjectionConnectionState(mac, projType=1 [CarPlay], wireType=2 [WIRELESS],
+/// status=3 [CONNECTED])`) once Wireless CarPlay enters its Wi-Fi tunnel (#115, #34).
+///
+/// Using `wireType=2` (`WIRELESS`) causes `vbtd` (`ConnectionStateManager::SetProjectionConnectionState`)
+/// to erase `mac` from its auto-connect candidate queue (`removeSpecifiedDevice`) and set
+/// `SkipProjectionDevice(mac) == true` while skipping `HandleWiredProjection` (so it never tears down
+/// an active BT ACL or triggers `StartAutoConnectByProjection` during a fast CarPlay reconnect, and
+/// emits zero signals/popups to `BluetoothHMI`). Opt-out: `/run/iap2bt/cp.no_vbtd_proj`.
+async fn set_vbtd_cp_projection_state(
+    conn: &Connection,
+    adapters: &[vbtd::Obj],
+    tracked_mac: &mut Option<String>,
+    active_mac: Option<&str>,
+    connected: bool,
+) {
+    if std::path::Path::new("/run/iap2bt/cp.no_vbtd_proj").exists() {
+        return;
+    }
+    if connected {
+        let Some(raw_mac) = active_mac.and_then(aa::extract_mac) else {
+            return;
+        };
+        if tracked_mac.as_deref() == Some(raw_mac.as_str()) {
+            return;
+        }
+        if let Some(prev) = tracked_mac.take() {
+            for a in adapters.iter().filter(|o| o.has("SetProjectionConnectionState")) {
+                let r = vbtd::call_i32(
+                    conn,
+                    a,
+                    "SetProjectionConnectionState",
+                    &cp_vbtd_proj_tuple(&prev, false),
+                )
+                .await;
+                log!(
+                    "vbtd: SetProjectionConnectionState({prev}, CarPlay, wireless, disconnected) on {}: {r:?}",
+                    a.path
+                );
+            }
+            remove_cp_proj_marker(CP_VBTD_PROJ_MARKER);
+        }
+        let mut ok = false;
+        for a in adapters.iter().filter(|o| o.has("SetProjectionConnectionState")) {
+            let r = vbtd::call_i32(
+                conn,
+                a,
+                "SetProjectionConnectionState",
+                &cp_vbtd_proj_tuple(&raw_mac, true),
+            )
+            .await;
+            log!(
+                "vbtd: SetProjectionConnectionState({raw_mac}, CarPlay, wireless, connected) on {}: {r:?} (skips CarPlay iPhone in BT auto-connect)",
+                a.path
+            );
+            if r.is_ok() {
+                ok = true;
+            }
+        }
+        if ok {
+            write_cp_proj_marker(CP_VBTD_PROJ_MARKER, &raw_mac);
+            *tracked_mac = Some(raw_mac);
+        }
+    } else if let Some(prev) = tracked_mac.take() {
+        let (mut asked, mut applied) = (false, false);
+        for a in adapters.iter().filter(|o| o.has("SetProjectionConnectionState")) {
+            let r = vbtd::call_i32(
+                conn,
+                a,
+                "SetProjectionConnectionState",
+                &cp_vbtd_proj_tuple(&prev, false),
+            )
+            .await;
+            asked = true;
+            applied |= r.is_ok();
+            log!(
+                "vbtd: SetProjectionConnectionState({prev}, CarPlay, wireless, disconnected) on {}: {r:?}",
+                a.path
+            );
+        }
+        if applied || !asked {
+            remove_cp_proj_marker(CP_VBTD_PROJ_MARKER);
+        } else {
+            *tracked_mac = Some(prev);
         }
     }
 }
@@ -1915,7 +2038,12 @@ async fn run(mut c: conf::Conf) {
     let mut aa_verify_probed_ms = 0u64;
     let mut last_outbound: Option<(aa::SppProto, Option<String>, Instant)> = None;
     let mut active_bt_mac: Option<String> = None;
+    let mut last_cp_bt_mac: Option<String> = None;
     let mut vbtd_aa_proj_mac: Option<String> = None;
+    let mut vbtd_cp_proj_mac: Option<String> = read_cp_proj_marker(CP_VBTD_PROJ_MARKER);
+    if vbtd_cp_proj_mac.is_some() {
+        set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
+    }
     let mut vbtd_autoconnect_paused = std::path::Path::new(BT_AUTOPAUSE_MARKER).exists();
     if vbtd_autoconnect_paused {
         set_vbtd_autoconnect_paused(
@@ -2155,6 +2283,7 @@ async fn run(mut c: conf::Conf) {
                 log!("received shutdown signal - cleaning up HUD and vbtd state");
                 hud.end("daemon shutting down");
                 set_vbtd_aa_projection_state(&conn, &adapters, &mut vbtd_aa_proj_mac, None, false).await;
+                set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                 set_vbtd_autoconnect_paused(
                     &conn,
                     &adapters,
@@ -2621,6 +2750,17 @@ async fn run(mut c: conf::Conf) {
                     if active_bt_mac.is_none() {
                         active_bt_mac = infer_active_mac(&conn).await;
                     }
+                    let cp_mac = resolve_cp_projection_mac(
+                        active_bt_mac.as_deref(),
+                        last_cp_bt_mac.as_deref(),
+                        phone_cache.most_recent_mac_for(aa::SppProto::CarPlay).as_deref(),
+                    );
+                    if let Some(ref m) = cp_mac {
+                        last_cp_bt_mac = Some(m.clone());
+                        if active_bt_mac.is_none() {
+                            active_bt_mac = Some(m.clone());
+                        }
+                    }
                     tun_n += 1;
                     log!("tunnel: CarPlay session started - iAP2 session T{tun_n} inside it");
                     tun_frames.restart(Instant::now());
@@ -2679,6 +2819,14 @@ async fn run(mut c: conf::Conf) {
                         let _ = tun_end_tx.send(my_tun_n);
                     });
                     tun = Some(wr);
+                    set_vbtd_cp_projection_state(
+                        &conn,
+                        &adapters,
+                        &mut vbtd_cp_proj_mac,
+                        cp_mac.as_deref(),
+                        true,
+                    )
+                    .await;
                     set_vbtd_autoconnect_paused(
                         &conn,
                         &adapters,
@@ -2695,6 +2843,7 @@ async fn run(mut c: conf::Conf) {
                             tun = None;
                             resyncs = 0;
                             dropped_idle = 0;
+                            set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                             if !aa_was_active {
                                 set_vbtd_autoconnect_paused(
                                     &conn,
@@ -2725,6 +2874,7 @@ async fn run(mut c: conf::Conf) {
                         }
                         resyncs = 0;
                         dropped_idle = 0;
+                        set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                         if !aa_was_active {
                             set_vbtd_autoconnect_paused(
                                 &conn,
@@ -2790,6 +2940,7 @@ async fn run(mut c: conf::Conf) {
                 hud.end("CarPlay tunnel session exited");
                 resyncs = 0;
                 dropped_idle = 0;
+                set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                 if !aa_was_active {
                     set_vbtd_autoconnect_paused(
                         &conn,
@@ -2820,6 +2971,7 @@ async fn run(mut c: conf::Conf) {
                     }
                     if let Some(m) = active_bt_mac.as_deref() {
                         phone_cache.record(m, aa::SppProto::CarPlay);
+                        last_cp_bt_mac = aa::extract_mac(m);
                     }
                 }
                 if matches!(ev, BringupEvent::CarPlayStartSent { .. }) {
@@ -2831,6 +2983,7 @@ async fn run(mut c: conf::Conf) {
                     }
                     if let Some(m) = active_bt_mac.as_deref() {
                         phone_cache.record(m, aa::SppProto::CarPlay);
+                        last_cp_bt_mac = aa::extract_mac(m);
                     }
                 }
                 if let Some(s) = event_stage(&ev) {
@@ -3089,6 +3242,7 @@ async fn run(mut c: conf::Conf) {
 
                         if c.mode.has_carplay() {
                             let _ = aa::request_ctrl_disconnect(&c.cp_ctrl_sock, "CarPlay").await;
+                            set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                         }
                         if c.mode.has_aa() {
                             let _ = aa::request_ctrl_disconnect(&c.aa_ctrl_sock, "Android Auto").await;
@@ -3259,6 +3413,20 @@ async fn run(mut c: conf::Conf) {
                                     )
                                     .await;
                                 }
+                                if let Some(mac) = vbtd_cp_proj_mac.take() {
+                                    if tun.is_some() {
+                                        set_vbtd_cp_projection_state(
+                                            &conn,
+                                            &adapters,
+                                            &mut vbtd_cp_proj_mac,
+                                            Some(&mac),
+                                            true,
+                                        )
+                                        .await;
+                                    } else {
+                                        remove_cp_proj_marker(CP_VBTD_PROJ_MARKER);
+                                    }
+                                }
                             } else if relisten.rounds == 1 || relisten.rounds % 12 == 0 {
                                 log!(
                                     "vbtd restart: phones cannot reach us yet (round {}, {last}) - trying again in about 5 s",
@@ -3266,6 +3434,9 @@ async fn run(mut c: conf::Conf) {
                                 );
                             }
                         }
+                    }
+                    if vbtd_cp_proj_mac.is_some() && tun.is_none() {
+                        set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                     }
                     if vbtd_autoconnect_paused && tun.is_none() && aa_sess.is_none() && !aa_was_active {
                         set_vbtd_autoconnect_paused(
@@ -3395,6 +3566,7 @@ async fn run(mut c: conf::Conf) {
                                     phone_cache.record(m, aa::SppProto::AndroidAuto);
                                 }
                             }
+                            set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                             set_vbtd_aa_projection_state(
                                 &conn,
                                 &adapters,
@@ -5149,5 +5321,57 @@ mod tests {
             ),
             super::BtAutoSignalAction::RePauseAndStop
         );
+    }
+
+    #[test]
+    fn cp_vbtd_projection_state_tuple_mac_resolution_and_marker_recovery() {
+        // 1. Exact wireType=2 (WIRELESS) + projType=1 (CarPlay) D-Bus tuple
+        assert_eq!(super::cp_vbtd_proj_tuple("AA:BB:CC:DD:EE:FF", true), ("AA:BB:CC:DD:EE:FF", 1, 2, 3));
+        assert_eq!(super::cp_vbtd_proj_tuple("AA:BB:CC:DD:EE:FF", false), ("AA:BB:CC:DD:EE:FF", 1, 2, 1));
+
+        // 2. SPP-to-Wi-Fi MAC preservation fallback order: active_bt_mac -> last_cp_bt_mac -> phone_cache
+        assert_eq!(
+            super::resolve_cp_projection_mac(
+                Some("/dev_aa_bb_cc_dd_ee_ff"),
+                Some("11:22:33:44:55:66"),
+                Some("77:88:99:AA:BB:CC"),
+            )
+            .as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+        assert_eq!(
+            super::resolve_cp_projection_mac(
+                None,
+                Some("11:22:33:44:55:66"),
+                Some("77:88:99:AA:BB:CC"),
+            )
+            .as_deref(),
+            Some("11:22:33:44:55:66")
+        );
+        let cache_file = std::env::temp_dir().join(format!("iap2bt-cp-cache-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&cache_file);
+        let mut cache = crate::aa::PhoneCache::load(&cache_file.to_string_lossy());
+        cache.record("77:88:99:AA:BB:CC", crate::aa::SppProto::CarPlay);
+        cache.record("22:33:44:55:66:77", crate::aa::SppProto::AndroidAuto);
+        assert_eq!(
+            super::resolve_cp_projection_mac(
+                None,
+                None,
+                cache.most_recent_mac_for(crate::aa::SppProto::CarPlay).as_deref(),
+            )
+            .as_deref(),
+            Some("77:88:99:AA:BB:CC")
+        );
+        let _ = std::fs::remove_file(&cache_file);
+
+        // 3. Stale /run/iap2bt/cp.vbtd_proj_mac marker read/write/remove round-trip
+        let marker = std::env::temp_dir().join(format!("iap2bt-cp-proj-marker-{}.txt", std::process::id()));
+        let marker_s = marker.to_string_lossy().into_owned();
+        super::remove_cp_proj_marker(&marker_s);
+        assert_eq!(super::read_cp_proj_marker(&marker_s), None);
+        super::write_cp_proj_marker(&marker_s, "AA:BB:CC:DD:EE:FF");
+        assert_eq!(super::read_cp_proj_marker(&marker_s).as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+        super::remove_cp_proj_marker(&marker_s);
+        assert_eq!(super::read_cp_proj_marker(&marker_s), None);
     }
 }
