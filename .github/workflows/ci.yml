@@ -137,6 +137,7 @@ jobs:
           sh tests/display-layout.sh
           sh tests/session-lock.sh
           sh tests/screen-wanted.sh
+          sh tests/dual-nav.sh
 
       - name: Install Rust (x86_64-unknown-linux-musl)
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable

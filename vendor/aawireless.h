@@ -13,9 +13,11 @@
 void cpaac_log_ext(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int cpaac_carplay_session_active(void);
 int cpaac_teardown_wireless_session(void);
+int cpaac_dual_nav_enabled(void);
 
 /* Entry points provided by aawireless.c */
 void aaw_init(const char *exe);
 int aaw_force_disconnect(void);
+void aaw_dual_nav_grant_aa_focus(void);
 
 #endif /* AAWIRELESS_H */

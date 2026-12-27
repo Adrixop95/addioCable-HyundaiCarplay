@@ -2691,6 +2691,117 @@ static void install_lhu_got_hooks(void)
 	install_aap_audio_patches();
 }
 
+/* ---- Issue #146: Dual Navigation GOT hooks for CAndroidAutoInterface ----
+ * `liblinux-head-unit.so` precedes `libCarPlayAppFramework.so` (libcpaac.so) in AppProjection's
+ * DT_NEEDED list, so PLT calls in AppProjection to `CAndroidAutoInterface::{C1Eb,init,D1Ev,
+ * sendNaviFocusChange}` must be rebound via GOT rather than plain ELF symbol interposition.
+ * Installed unconditionally at AppProjection startup (whenever cpaac.off is absent) so:
+ *   1. `g_aa_iface` is captured at cold boot before any route starts (even if dual_nav is toggled
+ *      live mid-drive or is already on at boot).
+ *   2. When `cpaac_dual_nav_enabled()` is on, `sendNaviFocusChange(1 = NATIVE)` from onboard
+ *      AppNavi is dropped so Google Maps / Waze navigation stays active on Android Auto.
+ *   3. When `cpaac.c` suppresses `set_navi_route_guide_application(0x6f, true)`, it calls
+ *      `aaw_dual_nav_grant_aa_focus()` -> real `sendNaviFocusChange(2 = PROJECTED)` directly. */
+typedef void    (*AaIfaceCtorFn)(void *, uint8_t);
+typedef uint8_t (*AaIfaceInitFn)(void *, uint32_t);
+typedef void    (*AaIfaceDtorFn)(void *);
+typedef void    (*AaSendNaviFocusFn)(void *, int);
+
+static void             *g_aa_iface;
+static AaIfaceCtorFn     g_real_aa_iface_ctor;
+static AaIfaceInitFn     g_real_aa_iface_init;
+static AaIfaceDtorFn     g_real_aa_iface_dtor;
+static AaSendNaviFocusFn g_real_aa_send_navi_focus;
+
+static void aaw_hook_aa_iface_ctor(void *self, uint8_t arg)
+{
+	AaIfaceCtorFn fn = __atomic_load_n(&g_real_aa_iface_ctor, __ATOMIC_ACQUIRE);
+	if (fn) fn(self, arg);
+	if (self) __atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+}
+
+static uint8_t aaw_hook_aa_iface_init(void *self, uint32_t arg)
+{
+	if (self) __atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+	AaIfaceInitFn fn = __atomic_load_n(&g_real_aa_iface_init, __ATOMIC_ACQUIRE);
+	return fn ? fn(self, arg) : 0;
+}
+
+static void aaw_hook_aa_iface_dtor(void *self)
+{
+	if (self) {
+		void *expected = self;
+		(void)__atomic_compare_exchange_n(&g_aa_iface, &expected, NULL, 0,
+						  __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+	}
+	AaIfaceDtorFn fn = __atomic_load_n(&g_real_aa_iface_dtor, __ATOMIC_ACQUIRE);
+	if (fn) fn(self);
+}
+
+static void aaw_hook_aa_send_navi_focus(void *self, int focus)
+{
+	if (self) __atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+	if (focus == 1 && cpaac_dual_nav_enabled()) {
+		cpaac_log_ext("dual_nav: dropped AA sendNaviFocusChange(1=NATIVE) so phone nav stays active");
+		return;
+	}
+	AaSendNaviFocusFn fn = __atomic_load_n(&g_real_aa_send_navi_focus, __ATOMIC_ACQUIRE);
+	if (fn) fn(self, focus);
+}
+
+void aaw_dual_nav_grant_aa_focus(void)
+{
+	void *aa = __atomic_load_n(&g_aa_iface, __ATOMIC_ACQUIRE);
+	AaSendNaviFocusFn fn = __atomic_load_n(&g_real_aa_send_navi_focus, __ATOMIC_ACQUIRE);
+	if (!aa || !fn) {
+		cpaac_log_ext("dual_nav: cannot synthesize AA sendNaviFocusChange(2) (aa=%p fn=%p)",
+			      aa, (void *)fn);
+		return;
+	}
+	cpaac_log_ext("dual_nav: synthesizing AA sendNaviFocusChange(2=PROJECTED) after suppressing AppManager cancel");
+	fn(aa, 2);
+}
+
+static void install_dual_nav_got_hooks(void)
+{
+	static int installed = 0;
+	if (__atomic_exchange_n(&installed, 1, __ATOMIC_ACQ_REL)) return;
+
+	LhuGotHookSpec specs[] = {
+		{ "_ZN21CAndroidAutoInterfaceC1Eb",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_iface_ctor,
+		  (void **)&g_real_aa_iface_ctor },
+		{ "_ZN21CAndroidAutoInterface4initEj",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_iface_init,
+		  (void **)&g_real_aa_iface_init },
+		{ "_ZN21CAndroidAutoInterfaceD1Ev",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_iface_dtor,
+		  (void **)&g_real_aa_iface_dtor },
+		{ "_ZN21CAndroidAutoInterface19sendNaviFocusChangeEi",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_send_navi_focus,
+		  (void **)&g_real_aa_send_navi_focus },
+	};
+
+	LhuGotWalkCtx ctx;
+	ctx.specs           = specs;
+	ctx.nspecs          = sizeof(specs) / sizeof(specs[0]);
+	ctx.self_base       = aaw_self_dso_base();
+	ctx.cur_dso_name    = "";
+	ctx.pass            = 1;
+	ctx.patched         = 0;
+	ctx.modules_patched = 0;
+
+	dl_iterate_phdr(lhu_phdr_cb, &ctx);
+	ctx.pass = 2;
+	dl_iterate_phdr(lhu_phdr_cb, &ctx);
+	cpaac_log_ext("dual_nav: bound %d GOT slot(s) across %d module(s) for CAndroidAutoInterface",
+		      ctx.patched, ctx.modules_patched);
+}
+
 /* ---- AudioSink::addSupportedConfiguration PLT interposer ----
  * Stock LinuxAudioSinkBase::init (liblinux-head-unit.so 0x2f406) copies `max_unacked = 1`
  * (from CAndroidAutoMain::init 0x4fb57) into `AudioSink+0x20` (`MediaSinkBase::max_unacked`)
@@ -4261,8 +4372,17 @@ void aaw_init(const char *exe)
 	size_t slen = sizeof(suffix) - 1;
 	if (elen < slen || strcmp(exe + elen - slen, suffix) != 0) return;
 
-	if (access(AAW_OFF_FLAG, F_OK) == 0 || access(AAW_CPAAC_OFF_FLAG, F_OK) == 0) {
-		cpaac_log_ext("aaw: disabled by aa.off / cpaac.off");
+	if (access(AAW_CPAAC_OFF_FLAG, F_OK) == 0) {
+		cpaac_log_ext("aaw: disabled by cpaac.off");
+		return;
+	}
+
+	/* Arm Dual Navigation GOT hooks unconditionally in AppProjection (works for wired + wireless
+	 * AA in mode=carplay/aa/both, zero-cost pass-through while dual_nav flag is absent). */
+	install_dual_nav_got_hooks();
+
+	if (access(AAW_OFF_FLAG, F_OK) == 0) {
+		cpaac_log_ext("aaw: disabled by aa.off");
 		return;
 	}
 

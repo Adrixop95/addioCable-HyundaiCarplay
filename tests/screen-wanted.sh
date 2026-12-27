@@ -43,6 +43,8 @@ static void run(double s);
 #define syscall(what, fd, st) (no_fstat ? -1 : fstat(fd, st))	/* the shim makes the call without glibc */
 #define CPAAC_RUNDIR "."
 #define APPMGR_LOG "am.log"
+static int g_dual_nav_test;
+static int cpaac_dual_nav_enabled(void) { return g_dual_nav_test; }
 static double clk = 1e6;
 static double mono_ms(void) { return clk; }
 static char last[400];
@@ -57,12 +59,12 @@ static int disabled(void) { return off; }
 #define EXPORT
 #define maybe_schedule_resize_reconnect(...) ((void)0)
 static int session_is_wireless(void *s) { (void)s; return wireless; }
-static int cms, uis, ui_any, untake, audio, gets_screen;
+static int cms, uis, ui_any, untake, audio, last_tbt, gets_screen;
 static char last_ui_url[32];
 static unsigned char priv[0x300];
 #define CUR (*(int32_t *)(priv + 0x1f0))
 #define BORROW (*(int32_t *)(priv + 0x1e8))
-static int32_t fake_cm(void *p, void *m) { (void)p; cms++; untake = *(int32_t *)m; audio = *(int32_t *)((char *)m + 0x30); return 0; }
+static int32_t fake_cm(void *p, void *m) { (void)p; cms++; untake = *(int32_t *)m; audio = *(int32_t *)((char *)m + 0x30); last_tbt = *(int32_t *)((char *)m + 0x68); return 0; }
 static int32_t fake_ui(void *p, const char *u) { (void)p; uis += u && !*u; ui_any++; snprintf(last_ui_url, sizeof last_ui_url, "%s", u ? u : "<null>"); if (gets_screen) CUR = 1; return 0; }
 static void *next(const char *n) { return strstr(n, "ChangeModes") ? (void *)fake_cm : strstr(n, "RequestUI") ? (void *)fake_ui : NULL; }
 #include "code.inc"
@@ -341,6 +343,23 @@ int main(void)
 	run(1.0);
 	CHECK(cms == 0 && ui_any == 0, "requi does not touch wired CarPlay session");
 	wireless = 1; run(16.0);
+
+	/* Issue #146 Dual Navigation: ChangeModes(turn_by_turn=1) cleared to 0 only when dual_nav ON */
+	{
+		CpFrameworkModeChanges mc;
+		memset(&mc, 0, sizeof mc);
+		mc.screen.type = 2; mc.main_audio.type = 1; mc.turn_by_turn = 1;
+		g_dual_nav_test = 0; last_tbt = -1;
+		_Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30CarPlayAppFrameworkModeChanges(priv, &mc);
+		CHECK(last_tbt == 1, "dual_nav OFF passes turn_by_turn=1 through");
+		memset(&mc, 0, sizeof mc);
+		mc.screen.type = 2; mc.main_audio.type = 1; mc.turn_by_turn = 1;
+		g_dual_nav_test = 1; last_tbt = -1;
+		_Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30CarPlayAppFrameworkModeChanges(priv, &mc);
+		CHECK(last_tbt == 0 && untake == 2 && audio == 1,
+		      "dual_nav ON clears turn_by_turn=1 while preserving screen/audio mode changes");
+		g_dual_nav_test = 0;
+	}
 
 	puts("PASS");
 	return 0;

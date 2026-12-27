@@ -984,6 +984,12 @@ pub struct Hud {
     /// the flag file for libhudshim.so ("" = none)
     pub own: String,
     owned_at: Option<Instant>,
+    /// Flag files that switch cluster/HUD TBT ownership to onboard AppNavi (Issue #146).
+    /// When any exists, phone TBT UART frames and `own` touches are suppressed while route
+    /// decoding (`next_charger()` for EV battery preconditioning) stays active.
+    pub onboard_tbt_paths: Vec<String>,
+    onboard_tbt: bool,
+    onboard_tbt_checked: Option<Instant>,
     /// distance units on the cluster/HUD (default Auto: follow the phone)
     pub units: Units,
     decode_errs_5201: u32,
@@ -1235,6 +1241,13 @@ impl Hud {
             now_utc: system_utc,
             own: String::new(),
             owned_at: None,
+            onboard_tbt_paths: vec![
+                "/run/iap2bt/tbt_onboard".to_string(),
+                "/rw_data/ioniqapp/tbt_onboard".to_string(),
+                "/rw_data/om/iap2/tbt_onboard".to_string(),
+            ],
+            onboard_tbt: false,
+            onboard_tbt_checked: None,
             units: Units::Auto,
             decode_errs_5201: 0,
             decode_errs_5202: 0,
@@ -1496,10 +1509,47 @@ impl Hud {
         }
     }
 
+    fn refresh_onboard_tbt(&mut self) -> bool {
+        if self.onboard_tbt_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return self.onboard_tbt;
+        }
+        self.onboard_tbt_checked = Some(Instant::now());
+        let on = self.onboard_tbt_paths.iter().any(|p| !p.is_empty() && std::path::Path::new(p).exists());
+        if on != self.onboard_tbt {
+            self.onboard_tbt = on;
+            if on {
+                log!("hud: TBT source -> onboard nav (suppressing phone cluster/HUD output; releasing {})",
+                     if self.own.is_empty() { "hud_own" } else { self.own.as_str() });
+                self.owned_at = None;
+                if !self.own.is_empty() {
+                    let _ = std::fs::remove_file(&self.own);
+                }
+                // Drop active/sent cache without emitting idle-blank UART frames so onboard
+                // AppNavi's active cluster arrows are never overwritten; switching back to phone
+                // TBT later will re-emit a complete frame set cleanly.
+                self.active = false;
+                self.sent = Frames::default();
+                self.last_note.clear();
+            } else {
+                log!("hud: TBT source -> phone (resuming CarPlay/AA cluster/HUD output)");
+            }
+        }
+        self.onboard_tbt
+    }
+
     /// Every 200 ms: re-send 0x4CC/0x4E8 (the head unit's own idle frames must not win), the other
     /// CAN frames once a second, and end a route the phone stopped talking about.
     pub fn tick(&mut self) {
+        let was_onboard = self.onboard_tbt;
+        if self.refresh_onboard_tbt() {
+            return;
+        }
         if !self.active {
+            let stale_limit = if self.aa_guiding { AA_STALE } else { STALE };
+            let fresh = self.last_rx.is_some_and(|t| t.elapsed() <= stale_limit);
+            if was_onboard && fresh && self.frames().is_some() {
+                self.render(Refresh::All);
+            }
             return;
         }
         let stale_limit = if self.aa_guiding { AA_STALE } else { STALE };
@@ -2440,6 +2490,9 @@ impl Hud {
 
     fn render(&mut self, refresh: Refresh) {
         if self.profile == Profile::Unknown {
+            return;
+        }
+        if self.refresh_onboard_tbt() {
             return;
         }
         let Some(f) = self.frames() else {
@@ -5049,5 +5102,86 @@ mod tests {
         assert!(h.next_charger().is_some());
         h.on_aa_nav_packet("S\t1\n");
         assert_eq!(h.next_charger(), None);
+    }
+
+    #[test]
+    fn tbt_onboard_suppresses_uart_and_unlinks_own_while_preserving_next_charger() {
+        let dir = std::env::temp_dir().join(format!("iap2bt-tbt-onboard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let own_path = dir.join("om_hud_own");
+        let flag_path = dir.join("tbt_onboard");
+
+        let (tx, rx) = mpsc::sync_channel::<Vec<Out>>(32);
+        let mut h = Hud::new("");
+        h.out = Some(tx);
+        h.own = own_path.to_string_lossy().into_owned();
+        h.onboard_tbt_paths = vec![flag_path.to_string_lossy().into_owned()];
+
+        let make_dc_5201 = |secs: u64| -> Vec<u8> {
+            let mut cs = Vec::new();
+            let mut p = |id: u16, val: &[u8]| {
+                cs.extend_from_slice(&((val.len() + 4) as u16).to_be_bytes());
+                cs.extend_from_slice(&id.to_be_bytes());
+                cs.extend_from_slice(val);
+            };
+            p(0, &[1]); // DC connector
+            p(2, &250_000u32.to_be_bytes()); // 250 kW
+
+            let mut pl = Vec::new();
+            let mut add = |id: u16, val: &[u8]| {
+                pl.extend_from_slice(&((val.len() + 4) as u16).to_be_bytes());
+                pl.extend_from_slice(&id.to_be_bytes());
+                pl.extend_from_slice(val);
+            };
+            add(1, &[1]); // state = Active
+            add(6, &secs.to_be_bytes());
+            add(9, &400u32.to_be_bytes());
+            add(13, &0u16.to_be_bytes()); // maneuver 0
+            add(22, &[2]); // stop_type = ChargingStation
+            add(23, &cs);
+            let len = (6 + pl.len()) as u16;
+            let mut f = Vec::with_capacity(len as usize);
+            f.extend_from_slice(&[0x40, 0x40]);
+            f.extend_from_slice(&len.to_be_bytes());
+            f.extend_from_slice(&0x5201u16.to_be_bytes());
+            f.extend_from_slice(&pl);
+            f
+        };
+
+        // 1. Default (phone TBT): sends UART frames, creates om_hud_own, decodes DC charger.
+        h.on_frame(&make_dc_5201(1200));
+        assert!(rx.try_recv().is_ok(), "expected phone TBT frames on UART");
+        assert!(own_path.exists(), "expected om_hud_own to be created");
+        assert_eq!(
+            h.next_charger(),
+            Some(crate::precond::Charger { kw: 250, secs: Some(1200) })
+        );
+        while rx.try_recv().is_ok() {}
+
+        // 2. Enable tbt_onboard live -> immediately unlinks om_hud_own, emits 0 UART frames
+        //    (no blank flash over onboard nav), and still decodes 0x5201 DC charger updates!
+        std::fs::write(&flag_path, b"1").unwrap();
+        h.onboard_tbt_checked = None;
+        h.tick();
+        assert!(!own_path.exists(), "tbt_onboard must immediately unlink om_hud_own");
+        assert!(rx.try_recv().is_err(), "tbt_onboard must not write any UART frames");
+        h.on_frame(&make_dc_5201(900));
+        assert!(rx.try_recv().is_err(), "tbt_onboard must suppress subsequent phone TBT writes");
+        assert!(!own_path.exists(), "tbt_onboard must not re-create om_hud_own");
+        assert_eq!(
+            h.next_charger(),
+            Some(crate::precond::Charger { kw: 250, secs: Some(900) }),
+            "EV battery preconditioning charger decoding must stay live under tbt_onboard"
+        );
+
+        // 3. Remove tbt_onboard live -> next tick resumes phone TBT immediately.
+        std::fs::remove_file(&flag_path).unwrap();
+        h.onboard_tbt_checked = None;
+        h.tick();
+        assert!(rx.try_recv().is_ok(), "removing tbt_onboard must immediately resume phone TBT");
+        assert!(own_path.exists(), "removing tbt_onboard must re-acquire om_hud_own");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

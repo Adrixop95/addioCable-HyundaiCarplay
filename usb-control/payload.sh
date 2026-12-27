@@ -599,6 +599,34 @@ if has_marker swrc-swap-on || has_marker swrc-swap-off; then
 	has_marker deploy || has_marker deploy-all || exit 0
 fi
 
+if has_marker dual-nav-on || has_marker dual-nav-off; then
+	if has_marker dual-nav-on; then
+		mkdir -p /rw_data/om/iap2 /run/iap2bt
+		: > /rw_data/om/iap2/dual_nav; open_smack /rw_data/om/iap2/dual_nav
+		: > /run/iap2bt/cpaac.dual_nav; open_smack /run/iap2bt/cpaac.dual_nav
+		log "dual-nav: on (live in <=1 s, no reboot)"
+	else
+		rm -f /rw_data/om/iap2/dual_nav /rw_data/ioniqapp/dual_nav /run/iap2bt/cpaac.dual_nav
+		log "dual-nav: off (live in <=1 s, no reboot)"
+	fi
+	consume_marker dual-nav-on; consume_marker dual-nav-off
+	has_marker deploy || has_marker deploy-all || exit 0
+fi
+
+if has_marker tbt-onboard || has_marker tbt-phone; then
+	if has_marker tbt-onboard; then
+		mkdir -p /rw_data/om/iap2 /run/iap2bt
+		: > /rw_data/om/iap2/tbt_onboard; open_smack /rw_data/om/iap2/tbt_onboard
+		: > /run/iap2bt/tbt_onboard; open_smack /run/iap2bt/tbt_onboard
+		log "tbt-source: onboard nav (live in <=500 ms, no reboot)"
+	else
+		rm -f /rw_data/om/iap2/tbt_onboard /rw_data/ioniqapp/tbt_onboard /run/iap2bt/tbt_onboard
+		log "tbt-source: phone CarPlay/AA (live in <=500 ms, no reboot)"
+	fi
+	consume_marker tbt-onboard; consume_marker tbt-phone
+	has_marker deploy || has_marker deploy-all || exit 0
+fi
+
 # Vehicle state and CarPlay dock, standalone (with deploy it is handled in the deploy block): kept in
 # /rw_data/om/iap2/vs_listen for the next boots and applied live for the next phone connection
 # (/run/iap2bt/cpaac.vspi = on for the shim; enabledFeatures in cpaac.ids for the SETUP reply; iap2vs

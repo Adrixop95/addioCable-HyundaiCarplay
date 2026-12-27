@@ -2775,6 +2775,15 @@ EXPORT int32_t _Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30
 		real = (CpChangeModesFn)next("_Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30CarPlayAppFrameworkModeChanges");
 	if (!real) return ERR_PARAM;
 	int is_screen_release = 0;
+	if (priv && changes && cpaac_dual_nav_enabled()) {
+		CpFrameworkModeChanges *mc_mut = (CpFrameworkModeChanges *)changes;
+		if (mc_mut->turn_by_turn == 1) {
+			/* Issue #146 Dual Navigation: keep CarPlay navigation running when onboard AppNavi starts
+			 * (verified libCarPlayAppFramework.so 0xea09..0xea1a: turn_by_turn=0 is NotApplicable, 1=True). */
+			L("dual_nav: cleared CarPlay ChangeModes turn_by_turn=1 so phone nav stays active");
+			mc_mut->turn_by_turn = 0;
+		}
+	}
 	if (!disabled() && priv && changes) {
 		const CpFrameworkModeChanges *mc = (const CpFrameworkModeChanges *)changes;
 		int32_t cur_screen = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
@@ -6980,6 +6989,180 @@ __attribute__((constructor)) static void hello(void)
 	load_srcvers();
 	if (g_srcvers[0]) L("receiver version for the phone: %s (/info, RTSP Server header)", g_srcvers);
 	aaw_init(exe);
+}
+
+/* ---- Issue #146: Dual Navigation (Onboard AppNavi + CarPlay / Android Auto concurrently) ----
+ * Stock Gen5W_L AppProjection arbitrates navigation exclusively through ApplicationManager D-Bus
+ * (`com.lge.hyundai.avn.appmanager` `/Information` `com.lge.avn.appmanager.info`):
+ *   - Phone -> Onboard cancel: both `CCarPlayCtrl::onCarplaySendNaviStatus` (0xaba20, appId=0x6e)
+ *     and `CAAPCtrlBase::onCBNaviFocusChange` (0x7ca43, appId=0x6f) call
+ *     `QDBusConnection::call(sessionBus, set_navi_route_guide_application(appId, status), Block)`
+ *     and immediately destroy the returned `QDBusMessage` without inspecting it.
+ *   - Onboard -> Phone cancel:
+ *     - CarPlay: `CCarPlayCtrl::onNaviRouteGuideApplication(0x1e)` -> `ChangeModes(turn_by_turn=1)`
+ *       (cleared above in `_Z30CarPlayAppFrameworkChangeModes...`).
+ *     - Android Auto: `CAAPCtrlBase::onNaviRouteGuideApplication(0x1e)` ->
+ *       `CAndroidAutoInterface::sendNaviFocusChange(1=NATIVE)` (intercepted via GOT hook in
+ *       `vendor/aawireless.c` because `liblinux-head-unit.so` precedes `libCarPlayAppFramework.so`
+ *       in `AppProjection`'s DT_NEEDED list).
+ *   - Important AA focus grant detail: when `CAAPCtrlBase::onCBNaviFocusChange(true)` is suppressed
+ *     here, ApplicationManager never echoes `navi_route_guide_application(0x6f)` back into
+ *     `CAAPCtrlBase::onNaviRouteGuideApplication`, so we invoke `aaw_dual_nav_grant_aa_focus()`
+ *     (`CAndroidAutoInterface::sendNaviFocusChange(2=PROJECTED)`) directly so AA never stalls.
+ * Active whenever any of the 3 contract flags exists (cached 1 s, disabled only by cpaac.off, NOT
+ * by mode=aa so Dual Navigation works identically in CarPlay, AA, and both modes). */
+#ifndef CPAAC_DUAL_NAV_FLAG
+#define CPAAC_DUAL_NAV_FLAG CPAAC_RUNDIR "/cpaac.dual_nav"
+#endif
+#ifndef CPAAC_DUAL_NAV_PERSIST_1
+#define CPAAC_DUAL_NAV_PERSIST_1 "/rw_data/ioniqapp/dual_nav"
+#endif
+#ifndef CPAAC_DUAL_NAV_PERSIST_2
+#define CPAAC_DUAL_NAV_PERSIST_2 "/rw_data/om/iap2/dual_nav"
+#endif
+
+static pthread_mutex_t g_dual_nav_mu = PTHREAD_MUTEX_INITIALIZER;
+static double g_dual_nav_ms;
+static int g_dual_nav_cached = -1;
+
+int cpaac_dual_nav_enabled(void)
+{
+	double now = mono_ms();
+	pthread_mutex_lock(&g_dual_nav_mu);
+	if (g_dual_nav_cached >= 0 && (now - g_dual_nav_ms) < 1000.0) {
+		int v = g_dual_nav_cached;
+		pthread_mutex_unlock(&g_dual_nav_mu);
+		return v;
+	}
+	pthread_mutex_unlock(&g_dual_nav_mu);
+
+	int on = 0;
+	if (access(OFF_FLAG, F_OK) != 0) {
+		on = (access(CPAAC_DUAL_NAV_FLAG, F_OK) == 0 ||
+		      access(CPAAC_DUAL_NAV_PERSIST_1, F_OK) == 0 ||
+		      access(CPAAC_DUAL_NAV_PERSIST_2, F_OK) == 0);
+	}
+	pthread_mutex_lock(&g_dual_nav_mu);
+	int prev = g_dual_nav_cached;
+	g_dual_nav_cached = on;
+	g_dual_nav_ms = now;
+	pthread_mutex_unlock(&g_dual_nav_mu);
+	if (prev >= 0 && prev != on)
+		L("dual_nav: %s (live)", on ? "ON" : "OFF");
+	return on;
+}
+
+/* Read-only Qt 5.4 ABI structs (verified directly in Gen5W_L libQt5Core.so.5 & libQt5DBus.so.5):
+ *   - QArrayData: size at +0x04, ptrdiff_t offset at +0x10 (QString::toLatin1_helper 0x141134)
+ *   - QListData::Data: alloc +0x04, begin +0x08, end +0x0c, void *array[] +0x10 (0x10f712, 0x307aa)
+ *   - QVariant: union data +0x00, uint32_t type:30 at +0x08 (1=Bool, 2=Int; 0x2eb480, 0x2eb5c0)
+ *   - QDBusMessage: { QDBusMessagePrivate *d_ptr; }
+ *   - QDBusMessagePrivate: arguments +0x00, interface +0x18, name +0x20, int32_t type +0x48 (1=MethodCall) */
+typedef struct {
+	int32_t   ref;
+	int32_t   size;
+	uint32_t  alloc_flags;
+	int32_t   _pad;
+	ptrdiff_t offset;
+} Qt5ArrayData;
+
+typedef struct {
+	int32_t ref;
+	int32_t alloc;
+	int32_t begin;
+	int32_t end;
+	void   *array[1];
+} Qt5ListData;
+
+typedef struct {
+	union {
+		int32_t i;
+		uint8_t b;
+		uint64_t raw;
+	} u;
+	uint32_t type_flags;
+	uint32_t _pad;
+} Qt5Variant;
+
+static int qt5_qstr_eq_ascii(const void *qarr_ptr, const char *ascii)
+{
+	if (!qarr_ptr || !ascii) return 0;
+	const Qt5ArrayData *ad = (const Qt5ArrayData *)qarr_ptr;
+	size_t n = strlen(ascii);
+	if (ad->size != (int32_t)n) return 0;
+	if (ad->offset < (ptrdiff_t)sizeof(Qt5ArrayData) || ad->offset > 4096) return 0;
+	const uint16_t *u16 = (const uint16_t *)((const unsigned char *)ad + ad->offset);
+	for (size_t i = 0; i < n; i++) {
+		if (u16[i] != (uint16_t)(unsigned char)ascii[i]) return 0;
+	}
+	return 1;
+}
+
+static int qt5_dbus_parse_navi_route_guide(const void *msg, int *app_id_out, int *status_out)
+{
+	if (!msg) return 0;
+	const unsigned char *d = *(const unsigned char *const *)msg;
+	if (!d) return 0;
+	int32_t msg_type = *(const int32_t *)(d + 0x48);
+	if (msg_type != 1) return 0; /* QDBusMessage::MethodCallMessage */
+	const void *iface_d = *(const void *const *)(d + 0x18);
+	const void *name_d  = *(const void *const *)(d + 0x20);
+	if (!qt5_qstr_eq_ascii(name_d, "set_navi_route_guide_application")) return 0;
+	if (!qt5_qstr_eq_ascii(iface_d, "com.lge.avn.appmanager.info")) return 0;
+	const Qt5ListData *args = *(const Qt5ListData *const *)(d + 0x00);
+	if (!args || args->begin < 0 || args->end < args->begin + 2) return 0;
+	const Qt5Variant *v0 = (const Qt5Variant *)args->array[args->begin + 0];
+	const Qt5Variant *v1 = (const Qt5Variant *)args->array[args->begin + 1];
+	if (!v0 || !v1) return 0;
+	if ((v0->type_flags & 0x3fffffffU) != 2U) return 0; /* QMetaType::Int */
+	if ((v1->type_flags & 0x3fffffffU) != 1U) return 0; /* QMetaType::Bool */
+	int app_id = (int)v0->u.i;
+	if (app_id != 0x6e && app_id != 0x6f) return 0; /* 110=CarPlay, 111=Android Auto */
+	if (app_id_out) *app_id_out = app_id;
+	if (status_out) *status_out = (v1->u.b != 0) ? 1 : 0;
+	return 1;
+}
+
+/* SysV x86_64 Itanium C++ ABI (verified in AppProjection 0x7cb7c..0x7cb90, 0xabb61..0xabb75,
+ * and libQt5DBus.so.5 0x13550):
+ *   %rdi = hidden sret QDBusMessage* slot (returned in %rax)
+ *   %rsi = const QDBusConnection *this
+ *   %rdx = const QDBusMessage &message
+ *   %ecx = QDBus::CallMode mode
+ *   %r8d = int timeout */
+typedef void *(*QDBusConnCallFn)(void *sret, const void *conn_this, const void *msg, int mode, int timeout);
+typedef void (*QDBusMsgCtorFn)(void *msg_out);
+
+EXPORT void *_ZNK15QDBusConnection4callERK12QDBusMessageN5QDBus8CallModeEi(
+	void *sret, const void *conn_this, const void *msg, int mode, int timeout)
+{
+	static QDBusConnCallFn real;
+	QDBusConnCallFn fn = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
+	if (!fn) {
+		fn = (QDBusConnCallFn)next("_ZNK15QDBusConnection4callERK12QDBusMessageN5QDBus8CallModeEi");
+		if (fn) __atomic_store_n(&real, fn, __ATOMIC_RELEASE);
+	}
+	if (sret && msg && cpaac_dual_nav_enabled()) {
+		int app_id = 0, status = 0;
+		if (qt5_dbus_parse_navi_route_guide(msg, &app_id, &status)) {
+			static QDBusMsgCtorFn msg_ctor;
+			QDBusMsgCtorFn ctor = __atomic_load_n(&msg_ctor, __ATOMIC_ACQUIRE);
+			if (!ctor) {
+				ctor = (QDBusMsgCtorFn)next("_ZN12QDBusMessageC1Ev");
+				if (!ctor) ctor = (QDBusMsgCtorFn)dlsym(RTLD_DEFAULT, "_ZN12QDBusMessageC1Ev");
+				if (ctor) __atomic_store_n(&msg_ctor, ctor, __ATOMIC_RELEASE);
+			}
+			if (ctor) {
+				ctor(sret);
+				L("dual_nav: suppressed set_navi_route_guide_application(appId=%d [%s], status=%d) so onboard nav stays active",
+				  app_id, app_id == 0x6e ? "CarPlay" : "AA", status);
+				if (app_id == 0x6f && status != 0)
+					aaw_dual_nav_grant_aa_focus();
+				return sret;
+			}
+		}
+	}
+	return fn ? fn(sret, conn_this, msg, mode, timeout) : sret;
 }
 
 /* Called from snd_pcm_delay on the audio thread, so without g_sess_mu: tun_down_thread and
