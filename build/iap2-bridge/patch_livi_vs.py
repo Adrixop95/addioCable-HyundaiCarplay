@@ -81,6 +81,16 @@ def main() -> None:
             1029,
             ["passengerSeatHeatingLevel", "passengerSeatHeatingOn"],
             crate::climate_can::passenger_layout_key(),
+        ));
+        services.push(heating_service(
+            1065,
+            ["rearLeftSeatHeatingLevel", "rearLeftSeatHeatingOn"],
+            "seat_2ndRow_left",
+        ));
+        services.push(heating_service(
+            1069,
+            ["rearRightSeatHeatingLevel", "rearRightSeatHeatingOn"],
+            "seat_2ndRow_right",
         ));""",
     )
     replace_once(
@@ -238,8 +248,29 @@ pub(super) fn page(rows: &[SettingRow]) -> (Accessory, Vec<(i64, SettingRow)>) {
     )
     replace_once(
         vs_rs,
-        "const CLIMATE_KEYS: ",
-        "pub const CLIMATE_KEYS: ",
+        """const SEAT_HEATING: [(i64, i64); 2] = [(1026, 1027), (1030, 1031)];
+const FAN: (i64, i64) = (525, 524);
+const LEVELLED: [(i64, i64); 3] = [SEAT_HEATING[0], SEAT_HEATING[1], FAN];
+
+pub type Climate = serde_json::Map<String, serde_json::Value>;
+const CLIMATE_KEYS: [(&str, i64); 20] = [""",
+        """const SEAT_HEATING: [(i64, i64); 4] = [(1026, 1027), (1030, 1031), (1066, 1067), (1070, 1071)];
+const FAN: (i64, i64) = (525, 524);
+const LEVELLED: [(i64, i64); 5] = [SEAT_HEATING[0], SEAT_HEATING[1], SEAT_HEATING[2], SEAT_HEATING[3], FAN];
+
+pub type Climate = serde_json::Map<String, serde_json::Value>;
+pub const CLIMATE_KEYS: [(&str, i64); 22] = [""",
+    )
+    replace_once(
+        vs_rs,
+        """    ("driverSeatHeating", SEAT_HEATING[0].0),
+    ("passengerSeatHeating", SEAT_HEATING[1].0),
+];""",
+        """    ("driverSeatHeating", SEAT_HEATING[0].0),
+    ("passengerSeatHeating", SEAT_HEATING[1].0),
+    ("rearLeftSeatHeating", SEAT_HEATING[2].0),
+    ("rearRightSeatHeating", SEAT_HEATING[3].0),
+];""",
     )
     replace_once(
         vs_rs,
@@ -359,7 +390,7 @@ pub(super) fn page(rows: &[SettingRow]) -> (Accessory, Vec<(i64, SettingRow)>) {
             }
         }"""
     new_write_tail = """            if !self.followed.contains(&AUTO_CLIMATE)
-                && (matches!(iid, 524 | 1027 | 1031) || CLIMATE_KEYS.iter().any(|(_, ci)| *ci == iid))
+                && (matches!(iid, 524 | 1027 | 1031 | 1067 | 1071) || CLIMATE_KEYS.iter().any(|(_, ci)| *ci == iid))
             {
                 for acc in self.accessories.iter().filter(|a| a.iid == 512 || a.iid == SEATS) {
                     for c in acc.services.iter().flat_map(|s| &s.characteristics) {

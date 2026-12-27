@@ -169,6 +169,7 @@ struct Profile {
     apps: bool,
     lang: Lang,
     seats: [u8; 2],
+    rear_seats: [u8; 2],
     cmd_all: bool,
     precond_script: Option<String>,
     sli_script: Option<String>,
@@ -593,6 +594,7 @@ impl Profile {
             apps,
             lang: detect_lang(),
             seats: climate_can::seats(),
+            rear_seats: climate_can::rear_seats(),
             cmd_all: allowed.allows_all(),
             precond_script,
             sli_script,
@@ -1188,12 +1190,17 @@ fn write_info_plist(info: &str, profile: &Profile) -> io::Result<()> {
 
 fn save_seats_and_info(info: &str, saved: &str, profile: &Profile) {
     let [d, p] = profile.seats;
-    let text = format!("{d} {p}\n");
+    let [rl, rr] = profile.rear_seats;
+    let text = if rl == 0 && rr == 0 {
+        format!("{d} {p}\n")
+    } else {
+        format!("{d} {p} {rl} {rr}\n")
+    };
     let kept =
         std::fs::read_to_string(saved).is_ok_and(|s| s == text) || std::fs::write(saved, &text).is_ok();
     let result = write_info_plist(info, profile);
     vs_log!(
-        "[iap2vs] {} profile {} (ev={}, 2d={}, rhd={}, ultra={}, apps={}, cmd_all={}), seats driver {:?}, passenger {:?}; description {}, {}",
+        "[iap2vs] {} profile {} (ev={}, 2d={}, rhd={}, ultra={}, apps={}, cmd_all={}), seats driver {:?}, passenger {:?}, rear {:?}/{:?}; description {}, {}",
         uptime(),
         profile.vehicle_name,
         profile.is_ev,
@@ -1204,6 +1211,8 @@ fn save_seats_and_info(info: &str, saved: &str, profile: &Profile) {
         profile.cmd_all,
         climate_can::seat_steps(d),
         climate_can::seat_steps(p),
+        if rl == 0 || rl >= 7 { (0, 0) } else { climate_can::seat_steps(rl) },
+        if rr == 0 || rr >= 7 { (0, 0) } else { climate_can::seat_steps(rr) },
         result.map_or_else(|e| format!("not written: {e}"), |()| "written".into()),
         if kept { "kept" } else { "not kept" },
     );
@@ -1236,9 +1245,16 @@ fn replace(path: &str, data: &[u8]) -> io::Result<()> {
     std::fs::rename(&new, path)
 }
 
-fn parse_seats(text: &str) -> Option<[u8; 2]> {
+fn parse_seats(text: &str) -> Option<([u8; 2], [u8; 2])> {
     let v: Vec<u8> = text.split_whitespace().map_while(|w| w.parse().ok()).collect();
-    <[u8; 2]>::try_from(v).ok().filter(|o| o.iter().all(|o| *o <= 7))
+    if !v.iter().all(|o| *o <= 7) {
+        return None;
+    }
+    match v[..] {
+        [d, p] => Some(([d, p], [0, 0])),
+        [d, p, rl, rr] => Some(([d, p], [rl, rr])),
+        _ => None,
+    }
 }
 
 fn parse_notice(line: &str, default_title: &str) -> Option<Notice> {
@@ -1422,10 +1438,10 @@ fn written(message: &[u8]) -> Vec<&'static str> {
     for iid in values
         .iter()
         .filter_map(|(k, _)| k.as_int())
-        // fanOn (524) maps to fanLevel (525); seat on/off (1027/1031) maps to seat level (1026/1030)
+        // fanOn (524) maps to fanLevel (525); seat on/off (1027/1031/1067/1071) maps to seat level (1026/1030/1066/1070)
         .map(|iid| match iid {
             524 => 525,
-            1027 | 1031 => iid - 1,
+            1027 | 1031 | 1067 | 1071 => iid - 1,
             _ => iid,
         })
     {
@@ -1591,9 +1607,10 @@ fn run(
     let mut goals = Commands::default();
 
     if let Some((_, saved)) = info
-        && let Some(options) = std::fs::read_to_string(saved).ok().as_deref().and_then(parse_seats)
+        && let Some((front, rear)) = std::fs::read_to_string(saved).ok().as_deref().and_then(parse_seats)
     {
-        climate_can::set_seats(options);
+        climate_can::set_seats(front);
+        climate_can::set_rear_seats(rear);
     }
 
     let mut advertised_profile = Profile::detect(allow_path);
@@ -1628,7 +1645,22 @@ fn run(
         }
         [None, None] => {}
     }
+    match frames.rear_seat_options() {
+        [Some(rl), Some(rr)] => {
+            climate_can::set_rear_seats([rl, rr]);
+        }
+        [Some(rl), None] => {
+            let cur = climate_can::rear_seats();
+            climate_can::set_rear_seats([rl, cur[1]]);
+        }
+        [None, Some(rr)] => {
+            let cur = climate_can::rear_seats();
+            climate_can::set_rear_seats([cur[0], rr]);
+        }
+        [None, None] => {}
+    }
     advertised_profile.seats = climate_can::seats();
+    advertised_profile.rear_seats = climate_can::rear_seats();
     if let Some((info_path, saved_path)) = info {
         save_seats_and_info(info_path, saved_path, &advertised_profile);
     }
@@ -1783,8 +1815,22 @@ fn run(
                             }
                             [None, None] => None,
                         };
-                        if let (Some(pair), Some((info_path, saved_path))) = (resolved_seats, info)
-                            && climate_can::set_seats(pair)
+                        let resolved_rear = match frames.rear_seat_options() {
+                            [Some(rl), Some(rr)] => Some([rl, rr]),
+                            [Some(rl), None] => {
+                                let cur = climate_can::rear_seats();
+                                Some([rl, cur[1]])
+                            }
+                            [None, Some(rr)] => {
+                                let cur = climate_can::rear_seats();
+                                Some([cur[0], rr])
+                            }
+                            [None, None] => None,
+                        };
+                        let front_changed = resolved_seats.is_some_and(climate_can::set_seats);
+                        let rear_changed = resolved_rear.is_some_and(climate_can::set_rear_seats);
+                        if (front_changed || rear_changed)
+                            && let Some((info_path, saved_path)) = info
                         {
                             advertised_profile = Profile::detect(allow_path);
                             climate_can::set_is_2d(advertised_profile.is_2d);
@@ -2586,18 +2632,21 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["describe", ref rest @ ..] if matches!(rest.len(), 0 | 1 | 2 | 3) => {
+        ["describe", ref rest @ ..] if matches!(rest.len(), 0 | 1 | 2 | 3 | 4 | 5) => {
             let (seat_slice, allow_opt) = match rest.len() {
                 0 => (&[][..], None),
                 1 => (&[][..], Some(rest[0])),
                 2 => (rest, None),
                 3 => (&rest[..2], Some(rest[2])),
+                4 => (rest, None),
+                5 => (&rest[..4], Some(rest[4])),
                 _ => unreachable!(),
             };
             if !seat_slice.is_empty()
-                && let Some(options) = parse_seats(&seat_slice.join(" "))
+                && let Some((front, rear)) = parse_seats(&seat_slice.join(" "))
             {
-                climate_can::set_seats(options);
+                climate_can::set_seats(front);
+                climate_can::set_rear_seats(rear);
             }
             let profile = Profile::detect(allow_opt);
             let (key, value) = build_car(&profile).info_entry();
@@ -2762,6 +2811,7 @@ mod tests {
             apps: false,
             lang: Lang::En,
             seats: [6, 6],
+            rear_seats: [0, 0],
             cmd_all: true,
             precond_script: Some("/rw_data/ioniqapp/bin/ioniq-precond.sh".into()),
             sli_script: Some("/rw_data/ioniqapp/bin/ioniq-sli.sh".into()),
@@ -2901,6 +2951,7 @@ mod tests {
             apps: false,
             lang: Lang::En,
             seats: [6, 6],
+            rear_seats: [0, 0],
             cmd_all: true,
             precond_script: None,
             sli_script: None,
@@ -2995,6 +3046,7 @@ mod tests {
                 apps: false,
                 lang: Lang::En,
                 seats: [0, 0],
+                rear_seats: [0, 0],
                 cmd_all: true,
                 precond_script: None,
                 sli_script: None,
@@ -3047,6 +3099,7 @@ mod tests {
                 apps: false,
                 lang: Lang::En,
                 seats: [0, 0],
+                rear_seats: [0, 0],
                 cmd_all: false,
                 precond_script: None,
                 sli_script: None,
@@ -3157,6 +3210,7 @@ mod tests {
             apps: false,
             lang: Lang::Fr,
             seats: [6, 6],
+            rear_seats: [0, 0],
             cmd_all: true,
             precond_script: Some("p".into()),
             sli_script: Some("s".into()),
@@ -3342,5 +3396,108 @@ mod tests {
         let rows_es = car_rows(&p_es);
         assert!(rows_es.iter().any(|r| r.id == "range" && r.label == "Autonomía"));
         assert!(rows_es.iter().any(|r| r.id == "precond" && r.label == "Preacondicionamiento de la batería"));
+    }
+
+    #[test]
+    fn rear_seat_vspi_services_are_dynamically_gated() {
+        assert_eq!(parse_seats("6 6\n"), Some(([6, 6], [0, 0])));
+        assert_eq!(parse_seats("6 6 2 2\n"), Some(([6, 6], [2, 2])));
+        assert_eq!(parse_seats("6 6 2"), None);
+
+        let seat_layout = |p: &Profile| -> Vec<(i64, String)> {
+            let (_, val) = build_car(p).info_entry();
+            let bplist::Value::Dict(top) = val else { panic!("expected dict") };
+            let plugin = top
+                .iter()
+                .find_map(|(k, v)| (k == "pluginConfigs").then_some(v))
+                .and_then(|v| match v { bplist::Value::Array(a) => a.first(), _ => None })
+                .and_then(|v| match v { bplist::Value::Dict(d) => Some(d), _ => None })
+                .expect("pluginConfigs[0]");
+            let accs = plugin
+                .iter()
+                .find_map(|(k, v)| (k == "accessories").then_some(v))
+                .and_then(|v| match v { bplist::Value::Array(a) => Some(a), _ => None })
+                .expect("accessories");
+            let mut out = Vec::new();
+            for acc in accs {
+                let bplist::Value::Dict(ad) = acc else { continue };
+                let aiid = ad.iter().find_map(|(k, v)| match (k.as_str(), v) {
+                    ("iid", bplist::Value::Int(n)) => Some(*n),
+                    _ => None,
+                });
+                if aiid != Some(1024) { continue; }
+                let Some(bplist::Value::Array(svcs)) = ad.iter().find_map(|(k, v)| (k == "services").then_some(v)) else { continue };
+                for svc in svcs {
+                    let bplist::Value::Dict(sd) = svc else { continue };
+                    let kind = sd.iter().find_map(|(k, v)| match (k.as_str(), v) {
+                        ("type", bplist::Value::Int(n)) => Some(*n),
+                        _ => None,
+                    });
+                    if kind != Some(0x2200_0001) { continue; }
+                    let siid = sd.iter().find_map(|(k, v)| match (k.as_str(), v) {
+                        ("iid", bplist::Value::Int(n)) => Some(*n as i64),
+                        _ => None,
+                    }).unwrap_or(0);
+                    let Some(bplist::Value::Array(chs)) = sd.iter().find_map(|(k, v)| (k == "characteristics").then_some(v)) else { continue };
+                    for ch in chs {
+                        let bplist::Value::Dict(cd) = ch else { continue };
+                        let ctype = cd.iter().find_map(|(k, v)| match (k.as_str(), v) {
+                            ("type", bplist::Value::Int(n)) => Some(*n),
+                            _ => None,
+                        });
+                        if ctype == Some(0x3600_0065)
+                            && let Some(bplist::Value::String(k)) = cd.iter().find_map(|(k, v)| (k == "initialValue").then_some(v))
+                        {
+                            out.push((siid, k.clone()));
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let prev_front = climate_can::seats();
+        let prev_rear = climate_can::rear_seats();
+        climate_can::set_seats([6, 6]);
+        climate_can::set_rear_seats([0, 0]);
+        let p_front_only = Profile { seats: [6, 6], rear_seats: [0, 0], ..full_profile() };
+        assert_eq!(
+            seat_layout(&p_front_only),
+            vec![(1025, "seat_front_left".into()), (1029, "seat_front_right".into())]
+        );
+
+        climate_can::set_rear_seats([2, 2]);
+        let p_with_rear = Profile { seats: [6, 6], rear_seats: [2, 2], ..full_profile() };
+        assert_eq!(
+            seat_layout(&p_with_rear),
+            vec![
+                (1025, "seat_front_left".into()),
+                (1029, "seat_front_right".into()),
+                (1065, "seat_2ndRow_left".into()),
+                (1069, "seat_2ndRow_right".into()),
+            ]
+        );
+
+        // set_climate updates rear seat levels and written() maps 1067/1071 -> rearLeft/rearRightSeatHeating
+        let mut car = build_car(&p_with_rear);
+        let mut c = Map::new();
+        c.insert("rearLeftSeatHeating".into(), json!(3));
+        c.insert("rearRightSeatHeating".into(), json!(1));
+        let _ = car.set_climate(&c);
+        let got = car.climate().unwrap();
+        assert_eq!(got["rearLeftSeatHeating"], json!(3));
+        assert_eq!(got["rearRightSeatHeating"], json!(1));
+
+        let req = opack::encode(&opack::dict([("pluginData", opack::Value::Data(opack::encode(&opack::dict([
+            ("command", opack::Value::str("writeRequest")),
+            ("values", opack::Value::Dict(vec![
+                (opack::Value::Int(1067), opack::Value::Bool(true)),
+                (opack::Value::Int(1071), opack::Value::Bool(false)),
+            ])),
+        ]))))]));
+        assert_eq!(written(&req), vec!["rearLeftSeatHeating", "rearRightSeatHeating"]);
+
+        climate_can::set_seats(prev_front);
+        climate_can::set_rear_seats(prev_rear);
     }
 }

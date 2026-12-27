@@ -10,7 +10,7 @@
 //   0E038201 / 0x382  3.0 4 vent mode  5.0 2 unit  5.2 2 AUTO  6.0 2 A/C  6.2 2 intake
 //   0E038301 / 0x383  3.4 2 SYNC  4.0 2 climate run state (1 = running, 2 = off)
 //   0E038401 / 0x384  3.0 4 blower  4.4 2 driver only
-//   0x496 driver seat, 0x475 passenger seat:  0.0 3 option  0.3 4 state
+//   0x496 driver seat, 0x475 passenger seat, 0x438 rear-left seat, 0x453 rear-right seat:  0.0 3 option  0.3 4 state
 //   0x414  7.0 2 rear defogger relay, 1 = on (from AppVH's IntelIcu05)
 //   0x418  1.2 1 steering wheel heater, 1 = on
 //   08822501 / 0x226  d3 - 40 outside C; d4..d5 (10 bits) cluster DTE fallback; d5.4 2 distance unit
@@ -44,9 +44,13 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// What each front seat has (driver, passenger): the car's SeatOptSta, numbered as the stock climate screen's
 /// E_REAT_SEAT_OPTION. Not heard yet: heating only, so that no car is offered a ventilation it does not have.
+/// Rear seats (`REAR_SEATS`: left, right from `0x438`/`0x453`) default to `0` (absent) so vehicles without
+/// rear heated seats never show phantom rear seat controls in CarPlay.
 const UNKNOWN: u8 = 7;
 #[cfg(not(test))]
 static SEATS: [AtomicU8; 2] = [AtomicU8::new(UNKNOWN), AtomicU8::new(UNKNOWN)];
+#[cfg(not(test))]
+static REAR_SEATS: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(0)];
 #[cfg(not(test))]
 static IS_2D: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
@@ -54,6 +58,7 @@ static IS_RHD: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 thread_local! {
     static SEATS_TLS: std::cell::Cell<[u8; 2]> = const { std::cell::Cell::new([UNKNOWN, UNKNOWN]) };
+    static REAR_SEATS_TLS: std::cell::Cell<[u8; 2]> = const { std::cell::Cell::new([0, 0]) };
     static IS_2D_TLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static IS_RHD_TLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -160,9 +165,45 @@ pub fn set_seats(options: [u8; 2]) -> bool {
     }
     news
 }
-/// for LIVI's seat services (gen_vspi.sh): 1025 driver, 1029 passenger
+pub fn rear_seats() -> [u8; 2] {
+    #[cfg(not(test))]
+    {
+        [REAR_SEATS[0].load(Ordering::Relaxed), REAR_SEATS[1].load(Ordering::Relaxed)]
+    }
+    #[cfg(test)]
+    {
+        REAR_SEATS_TLS.with(|c| c.get())
+    }
+}
+/// true when this is news
+pub fn set_rear_seats(options: [u8; 2]) -> bool {
+    let news = rear_seats() != options;
+    #[cfg(not(test))]
+    {
+        REAR_SEATS[0].store(options[0], Ordering::Relaxed);
+        REAR_SEATS[1].store(options[1], Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    {
+        REAR_SEATS_TLS.with(|c| c.set(options));
+    }
+    news
+}
+/// for LIVI's seat services (gen_vspi.sh): 1025 driver, 1029 passenger, 1065 rear left, 1069 rear right
 fn service_steps(iid: i64) -> (i64, i64) {
-    seat_steps(seats()[usize::from(iid != 1025)])
+    match iid {
+        1025 => seat_steps(seats()[0]),
+        1029 => seat_steps(seats()[1]),
+        1065 => match rear_seats()[0] {
+            o @ 1..=6 => seat_steps(o),
+            _ => (0, 0),
+        },
+        1069 => match rear_seats()[1] {
+            o @ 1..=6 => seat_steps(o),
+            _ => (0, 0),
+        },
+        _ => (0, 0),
+    }
 }
 pub fn has_seat(iid: i64) -> bool {
     service_steps(iid) != (0, 0)
@@ -176,8 +217,9 @@ pub fn seat_highest(iid: i64) -> f64 {
 
 /// Canonical slot IDs used by `dump()` / `dump_kept()`.
 /// Slots 0..=15 cover 3Gen (both 29-bit and 11-bit); slots 16..=18 cover 2D EV frames;
-/// slots 19..=24 cover 2D (`VH_SecondeLowCanParser`) climate and seat/defog/wheel frames.
-const SLOT_COUNT: usize = 32; // no more: live_mask is a u32
+/// slots 19..=24 cover 2D (`VH_SecondeLowCanParser`) climate and seat/defog/wheel frames;
+/// slots 25..=31 cover 2D petrol telemetry; slots 32..=33 cover 3Gen rear seats (`0x438`, `0x453`).
+const SLOT_COUNT: usize = 34; // live_mask is a u64
 pub const IDS: [u32; SLOT_COUNT] = [
     0x0E03_8001, // 0: climate temperatures (also 0x380)
     0x0E03_8201, // 1: vent mode, AUTO, A/C, intake (also 0x382)
@@ -211,10 +253,12 @@ pub const IDS: [u32; SLOT_COUNT] = [
     0x329,       // 29: 2D petrol coolant temperature
     0x111,       // 30: 2D petrol gearbox temperature
     0x1D5,       // 31: 2D petrol km to service
+    0x438,       // 32: rear-left seat (INTEL_RL_SHVU_01_200ms)
+    0x453,       // 33: rear-right seat (INTEL_RR_SHVU_01_200ms)
 ];
 
 /// Base 3Gen wire CAN IDs accepted by the kernel SocketCAN filter.
-pub const FILTER_IDS: [u32; 30] = [
+pub const FILTER_IDS: [u32; 32] = [
     0x0E03_8001,
     0x0E03_8201,
     0x0E03_8301,
@@ -225,6 +269,8 @@ pub const FILTER_IDS: [u32; 30] = [
     0x384,
     0x496,
     0x475,
+    0x438,
+    0x453,
     0x414,
     0x418,
     0x226,
@@ -262,7 +308,7 @@ pub fn is_chatty(id: u32) -> bool {
 /// Quiet / event-driven climate & seat/defog/wheel slots persisted across reboots in
 /// `/rw_data/om/iap2/vs_kept` (fast-changing odometer/range/outside-temp slots 8, 12, 13 are
 /// intentionally excluded to avoid eMMC flash wear).
-const KEPT_SLOTS: [usize; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 19, 20, 21, 22, 23, 24];
+const KEPT_SLOTS: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 19, 20, 21, 22, 23, 24, 32, 33];
 
 /// the blower's last step on the panel, as the car sends it
 const BLOWER_MAX: u8 = 9;
@@ -270,11 +316,11 @@ const LO: f64 = 16.0;
 const HI: f64 = 28.0;
 const WH_PER_KM: f64 = 180.0;
 
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Frames {
     raw: [Option<[u8; 8]>; SLOT_COUNT],
     /// Bitmask of slots received live via `take()` (NEVER set by `load()` from disk cache).
-    live_mask: u32,
+    live_mask: u64,
     /// the set temperatures survive "climate off", which blanks them
     driver: Option<f64>,
     passenger: Option<f64>,
@@ -292,6 +338,25 @@ pub struct Frames {
     /// Cleared by `forget_live()` on bus quiet and never persisted in `KEPT_SLOTS`.
     batt_min_c: Option<i8>,
     batt_max_c: Option<i8>,
+}
+
+impl Default for Frames {
+    fn default() -> Self {
+        Self {
+            raw: [None; SLOT_COUNT],
+            live_mask: 0,
+            driver: None,
+            passenger: None,
+            shown: None,
+            driver_2d: None,
+            passenger_2d: None,
+            shown_2d: None,
+            slot9_has_temp: false,
+            slot11_has_wh: false,
+            batt_min_c: None,
+            batt_max_c: None,
+        }
+    }
 }
 
 fn temperature(raw: u8) -> Option<f64> {
@@ -330,6 +395,8 @@ fn map_slot(id: u32) -> Option<(usize, bool)> {
         0x0E03_8401 | 0x384 => Some((3, id <= 0x7FF)),
         0x496 => Some((4, true)),
         0x475 => Some((5, true)),
+        0x438 => Some((32, true)),
+        0x453 => Some((33, true)),
         0x414 => Some((6, true)),
         0x418 => Some((7, true)),
         0x226 | 0x0882_2501 => Some((8, id <= 0x7FF)),
@@ -362,7 +429,7 @@ fn map_slot(id: u32) -> Option<(usize, bool)> {
 fn min_len(slot: usize, id: u32) -> usize {
     match slot {
         0..=3 => 8,
-        4 | 5 => 1,
+        4 | 5 | 32 | 33 => 1,
         6 => 8,
         7 => 2,
         8 => 4,
@@ -472,7 +539,7 @@ impl Frames {
             0..=3 => {
                 d[..3].fill(0);
             }
-            4 | 5 => {
+            4 | 5 | 32 | 33 => {
                 d = [d[0] & 0x7F, 0, 0, 0, 0, 0, 0, 0];
             }
             6 => {
@@ -592,8 +659,8 @@ impl Frames {
             _ => {}
         }
 
-        if live && n < 32 {
-            self.live_mask |= 1u32 << n;
+        if live && n < SLOT_COUNT {
+            self.live_mask |= 1u64 << n;
         }
         if self.raw[n] == Some(d) {
             return batt_changed;
@@ -627,7 +694,7 @@ impl Frames {
     }
 
     pub fn is_slot_live(&self, n: usize) -> bool {
-        n < 32 && (self.live_mask & (1u32 << n)) != 0
+        n < SLOT_COUNT && (self.live_mask & (1u64 << n)) != 0
     }
 
     pub fn has_3dhigh_anchor(&self) -> bool {
@@ -722,6 +789,14 @@ impl Frames {
         }
         if self.has_2d_climate_frames() {
             return [0usize, 1usize].map(|b| self.field(24, b, 0, 3).filter(|o| *o != UNKNOWN));
+        }
+        [None, None]
+    }
+
+    /// SeatOptSta, rear left and rear right (`0x438` / `0x453` on 3DHigh); None when not heard or unknown (7).
+    pub fn rear_seat_options(&self) -> [Option<u8>; 2] {
+        if self.has_3dhigh_climate_frames() {
+            return [32, 33].map(|n| self.field(n, 0, 0, 3).filter(|o| *o != UNKNOWN));
         }
         [None, None]
     }
@@ -1190,16 +1265,25 @@ impl Frames {
                     _ => None,
                 },
             );
-            for (n, key) in [(4, "driverSeatHeating"), (5, "passengerSeatHeating")] {
+            for (n, key) in [
+                (4, "driverSeatHeating"),
+                (5, "passengerSeatHeating"),
+                (32, "rearLeftSeatHeating"),
+                (33, "rearRightSeatHeating"),
+            ] {
+                let opt = self.field(n, 0, 0, 3);
+                if (n == 32 || n == 33) && !matches!(opt, Some(1..=6)) {
+                    continue;
+                }
                 put(
                     key,
                     match self.field(n, 0, 3, 4) {
                         Some(2) => Some(json!(0)),
                         // a two-step seat only knows high and low (the stock screen's button goes 8, 6, off)
-                        Some(s @ 6..=8) if two_steps(self.field(n, 0, 0, 3)) => {
+                        Some(s @ 6..=8) if two_steps(opt) => {
                             Some(json!(if s == 6 { 1 } else { 2 }))
                         }
-                        Some(s @ 3..=5) if two_steps(self.field(n, 0, 0, 3)) => {
+                        Some(s @ 3..=5) if two_steps(opt) => {
                             Some(json!(if s == 3 { -1 } else { -2 }))
                         }
                         Some(s @ 6..=8) => Some(json!(s - 5)),
@@ -1782,5 +1866,47 @@ mod tests {
         let lines_sk: Map<String, Value> = f_pl.car_lines_lang("sk").into_iter().map(|(k, v)| (k.into(), json!(v))).collect();
         assert_eq!(lines_sk["battery"], json!("15 % · nabíjanie"));
         assert_eq!(lines_sk["seats"], json!("vyhrievanie 2 · vetranie 1"));
+    }
+
+    #[test]
+    fn rear_seats_0x438_0x453_decode_options_and_keep() {
+        let climate = "E038201#0000000100040900 E038301#0000001001000000";
+        // Absent or SeatOptSta=0/7 -> omitted cleanly
+        let f_none = frames(&format!("{climate} 438#10 453#17"));
+        assert_eq!(f_none.rear_seat_options(), [Some(0), None]);
+        let c_none = f_none.climate();
+        assert!(!c_none.contains_key("rearLeftSeatHeating"));
+        assert!(!c_none.contains_key("rearRightSeatHeating"));
+
+        // 3-step heat (opt 2): RL heat 3 (8<<3|2=0x42), RR off (2<<3|2=0x12)
+        let f_heat = frames(&format!("{climate} 438#42 453#12"));
+        assert_eq!(f_heat.rear_seat_options(), [Some(2), Some(2)]);
+        let c_heat = f_heat.climate();
+        assert_eq!(c_heat["rearLeftSeatHeating"], json!(3));
+        assert_eq!(c_heat["rearRightSeatHeating"], json!(0));
+        // Live bits 32 and 33 work with u64 live_mask
+        let mut live = Frames::default();
+        assert!(live.take(0x438, &[0x42, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(live.take(0x453, &[0x12, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(live.is_slot_live(32) && live.is_slot_live(33));
+        // Persisted in KEPT_SLOTS
+        let kept = f_heat.dump_kept();
+        assert!(kept.contains("438#42") && kept.contains("453#12"));
+
+        // 2-step heat (opt 1: 8->2, 6->1) and heat+vent (opt 6: vent 3 = 5<<3|6=0x2E)
+        let f_mix = frames(&format!("{climate} 438#41 453#2E"));
+        assert_eq!(f_mix.rear_seat_options(), [Some(1), Some(6)]);
+        let c_mix = f_mix.climate();
+        assert_eq!(c_mix["rearLeftSeatHeating"], json!(2));
+        assert_eq!(c_mix["rearRightSeatHeating"], json!(-3));
+
+        // Service step gating: default [0,0] hides 1065/1069; [2,6] exposes exact ranges
+        set_rear_seats([0, 0]);
+        assert!(!has_seat(1065) && !has_seat(1069));
+        set_rear_seats([2, 6]);
+        assert!(has_seat(1065) && has_seat(1069));
+        assert_eq!((seat_lowest(1065), seat_highest(1065)), (0.0, 3.0));
+        assert_eq!((seat_lowest(1069), seat_highest(1069)), (-3.0, 3.0));
+        set_rear_seats([0, 0]);
     }
 }

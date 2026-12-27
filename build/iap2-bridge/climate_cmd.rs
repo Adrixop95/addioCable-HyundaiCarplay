@@ -8,8 +8,8 @@
 //   0x4A0  d0 driver, d6 passenger set temperature (raw = (C - 14) * 2)   d3.2 SYNC (1 off, 2 on)
 //   0x49F  d0.6 driver, d0.4 passenger one step (1 up, 2 down)   d1.4 blower (panel step + 1)
 //          d3.4 vent mode   d4.6 AUTO   d5.6 A/C
-//   0x4A2  d4.4 driver, d4.0 passenger seat (2 off, 6/7/8 = heating 1/2/3, 3/4/5 =
-//          ventilation 1/2/3: the voice control's "on" is 8 and 5), all FF again 120 ms later
+//   0x4A2  d4.4 driver, d4.0 passenger, d5.4 rear-left, d5.0 rear-right seat (2 off, 6/7/8 = heating 1/2/3,
+//          3/4/5 = ventilation 1/2/3: the voice control's "on" is 8 and 5), all FF again 120 ms later
 // On, off and front defrost come from the stock voice control instead (AppVH, VH_ThirdHighVehicleManager,
 // read in its code, its field table gives the same bytes as above for blower, vents, AUTO and A/C):
 //   0x49F  d1.4 = 0 off   d4.6 = 1 (AUTO) on   d5.2 = 1 air to the windshield, all FF again afterwards
@@ -100,8 +100,13 @@ fn seat_2d(d5: u8) -> Frame {
 
 /// (heating, ventilation) steps of the seat this key is about
 fn steps(key: &str, frames: &Frames) -> Option<(i64, i64)> {
-    let seat = ["driverSeatHeating", "passengerSeatHeating"].iter().position(|k| *k == key)?;
-    Some(climate_can::seat_steps(frames.seat_options()[seat].unwrap_or(7)))
+    match key {
+        "driverSeatHeating" => Some(climate_can::seat_steps(frames.seat_options()[0].unwrap_or(7))),
+        "passengerSeatHeating" => Some(climate_can::seat_steps(frames.seat_options()[1].unwrap_or(7))),
+        "rearLeftSeatHeating" => Some(climate_can::seat_steps(frames.rear_seat_options()[0]?)),
+        "rearRightSeatHeating" => Some(climate_can::seat_steps(frames.rear_seat_options()[1]?)),
+        _ => None,
+    }
 }
 
 /// a two-step seat's second step is the car's "high", which is 3 for command()
@@ -166,6 +171,16 @@ fn command(key: &str, target: &Value, now: &Value, step: bool) -> Option<Vec<Fra
             };
             let value = if key == "driverSeatHeating" { state << 4 | 0x0F } else { 0xF0 | state };
             vec![set(0x4A2, 4, value), set(0x4A2, 4, 0xFF)]
+        }
+        "rearLeftSeatHeating" | "rearRightSeatHeating" => {
+            let state = match target.as_i64()? {
+                0 => 2,
+                l @ 1..=3 => l as u8 + 5,
+                l @ -3..=-1 => (2 - l) as u8,
+                _ => return None,
+            };
+            let value = if key == "rearLeftSeatHeating" { state << 4 | 0x0F } else { 0xF0 | state };
+            vec![set(0x4A2, 5, value), set(0x4A2, 5, 0xFF)]
         }
         _ => return None,
     })
@@ -869,7 +884,7 @@ pub fn known(f: &Frame) -> bool {
             (0x4A2 | 0x4A1, []) => true,
             // rear window heating only: d0 and d3 of this id move the side windows
             (0x4A1, [(1, 0x3F | 0x7F)]) => true,
-            (0x4A2, [(4, v)]) => {
+            (0x4A2, [(4 | 5, v)]) => {
                 let s = |n: u8| matches!(n, 2..=8);
                 (v & 0x0F == 0x0F && s(v >> 4)) || (v >> 4 == 0x0F && s(v & 0x0F))
             }
@@ -946,7 +961,7 @@ mod tests {
 
     #[test]
     fn nothing_else_can_be_called() {
-        for (id, byte, v) in [(0x4AE, 0, 1), (0x49F, 1, 0x1F), (0x49F, 5, 0xFB), (0x49F, 4, 0xFB), (0x49F, 7, 0xFD), (0x4A1, 0, 0x3F), (0x4A1, 3, 0x3F), (0x4A1, 1, 0xDF), (0x49F, 6, 0xF7), (0x4A0, 0, 5), (0x4A0, 1, 18), (0x4A2, 4, 0x1F), (0x4A2, 4, 0x9F), (0x4A2, 3, 0x3F), (0x4A2, 5, 0x2F), (0x4CA, 5, 0x7F), (0x4CA, 6, 0xFF), (0x4CA, 6, 0xBF)] {
+        for (id, byte, v) in [(0x4AE, 0, 1), (0x49F, 1, 0x1F), (0x49F, 5, 0xFB), (0x49F, 4, 0xFB), (0x49F, 7, 0xFD), (0x4A1, 0, 0x3F), (0x4A1, 3, 0x3F), (0x4A1, 1, 0xDF), (0x49F, 6, 0xF7), (0x4A0, 0, 5), (0x4A0, 1, 18), (0x4A2, 4, 0x1F), (0x4A2, 4, 0x9F), (0x4A2, 3, 0x3F), (0x4A2, 5, 0x1F), (0x4A2, 5, 0x9F), (0x4A2, 6, 0x2F), (0x4CA, 5, 0x7F), (0x4CA, 6, 0xFF), (0x4CA, 6, 0xBF)] {
             assert!(!known(&set(id, byte, v)), "{id:X} {byte} {v:X}");
         }
         let press = wheel_heat_press();
@@ -1423,5 +1438,46 @@ mod tests {
         assert!(c_snap.is_empty(), "22.49 must snap to 22.5 and match current 22.5");
         c_snap.ask(Allowed::Temperature, &["driverTargetC"], json!({"driverTargetC": 21.04}).as_object().unwrap(), &live, t);
         assert_eq!(goals(&c_snap), [("driverTargetC", json!(21.0))]);
+    }
+
+    #[test]
+    fn rear_seat_0x4a2_d5_commands_and_allowlist() {
+        let t = Instant::now();
+        // Live 3DHigh car with 3-step rear heated seats (opt 2, currently off = 0x12)
+        let live = car("438#12 453#12");
+
+        // Refused under cmd-temp
+        let mut c_temp = Commands::default();
+        c_temp.ask(Allowed::Temperature, &["rearLeftSeatHeating"], json!({"rearLeftSeatHeating": 3}).as_object().unwrap(), &live, t);
+        assert!(c_temp.is_empty(), "rear seat commands must require cmd-all");
+
+        // Rear Left heat 3 -> 0x4A2 d5 = 0x8F (d4 = 0xFF), released to all 0xFF
+        let mut c = Commands::default();
+        c.ask(Allowed::All, &["rearLeftSeatHeating"], json!({"rearLeftSeatHeating": 3}).as_object().unwrap(), &live, t);
+        let (frames_rl, _) = c.next(&live, t);
+        assert_eq!(frames_rl.len(), 2);
+        assert_eq!(frames_rl[0], [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x8F, 0xFF, 0xFF]);
+        assert_eq!(frames_rl[1], [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert!(known(&frames_rl[0]) && known(&frames_rl[1]));
+
+        // Rear Right vent 2 (-2 -> state 4) -> 0x4A2 d5 = 0xF4 (d4 = 0xFF), released to all 0xFF
+        let live_vent = car("438#16 453#16");
+        let mut c_rr = Commands::default();
+        c_rr.ask(Allowed::All, &["rearRightSeatHeating"], json!({"rearRightSeatHeating": -2}).as_object().unwrap(), &live_vent, t);
+        let (frames_rr, _) = c_rr.next(&live_vent, t);
+        assert_eq!(frames_rr.len(), 2);
+        assert_eq!(frames_rr[0], [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF4, 0xFF, 0xFF]);
+        assert_eq!(frames_rr[1], [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert!(known(&frames_rr[0]) && known(&frames_rr[1]));
+
+        // Rear Left off (0 -> state 2) on 2-step seat (opt 1: level 2 maps to raw 3 -> state 8 = 0x8F)
+        let live_2step = car("438#11 453#41");
+        let mut c2 = Commands::default();
+        c2.ask(Allowed::All, &["rearLeftSeatHeating", "rearRightSeatHeating"], json!({"rearLeftSeatHeating": 2, "rearRightSeatHeating": 0}).as_object().unwrap(), &live_2step, t);
+        let (f_rl2, _) = c2.next(&live_2step, t);
+        assert_eq!(f_rl2[0][8], 0x8F);
+        // Reject invalid nibble or simultaneous d4+d5 mutation in known()
+        assert!(!known(&[0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x8F, 0x8F, 0xFF, 0xFF]));
+        assert!(!known(&[0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x9F, 0xFF, 0xFF]));
     }
 }
