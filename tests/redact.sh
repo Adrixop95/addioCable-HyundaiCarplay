@@ -34,6 +34,7 @@ ap_vendor_elements=6b03000a01dd2200a040000200210606aabbccddeeff0706112233445566
     inet6 fe80::1234:56ff:fe78:9abc/64 scope link tentative
 link-local: fe80::a34:5ff:fe08:c%wlan0 peer [fe80::aaaa:bbbb:cccc:dddd]:7000
   1: 000080FE00000000FF563412BC9A78FE:1B58 000080FE00000000FF563412BC9A78FE:C001 01
+iPhoneInfo { x: Some(true), usb_transport_identifier: Some("00008140000A11B22C33D44E") }) usb_transport_identifier=00008140-000A11B22C33D44E
 uuid 669A0C20-0008-F4BD-E611-CB52007AE14D BdAddr: a1b2c3d4e5f60718 build_001_260812221718/x
 LOG
 cp "$om/iap2bt.log" "$om/history/prev-1/last-session/iap2bt.log"
@@ -65,6 +66,8 @@ grep -q 'E611-CB52007AE14D BdAddr: a1b2c3d4e5f60718 build_001_260812221718/x$' "
 grep -q 'inet6 fe80::1234:56ff:fexx:xxxx/64 scope link tentative$' "$tmp/out"
 grep -q '^link-local: fe80::a34:5ff:fexx:xxxx%wlan0 peer \[fe80::aaaa:bbbb:cccc:dddd\]:7000$' "$tmp/out"
 grep -q '^  1: 000080FE00000000xxxxxxxxxxxxxxxx:1B58 000080FE00000000xxxxxxxxxxxxxxxx:C001 01$' "$tmp/out"
+# The USB identifier of the iPhone is its UDID.
+grep -q '^iPhoneInfo { x: Some(true), usb_transport_identifier: <UDID-REDACTED> }) usb_transport_identifier: <UDID-REDACTED>$' "$tmp/out"
 [ "$(wc -l < "$tmp/out")" -eq "$(wc -l < "$om/iap2bt.log")" ]
 
 # flight-box: every file on the stick is filtered, and raw packet captures stay in the car.

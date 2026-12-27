@@ -214,6 +214,8 @@ redact_stream() {
 		str = mask_hex12_macs(str)
 		str = mask_dec_macs(str)
 		gsub(/(wps_uuid|uuid)[[:space:]]*=[[:space:]]*[0-9A-Fa-f-]+/, "uuid=<UUID-REDACTED>", str)
+		# iPhoneInfo of iap2bt: the USB identifier of the iPhone is its UDID
+		gsub(/usb_transport_identifier[[:space:]]*[:=][[:space:]]*(Some\()?"?[0-9A-Fa-f-]+"?\)?/, "usb_transport_identifier: <UDID-REDACTED>", str)
 		gsub(/SerialNumber[[:space:]]*[:=][[:space:]]*[^[:space:],;]+/, "SerialNumber=<SERIAL-REDACTED>", str)
 		return str
 	}
@@ -417,6 +419,7 @@ start_times() {
 			last = up; LB[b] = up
 			if (stamps++ < 4) ID[b] = ID[b] substr(l, 1, i)
 			CK[b] = secs(substr(l, 2, 8)) - up
+			if (m ~ /^wireless mode: (aa|carplay|both)/) { split(m, a, " "); MD[b] = a[3] }
 			if (m ~ /^Wi-Fi driver loaded/) first(b, "driver", up)
 			else if (m ~ /^AP on air/) first(b, "hotspot", up)
 			else if (m ~ /^(the saved AP config|5 GHz AP on .*) did not come up/ || m ~ /^AP FAILED to come up/) { if (!AF[b]++) AT[b] = up }
@@ -463,6 +466,7 @@ start_times() {
 			if (m ~ /^tunnel: CarPlay session started/) opened(b, t0 + t, "CarPlay")
 			else if (m ~ /^Android Auto wireless projection active/) opened(b, t0 + t, "Android Auto")
 			else if (m ~ /^(tunnel: CarPlay session|Android Auto wireless projection) ended/) closed(b, t0 + t)
+			else if (m ~ /^iAP2 session #[0-9]+ stalled \(/ && !SC[b]++) { SA[b] = t0 + t; SY[b] = index(m, "start_sent=false") ? 1 : 0 }
 			if (t > 900) { late = 1; continue }
 			if (m ~ /^phone Bluetooth connected/) first(b, "seen", t0 + t)
 			else if (m ~ /^ConnectSPP\(/) { if (!met) first(b, "dialled", t0 + t) }	# later ones: after a drive
@@ -478,7 +482,7 @@ start_times() {
 		reach(b, t0 + t); BT[b] = 1
 		if (b in OP) { closed(b, LT[b]); OPEN[b] = DN[b] }
 	}
-	function read_shim(f,    l, n, i, t, m, a) {
+	function read_shim(f,    l, n, i, t, m, a, ua) {
 		if (!cur || SH[cur] == 2) return
 		SH[cur] = 1
 		while (n++ < 20000 && (getline l < f) > 0) {
@@ -487,6 +491,16 @@ start_times() {
 			reach(cur, t)
 			if (m ~ /^AudioConverterDispose: [0-9]+ packets, /) {
 				split(substr(l, i + 2), a, " "); AS[cur]++; AM[cur] += a[9]
+			}
+			# CarPlay Ultra: accepted for the session, then the phone asks for its uiSync stream
+			if (m ~ /^enabledFeatures: \[/) ua = index(l, "uiSync") ? t : 0
+			else if (m ~ /^session command "startSession"/ && !ua) ua = t	# the flight recorder may miss the line above
+			else if (m ~ /^ultra: phone SETUP did not offer uiSync/) UN[cur] = 1
+			else if (m ~ /^ultra: [0-9]+ rapid teardowns/) UB[cur] = 1
+			else if (m ~ /^uiSync: SETUP /) {
+				if (ua && t - ua > 10 && !(cur in UL)) UL[cur] = t - ua
+				if (index(l, "CarPlay Ultra is off")) UR[cur] = t
+				ua = 0
 			}
 			if (t > 900) continue
 			if (m ~ /^session command "startSession"/) session(cur, t, "CarPlay")
@@ -563,7 +577,12 @@ start_times() {
 			if (AF[b] && !((b, "hotspot") in M)) problem(w, "the hotspot never came up: " AF[b] (AF[b] == 1 ? " try" : " tries") " failed, the first at " sprintf("%.1f s", AT[b]))
 			else if (AF[b]) problem(w, "the hotspot came up only at " value(b, "hotspot") " s, after " AF[b] " failed " (AF[b] == 1 ? "try" : "tries"))
 			if (BT[b] && !DN[b] && !AF[b] && (b, "seen") in M && LT[b] - M[b, "seen"] > 60)
-				problem(w, "the phone was on Bluetooth, but no CarPlay or Android Auto session started in " span(LT[b] - M[b, "seen"]))
+				problem(w, "the phone was on Bluetooth, but no CarPlay or Android Auto session started in " span(LT[b] - M[b, "seen"]) (MD[b] == "aa" ? ": the wireless mode was Android Auto only, an iPhone gets no CarPlay in it" : MD[b] == "carplay" ? ": the wireless mode was CarPlay only, an Android phone gets nothing in it" : ""))
+			if (SC[b]) problem(w, "the start of CarPlay stalled " (SC[b] == 1 ? "" : SC[b] " times, first ") sprintf("at %.0f s", SA[b]) (SY[b] ? ": the phone never asked to start CarPlay" : ": the phone got the Wi-Fi details, but no session came"))
+			if (UN[b]) problem(w, "CarPlay Ultra was chosen, but the iPhone did not offer it: on the iPhone use Forget This Car, then pair again with mobile data on")
+			if (UB[b]) problem(w, "CarPlay Ultra fell back to Classic after sessions that ended at once")
+			if (b in UL) problem(w, sprintf("the iPhone asked for the CarPlay Ultra stream only %.0f s after the session started", UL[b]))
+			if (UR[b]) problem(w, sprintf("the CarPlay Ultra stream was refused at %.0f s, because Ultra was off by then: the phone may end the session", UR[b]))
 			for (i = 1; i <= DN[b]; i++) {
 				t = DE[b, i] - DS[b, i]
 				if (t < 10 && OPEN[b] != i) problem(w, sprintf("a %s session ended after %.1f s (at %.1f s)", DK[b], t, DE[b, i]))
@@ -625,6 +644,8 @@ if [ "${1:-}" = "--overview" ]; then
 	start_times
 	exit 0
 fi
+# Collecting keeps both cores busy for minutes, often while CarPlay is running: let audio and video go first.
+renice -n 15 -p $$ > /dev/null 2>&1 || true
 
 POPUP_ONLY=0
 if [ "${1:-}" = "--popup-only" ]; then
@@ -882,7 +903,7 @@ redact_file() {
 	echo ""
 
 	echo "== Wireless Mode & Config =="
-	for cf in "$RW_OM/iap2/mode.conf" "$RUN_DIR/mode" "$RW_OM/iap2/extra.conf" "$RW_OM/iap2_extra.conf" \
+	for cf in "$RW_OM/iap2/mode.conf" "$RUN_DIR/mode" "$RW_OM/mode-changes.log" "$RW_OM/iap2/extra.conf" "$RW_OM/iap2_extra.conf" \
 	          "$RW_OM/iap2/corners.conf" "$RUN_DIR/cpaac.corners" \
 	          "$RW_OM/iap2/dock.conf" "$RUN_DIR/cpaac.dock" "$RW_OM/iap2/rhd" "$RW_OM/iap2/vs_rhd" "$RUN_DIR/cpaac.rhd" "$RW_OM/iap2/vs_split" "$RUN_DIR/cpaac.split" "$RUN_DIR/cpaac.ids" \
 	          "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/vs_kept" "$RUN_DIR/vs-cmd" "$RUN_DIR/vs-climate" \

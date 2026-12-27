@@ -150,6 +150,20 @@ find_marker() {
 }
 has_marker() { [ -n "$(find_marker "$1")" ]; }
 MARKER_RO=0
+# The wireless mode, written whole or not at all, with a line on who changed it and when: a car that
+# starts only Android Auto looks like a broken CarPlay. IONIQ Tools writes the same file.
+set_wireless_mode() {	# <mode> <by>
+	_sw_d=${WMODE_DIR:-/rw_data/om}
+	_sw_old=$(sed -n 's/^mode=//p' "$_sw_d/iap2/mode.conf" 2>/dev/null | head -n 1)
+	printf 'mode=%s\n' "$1" > "$_sw_d/iap2/mode.conf.new" && mv -f "$_sw_d/iap2/mode.conf.new" "$_sw_d/iap2/mode.conf"
+	open_smack "$_sw_d/iap2/mode.conf"
+	[ "$_sw_old" = "$1" ] && return 0
+	{ tail -n 49 "$_sw_d/mode-changes.log" 2>/dev/null
+	  echo "$(date '+%Y-%m-%d %H:%M:%S') up $(cut -d. -f1 /proc/uptime 2>/dev/null)s ${_sw_old:-none} -> $1 by $2"
+	} > "$_sw_d/mode-changes.log.new" && mv -f "$_sw_d/mode-changes.log.new" "$_sw_d/mode-changes.log"
+	open_smack "$_sw_d/mode-changes.log"
+}
+
 consume_marker() {
 	_cm_want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
 	for _cm_f in "$usb_root"/*; do
@@ -234,6 +248,7 @@ if has_marker uninstall-carplay || has_marker uninstall-all || has_marker uninst
 	umount -l /app/lib/libCarPlayAppFramework.so 2>/dev/null || true
 	umount -l /usr/lib/libdlt.so.2.17.0 2>/dev/null || true
 	rm -rf /rw_data/om/iap2 /rw_data/om/a /rw_data/om/b /rw_data/om/mm /rw_data/om/audio /rw_data/om/history /rw_data/om/flight-last-session
+	rm -f /rw_data/om/mode-changes.log /rw_data/om/deploy.running
 	rm -f /rw_data/om/ev-soc /rw_data/om/ev-soh /rw_data/om/vbt-capture.log /rw_data/om/cpaac-live.log /rw_data/om/iap2bt.log /rw_data/om/flight-recorder.log /rw_data/om/iap2-*.log
 	rmdir /rw_data/om 2>/dev/null || true
 	rm -f "$usb_root/deploy" "$usb_root/deploy-all" "$usb_root/collect" "$usb_root/collect-keep" "$usb_root/flight-box" 2>/dev/null
@@ -893,6 +908,11 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 		exit 1
 	fi
 	log "deploy: preflight OK (INSTALL.log)"
+	# The unit can restart in the middle of a deploy (seen in a car log): the marker is still on the
+	# stick then, and the deploy runs again from the start. Say so instead of leaving a gap in the log.
+	_dep_run=/rw_data/om/deploy.running
+	[ -e "$_dep_run" ] && log "deploy: the one before did not finish (the unit restarted, or the stick was removed) - running it again from the start"
+	mkdir -p /rw_data/om 2>/dev/null; : > "$_dep_run"
 
 	# Verify bundle integrity (fail closed: prefer self-contained iap2/SHA256SUMS, fall back to root SHA256SUMS).
 	if ! command -v sha256sum >/dev/null 2>&1; then
@@ -1037,15 +1057,13 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	elif has_marker mode-carplay; then _wmode=carplay
 	fi
 	if [ -n "$_wmode" ]; then
-		printf 'mode=%s\n' "$_wmode" > /rw_data/om/iap2/mode.conf
-		open_smack /rw_data/om/iap2/mode.conf
+		set_wireless_mode "$_wmode" "a marker on the USB stick"
 		for _mm in mode-carplay mode-aa mode-both; do
 			consume_marker "$_mm"
 		done
 		log "deploy: wireless mode set to $_wmode"
 	elif [ ! -f /rw_data/om/iap2/mode.conf ]; then
-		printf 'mode=both\n' > /rw_data/om/iap2/mode.conf
-		open_smack /rw_data/om/iap2/mode.conf
+		set_wireless_mode both "the first install"
 		log "deploy: wireless mode defaulted to both"
 	fi
 	if [ -f "$usb_root/iap2/om-iap2-boot.service" ]; then
@@ -1093,6 +1111,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	consume_marker deploy
 	consume_marker deploy-all
 	printf '1\n' > "$usb_root/collect"
+	rm -f "$_dep_run"
 	log "deploy done - rebooting (collect armed for next insert)"
 	reboot_hu
 	exit 0
@@ -1147,8 +1166,7 @@ if has_marker mode-both || has_marker mode-aa || has_marker mode-carplay; then
 	elif has_marker mode-aa; then _wmode=aa
 	else _wmode=carplay; fi
 	mkdir -p /rw_data/om/iap2
-	printf 'mode=%s\n' "$_wmode" > /rw_data/om/iap2/mode.conf
-	open_smack /rw_data/om/iap2/mode.conf
+	set_wireless_mode "$_wmode" "a marker on the USB stick"
 	echo 0 > /rw_data/om/iap2/boot.trial
 	for _mm in mode-carplay mode-aa mode-both; do
 		consume_marker "$_mm"
