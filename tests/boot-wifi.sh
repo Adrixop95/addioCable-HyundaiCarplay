@@ -66,4 +66,19 @@ ap_fw_up; cmp -s "$TMP/v4" "$TMP/v4.first" || fail "a second run changed the rul
 : > "$OM/iap2/allow_ap_ssh"; ap_fw_up
 if grep -q 2222 "$TMP/v4" "$TMP/v6"; then fail "old SSH rule kept"; fi
 rm -f "$OM/iap2/allow_ap_ssh"; : > "$TMP/no_S"; ap_fw_up; cmp -s "$TMP/v4" "$TMP/v4.first" || fail "without -S"
+# --- 4. the early part: vbtd is patched beside the shim and the screens, and all is done before bootrun starts ---
+awk '/^boot\)/{b=1} b&&/^  \{ patch_vbtd/{on=1} on&&/setsid/{exit} on{print}' "$SRC" > "$TMP/part.sh"
+grep -q '^  bt_ui_bind$' "$TMP/part.sh" || fail "vbtd and the screens not found in the early part"
+patch_vbtd() { i=0; while [ ! -e "$TMP/screens" ] && [ $i -lt 5 ]; do sleep 1; i=$((i + 1)); done; [ ! -e "$TMP/screens" ] || echo together >> "$TMP/calls"; sleep 1; echo vbtd >> "$TMP/calls"; return "$rc"; }
+audio_off_reason() { :; }; sha() { echo "$CPAAC_SHA"; }; CPAAC_SHA=x; [ -n "$CPAAC_SHA" ]
+audio_bind() { echo shim >> "$TMP/calls"; }
+popup_bind() { echo popup >> "$TMP/calls"; }
+bt_ui_bind() { echo bt >> "$TMP/calls"; : > "$TMP/screens"; }
+L() { echo "$*" >> "$TMP/calls"; }
+for rc in 0 1; do
+	rm -f "$TMP/screens"; : > "$TMP/calls"
+	. "$TMP/part.sh"; echo end >> "$TMP/calls"
+	want="shim popup bt together vbtd "; [ $rc = 0 ] || want="${want}vbtd patch step failed - bootrun tries again "
+	[ "$(tr '\n' ' ' < "$TMP/calls")" = "${want}end " ] || fail "early part (vbtd $rc): $(cat "$TMP/calls")"
+done
 echo "boot-wifi: ok ($first firewall calls at boot)"

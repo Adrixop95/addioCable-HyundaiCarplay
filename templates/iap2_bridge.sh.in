@@ -2715,6 +2715,10 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   trial_write "$TRIAL" "$((n+1))"
   make_fifo
   stage_mode
+  # The launcher waits for this part, and the unit has two cores: vbtd (~1 s, mostly checksums) runs beside the
+  # shim and the screens (~2 s), with which it shares nothing. All are done before the unit ends.
+  { patch_vbtd || L "vbtd patch step failed - bootrun tries again"; } < /dev/null > /dev/null 2>&1 &
+  _vbtd_bg=$!
   # the copies next to this script (the menu install)
   src="$(dirname "$0")/libcpaac.so"; why=$(audio_off_reason)
   if [ -n "$why" ]; then L "media audio fix: off ($why)"
@@ -2722,7 +2726,7 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   else audio_bind "$src"; fi
   popup_bind
   bt_ui_bind
-  patch_vbtd || L "vbtd patch step failed - bootrun tries again"
+  wait "$_vbtd_bg" 2>/dev/null
   setsid sh "$0" bootrun < /dev/null > /dev/null 2>&1 &
   echo $! > "$R/bootrun.pid"   # on/off stop it first: a Start pressed while it runs must not race it
   L "early part done, bootrun started (pid $!)"
