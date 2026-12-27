@@ -89,6 +89,7 @@ vbt_model_ssid(){
     *[Ee][Vv]6*) printf '%s\n' EV6-CarPlay ;;
     *[Ii]30*) printf '%s\n' i30-CarPlay ;;
     *[Ee]lantra*|*[Aa]vante*) printf '%s\n' Elantra-CarPlay ;;
+    *[Tt]ucson*) printf '%s\n' Tucson-CarPlay ;;
     *) printf '%s\n' "$DEFAULT_SSID" ;;
   esac
 }
@@ -614,6 +615,7 @@ carplay_ie_meta(){
       *[Ii]nster*) _cp_model="Inster" ;;
       *[Ii]30*) _cp_model="i30" ;;
       *[Ee]lantra*|*[Aa]vante*) _cp_model="Elantra" ;;
+      *[Tt]ucson*) _cp_model="Tucson" ;;
       *) _cp_model="Gen5W" ;;
     esac
   fi
@@ -2777,10 +2779,10 @@ connect_early=20"
         ' "$_cf" > "$_cf.tmp" 2>/dev/null
       else
         AWK_SSID="$SSID" awk '
-          /^ssid=(IONIQ[56]|Ioniq[56]|Inster|EV6|i30|Elantra|Hyundai)-CarPlay$/ {
+          /^ssid=(IONIQ[56]|Ioniq[56]|Inster|EV6|i30|Elantra|Tucson|Hyundai)-CarPlay$/ {
             print "ssid=" ENVIRON["AWK_SSID"]; next
           }
-          /^[[:space:]]*ssid="(IONIQ[56]|Ioniq[56]|Inster|EV6|i30|Elantra|Hyundai)-CarPlay"$/ {
+          /^[[:space:]]*ssid="(IONIQ[56]|Ioniq[56]|Inster|EV6|i30|Elantra|Tucson|Hyundai)-CarPlay"$/ {
             match($0, /^[[:space:]]*/)
             print substr($0, 1, RLENGTH) "ssid=\"" ENVIRON["AWK_SSID"] "\""; next
           }

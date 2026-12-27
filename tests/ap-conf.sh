@@ -95,6 +95,7 @@ printf '/dev/sda1 /media/usb/test vfat rw 0 0\n' > "$TMP/pre_mounts"
     . "$TMP/preamble.sh"
     [ "$SSID" = "My Custom" ] || exit 2
     [ "$(usb_mounts)" = "/media/usb/test" ] || exit 3
+    [ "$(vbt_model_ssid "Tucson")" = "Tucson-CarPlay" ] || exit 4
 ) 2>"$TMP/pre.err" || fail "preamble failed (rc=$?, stderr=$(cat "$TMP/pre.err"))"
 [ ! -s "$TMP/pre.err" ] || fail "preamble emitted stderr: $(cat "$TMP/pre.err")"
 # ap_brief: captures iw once and logs iw_mhz when iw reports a channel (e.g. wedged 88x2bu), omits when absent (bcmdhd)

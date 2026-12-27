@@ -347,6 +347,8 @@ pub fn infer_name_from_ssid(ssid: &str) -> Option<String> {
         Some("i30".to_string())
     } else if s.contains("elantra") {
         Some("Elantra".to_string())
+    } else if s.contains("tucson") {
+        Some("Tucson".to_string())
     } else {
         None
     }
@@ -525,6 +527,7 @@ mod tests {
         assert_eq!(super::infer_name_from_ssid("IONIQ6-CarPlay"), Some("Ioniq 6".into()));
         assert_eq!(super::infer_name_from_ssid("Ioniq5-CarPlay"), Some("Ioniq 5".into()));
         assert_eq!(super::infer_name_from_ssid("Inster-CarPlay"), Some("Inster".into()));
+        assert_eq!(super::infer_name_from_ssid("Tucson-CarPlay"), Some("Tucson".into()));
         assert_eq!(super::infer_name_from_ssid("EV6-CarPlay"), Some("EV6".into()));
         assert_eq!(super::infer_name_from_ssid("EV9-CarPlay"), Some("EV9".into()));
         assert_eq!(super::infer_name_from_ssid("GV60-CarPlay"), Some("GV60".into()));
