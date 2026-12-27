@@ -192,6 +192,19 @@ overview; problems 2
 has '- 2026-12-26 10:00  AppProjection was stopped by the system 3 times, first 30 s after power-on, as it does with an app that takes over 10 s to start: CarPlay and Android Auto end with it'
 has '- 2026-12-26 10:00  AppHomeScreen crashed (signal 11) 600 s after power-on'
 
+# The car wanted CarPlay in front, but got no picture: lines from a car, and other rollbacks and days.
+new
+boot_log 10:00 46 > "$om/iap2-bridge-boot.log"; bt_log 46 20 "$ON" 1200 "$OFF" > "$om/iap2bt.log"
+printf '[2026-12-26 10:01:00 | up 60.00s] EVENT=WATCH_START | y\n' > "$om/flight-recorder.log"
+mkdir -p "$tmp/ld/backtrace"
+back(){ echo "LWP[4388]: XXXXXXXXX ResponseHandler::rollbackTransition [1][11][$1] XXXXXXXXXXXX | ($2)$3.994 "; }
+{
+  back 110 2026-12-25 10:01:00; back 110 2026-12-26 10:01:00; back 110 2026-12-26 10:01:10; back 110 2026-12-26 10:06:00
+  back 17 2026-12-26 10:07:00; echo 'rollbackTransition [1][11][110] XX'
+} > "$tmp/ld/backtrace/AppManager_info.txt"
+overview; problems 1
+has '- 2026-12-26 10:00  the car could not show CarPlay / Android Auto 3 times, at 60 s to 360 s after power-on: no picture came within 10 s, and the screen went back'
+
 # Nothing there, and damaged logs.
 new; overview; problems 0; has none
 head -c 20000 /dev/urandom > "$om/iap2bt.log"; cp "$om/iap2bt.log" "$run/cpaac.log"; cp "$om/iap2bt.log" "$fw/cpu-top.log"; cp "$om/iap2bt.log" "$om/flight-recorder.log"
