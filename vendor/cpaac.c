@@ -2960,8 +2960,21 @@ static void poll_screen_wanted(void)
 	mc.screen.type = 2;	/* Untake: the screen goes to CarPlay, the sound stays as it is */
 	mc.screen.borrow_id._M_p = mc.screen.borrow_id._M_local_buf;
 	mc.main_audio.borrow_id._M_p = mc.main_audio.borrow_id._M_local_buf;
-	int32_t rc = cm(priv, &mc);
-	int32_t ru = ui(priv, "");
+	int32_t rc = -1, ru = -1;
+	int sent = 0;
+	pthread_mutex_lock(&g_sess_mu);
+	/* Re-verify under g_sess_mu: libCarPlayAppFramework ChangeModes/RequestUI read priv->session (+0x240)
+	 * unlocked; holding g_sess_mu matches poll_vehicle_gui_theme() and prevents teardown UAF. */
+	void *cur_sess = *(void * const *)((const unsigned char *)priv + 0x240);
+	if (g_session != NULL && cur_sess == g_session && session_is_wireless(cur_sess)) {
+		rc = cm(priv, &mc);
+		sent = 1;
+		cur_sess = *(void * const *)((const unsigned char *)priv + 0x240);
+		if (g_session != NULL && cur_sess == g_session && session_is_wireless(cur_sess))
+			ru = ui(priv, "");
+	}
+	pthread_mutex_unlock(&g_sess_mu);
+	if (!sent) return;
 	L("screen watch: the car has waited %.1f s for CarPlay and AppProjection did not ask the phone - asked (%d of %d): Untake -> %d, RequestUI -> %d",
 	  waited / 1e3, n, WANT_MAX, (int)rc, (int)ru);
 }
