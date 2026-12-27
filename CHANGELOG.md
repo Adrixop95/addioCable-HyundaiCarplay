@@ -4,6 +4,33 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.70 — 2026-12-27 — Faster Hotspot Failure Recovery, Mid-Drive Drop Detection, IONIQ 5 EU `260820` & Tucson NX4 Verification & Bundled `IONIQ Tools v2.8.38` (`#135`, `#138`, `#139`, `#140`)
+
+- **Faster hotspot recovery & uninterrupted screen-request tracking across log rotations (`#139`, contributed by `@Adrixop95`):**
+  - If `wpa_supplicant` exits immediately during hotspot bring-up, `wait_ap` now moves on to the next fallback band/config in **3 seconds** instead of waiting 25 seconds per attempt.
+  - The CarPlay screen-request watcher now reads a newly rotated `AppManager_info.txt` from its start (including first-boot rotation before any prior line was read) so a tap right after log rotation is never missed.
+- **Mid-drive Wireless CarPlay drop detection (`#138`, contributed by `@Adrixop95`):**
+  - Detects when a Wireless CarPlay session drops unexpectedly while CarPlay was in the foreground, logs the event in the bug report's **`CarPlay requests in order`** timeline, and publishes phase `3` in `/run/iap2bt/cpaac.opening` (cleared on reconnect, app switch, or after 45 s; wired CarPlay untouched).
+- **Newly car-verified vehicles (`#135`, `#140`):**
+  - **2022 Hyundai IONIQ 5 (`NE` AWD Long Range EU, `260820`, verified by `@sbabaff`):** Wireless CarPlay, CarPlay Ultra, Windscreen HUD + Cluster Turn-by-Turn, Apple Maps EV routing, and IONIQ Tools all confirmed working.
+  - **2023 Hyundai Tucson (`NX4` HEV EU, `260820`, verified by `@brightsider`):** Wireless CarPlay + Google Maps cluster Turn-by-Turn confirmed working, with automatic `Tucson-CarPlay` hotspot naming.
+- **Bundled [`IONIQ Tools v2.8.38`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.38) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Smooth `"Loading..."` cover when opening IONIQ Control, immediate saved-language load with zero English flash, and compact USB install pop-up title (`ioniqApp#78`).
+
+<details>
+<summary>Technical details</summary>
+
+- `templates/iap2_bridge.sh.in`, `tests/boot-wifi.sh` (`#139`, `2e96720`):
+  - `wait_ap()` checks `ap_pids()` each 0.25 s tick and aborts after 12 ticks (3 s) with no running `wpa_supplicant` instead of waiting for the full 15–30 s timeout.
+- `vendor/cpaac.c`, `tests/screen-wanted.sh`, `scripts/collect_logs.sh` (`#138`, `#139`, `7878dfd`, `2e96720`, `4fc8841`):
+  - Adds `lost_poll()` + `WANT_HOME` vs `WANT_OTHER` distinction to write phase `3` (`LOST_TOLD_MS = 45000.0`) to `/run/iap2bt/cpaac.opening` when a wireless `g_session` ends within `1.5 s` of `priv+0x1f0 == 1`, and parses the event in `collect_logs.sh`.
+  - Updates `want_read()` to reset `pos = 0` on `end < pos` log rotation and accept lines when `!restarted || seen < 0 || (later > 0 && later < 43200000L)`.
+- `README.md`, `docs/SUPPORTED.md`, `third_party/ioniqapp.env` (`#140`, `34d1c8f`):
+  - Documents EU MY22 Hyundai IONIQ 5 (`NE` `260820`) full verification and pins `IONIQAPP_VERSION=v2.8.38` (`e42d51de044142e20c42c8574573a39d418dd817`).
+</details>
+
+---
+
 ## v1.2.69 — 2026-12-27 — Instant Manual CarPlay Tile & Star Button Retries + Ordered Screen Timeline in Bug Reports (`#137`)
 
 - **Every manual tap on the CarPlay tile or Star ★ button now gets a fresh, fast screen request (`#137`, contributed by `@Adrixop95`):**
