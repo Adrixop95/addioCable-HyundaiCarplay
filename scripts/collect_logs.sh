@@ -411,6 +411,7 @@ start_times() {
 		if (m ~ /^screen: now with the (phone|car|nobody)$/) event(b, t, "the screen is now with the " substr(m, 22))
 		else if (m ~ /^screen: the car (takes|gives up|borrows|gives back) the screen/) { sub(/ \(.*/, "", m); event(b, t, substr(m, 9)) }
 		else if (m ~ /^screen: the car asks the phone for its picture/) event(b, t, "the car asks the phone for its picture")
+		else if (m ~ /^screen: the session ended while/) event(b, t, "the session ended while CarPlay was in front")
 		else if (m ~ /^screen watch: the car has waited/) event(b, t, "addioCable asks the phone for its picture" (index(l, "AppProjection did not ask") ? ", because the car did not" : ", because no answer came"))
 		else if (m ~ /^picture: first video/) event(b, t, "first video from the phone")
 	}

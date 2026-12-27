@@ -188,6 +188,16 @@ int main(void)
 	fresh(); gets_screen = 1; add(CP); run(0.5); CHECK(phase() == 1, "opening before screen taken");
 	run(1); CHECK(CUR == 1 && phase() == 0, "cpaac.opening cleared as soon as CarPlay takes screen");
 
+	/* the session breaks off while CarPlay is in front: the car goes Home, and the driver is told until it is back */
+	fresh(); CUR = 1; run(1); g_session = NULL; CUR = 2; run(0.5); CHECK(phase() == 3, "not told that CarPlay broke off");
+	add(HOME); run(10); CHECK(phase() == 3, "forgotten as the car went Home");
+	g_session = &wireless; run(1); CHECK(phase() == 3, "forgotten before CarPlay is back");
+	add(CP); run(1); CHECK(phase() == 1, "opening it again"); CUR = 1; run(1); CHECK(phase() == 0, "CarPlay is back");
+	add(HOME); CUR = 2; run(3); g_session = NULL; run(2); CHECK(phase() == 0, "the driver had left CarPlay before");
+	fresh(); CUR = 1; run(1); g_session = NULL; run(1); add(SHOW("APP_RADIO", "2", "30")); run(1);
+	CHECK(phase() == 0, "the driver went to the radio");
+	fresh(); CUR = 1; run(1); g_session = NULL; CUR = 2; run(47); CHECK(phase() == 0, "told for too long that it broke off");
+
 	/* a line with a NUL, one written in two parts, and a log that starts again */
 	fresh(); { FILE *f = fopen("am.log", "a"); fwrite("x\0y\n", 1, 4, f); fclose(f); }
 	add("LWP[4388]: requestShow AppId[APP_CARPLAY][11"); run(3);

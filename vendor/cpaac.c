@@ -2914,6 +2914,7 @@ EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 #define WANT_OLD_MS 11500.0
 #define WANT_AUTO_MS 300	/* by the times in the log; seen: 14 to 76 ms */
 #define WANT_TOLD_MS 8000.0	/* how long the screen says that the phone did not answer */
+#define LOST_TOLD_MS 45000.0	/* a phone that is still there is back after 8 to 20 s */
 #define OPENING_FILE CPAAC_RUNDIR "/cpaac.opening"
 #define WANT_CHAIN 3
 
@@ -2928,8 +2929,9 @@ static struct {			/* only cp_ctrl_thread uses it */
 	int got;		/* the phone has had the screen for the open request */
 	int blind;		/* given up although the phone had the screen: no picture came */
 } g_want;
+static double g_lost_ms;	/* the session ended while the phone had the screen, 0 = it did not, or that is over */
 
-enum { WANT_NONE, WANT_CARPLAY, WANT_OTHER, WANT_ROLLBACK };
+enum { WANT_NONE, WANT_CARPLAY, WANT_HOME, WANT_OTHER, WANT_ROLLBACK };
 
 static int want_line(const char *s)
 {
@@ -2938,7 +2940,8 @@ static int want_line(const char *s)
 	if (!strstr(p, "display[1]")) return WANT_NONE;
 	p = strstr(p, "][");
 	if (!p) return WANT_NONE;
-	return strtol(p + 2, NULL, 10) == 110 ? WANT_CARPLAY : WANT_OTHER;
+	long app = strtol(p + 2, NULL, 10);
+	return app == 110 ? WANT_CARPLAY : app == 11 ? WANT_HOME : WANT_OTHER;
 }
 
 /* "... | (2026-12-27)19:18:18.062 " -> ms of the day, -1 = no time in the line */
@@ -2957,7 +2960,8 @@ static void want_event(int e, double now, long at, int with_phone)
 		g_want.since = 0;
 		g_want.rolled = now;
 		g_want.rolled_at = at;
-	} else if (e == WANT_OTHER) {
+	} else if (e == WANT_OTHER || e == WANT_HOME) {
+		if (e == WANT_OTHER) g_lost_ms = 0;	/* Home is where the car goes when the session ends */
 		memset(&g_want, 0, sizeof g_want);
 	} else if (e == WANT_CARPLAY && g_want.since <= 0) {	/* repeated while one is open: the same one */
 		long gap = at >= 0 && g_want.rolled_at >= 0 ? (at - g_want.rolled_at + 86400000L) % 86400000L : 0;
@@ -3031,7 +3035,8 @@ static int want_ask(void *priv, int untake, int32_t *rc, int32_t *ru)
 }
 
 /* For IONIQ Tools, which can show the driver that something is going on: "<phase> <uptime in s>", 1 = the car is
- * opening CarPlay, 2 = the phone did not answer. No file = neither. */
+ * opening CarPlay, 2 = the phone did not answer, 3 = the session broke off while CarPlay was in front. No file =
+ * none of these. */
 static void want_tell(double now)
 {
 	static int told;
@@ -3040,6 +3045,7 @@ static void want_tell(double now)
 	if (disabled()) phase = 0;
 	else if (g_want.since > 0 && !g_want.got) phase = g_want.chain > 1 ? 2 : 1;
 	else if (g_want.rolled > 0 && now - g_want.rolled < WANT_TOLD_MS) phase = 2;
+	else if (g_lost_ms > 0) phase = 3;
 	if (phase == told && (!phase || now - when < 3000.0)) return;
 	if (!phase) {
 		unlink(OPENING_FILE);
@@ -3059,6 +3065,29 @@ static void want_tell(double now)
 		told = phase;
 		when = now;
 	}
+}
+
+/* Did the session end while the phone had the screen? Looked at twice a second, so the end is seen a little late */
+static void lost_poll(double now)
+{
+	static double had;	/* when the phone was last seen with the screen */
+	pthread_mutex_lock(&g_sess_mu);
+	int connected = g_session != NULL;
+	pthread_mutex_unlock(&g_sess_mu);
+	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
+	if (connected) {
+		if (priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1) {
+			had = now;
+			g_lost_ms = 0;
+		}
+	} else if (had > 0) {
+		if (now - had <= 1500.0) {
+			g_lost_ms = now;
+			L("screen: the session ended while CarPlay was in front");
+		}
+		had = 0;
+	}
+	if (g_lost_ms > 0 && now - g_lost_ms > LOST_TOLD_MS) g_lost_ms = 0;
 }
 
 static int want_poll(double now)
@@ -3109,6 +3138,7 @@ static int want_poll(double now)
 static int poll_screen_wanted(void)
 {
 	double now = mono_ms();
+	lost_poll(now);
 	int open_request = want_poll(now);
 	want_tell(now);
 	return open_request;
