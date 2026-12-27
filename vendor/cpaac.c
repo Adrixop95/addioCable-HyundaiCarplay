@@ -2731,7 +2731,8 @@ static void *g_untake_promoted_priv;
 static int g_saw_screen_controller;
 static double g_last_untake_or_requi_ms;
 static int g_requi_skip_logged;
-static int g_want_asked;	/* requests of poll_screen_wanted() since the phone last had the screen */
+static double g_untake_sent_ms;	/* when AppProjection, or RequestUI for it, last gave the phone the screen */
+static int64_t g_want_seen_ms;	/* when poll_screen_wanted() last saw a request for CarPlay, 0 = never */
 
 static void cpaac_reset_screen_take_state(void)
 {
@@ -2739,9 +2740,28 @@ static void cpaac_reset_screen_take_state(void)
 	g_untake_promoted_priv = NULL;
 	g_saw_screen_controller = 0;
 	g_last_untake_or_requi_ms = 0.0;
+	g_untake_sent_ms = 0.0;
 	g_requi_skip_logged = 0;
-	g_want_asked = 0;
 	pthread_mutex_unlock(&g_mode_mu);
+}
+
+/* "screen:" lines: who asks for the screen, in order. collect_logs.sh puts them in line with the taps and the
+ * requests of ApplicationManager ("CarPlay requests in order"), so keep their wording in step with it. */
+static const char *screen_owner(int32_t mode)
+{
+	return mode == 1 ? "phone" : mode == 2 ? "car" : "nobody";
+}
+
+/* About once a second, from cp_ctrl_thread */
+static void poll_screen_owner(void)
+{
+	static int32_t seen;
+	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
+	if (!priv) return;
+	int32_t cur = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
+	if (cur == seen) return;
+	seen = cur;
+	L("screen: now with the %s", screen_owner(cur));
 }
 
 EXPORT int32_t _Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30CarPlayAppFrameworkModeChanges(
@@ -2755,6 +2775,9 @@ EXPORT int32_t _Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30
 	if (!disabled() && priv && changes) {
 		const CpFrameworkModeChanges *mc = (const CpFrameworkModeChanges *)changes;
 		int32_t cur_screen = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
+		static const char *const what[] = {"", "takes", "gives up", "borrows", "gives back"};
+		if (mc->screen.type >= 1 && mc->screen.type <= 4)
+			L("screen: the car %s the screen (it was with the %s)", what[mc->screen.type], screen_owner(cur_screen));
 		if (mc->screen.type == 2 || mc->screen.type == 4) {
 			/* Screen=Untake (2) or Screen=Unborrow (4): releasing screen to CarPlay (controller) */
 			is_screen_release = 1;
@@ -2763,6 +2786,7 @@ EXPORT int32_t _Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30
 			if (cur_screen == 1) g_saw_screen_controller = 1;
 			g_untake_promoted_priv = priv;
 			g_last_untake_or_requi_ms = now;
+			g_untake_sent_ms = now;
 			pthread_mutex_unlock(&g_mode_mu);
 		} else if (mc->screen.type == 1 || mc->screen.type == 3) {
 			/* Screen=Take (1) or Screen=Borrow (3): Head Unit taking/borrowing screen.
@@ -2788,6 +2812,18 @@ EXPORT int32_t _Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30
 	return rc;
 }
 
+/* May this RequestUI be promoted? A driver who taps again should get a new try, but ApplicationManager gives up
+ * 10.0 s after a request and AppProjection then calls RequestUI by itself: promoting that one starts the next
+ * 10 s (#74). So never 8 to 11.5 s after a request that poll_screen_wanted() saw (up to a second late), and not
+ * twice for one tap. Without the request log only the old rule is left: once, then after 15 s of quiet. */
+static int may_promote(void *priv, double now, double last)
+{
+	double seen = (double)__atomic_load_n(&g_want_seen_ms, __ATOMIC_ACQUIRE);
+	if (seen > 0.0 && now - seen >= 8000.0 && now - seen <= 11500.0) return 0;
+	if (g_untake_promoted_priv != priv) return 1;
+	return last > 0.0 && now - last >= (seen > 0.0 ? 1500.0 : 15000.0);
+}
+
 EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 	void *priv, const char *in_url)
 {
@@ -2796,11 +2832,15 @@ EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 	if (!real)
 		real = (CpRequestUIFn)next("_Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc");
 	if (!real) return ERR_PARAM;
+	if (!disabled() && priv)
+		L("screen: the car asks the phone for its picture (the screen is with the %s)",
+		  screen_owner(*(const int32_t *)((const unsigned char *)priv + 0x1f0)));
 
 	if (!disabled() && priv && access(NOREQUI_TAKE_FLAG, F_OK) != 0) {
 		void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
 		int32_t scr_borrow_cnt = *(const int32_t *)((const unsigned char *)priv + 0x1e8);
 		int32_t cur_screen = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
+		int wireless = sess != NULL && session_is_wireless(sess);	/* takes g_sess_mu, so before g_mode_mu */
 		double now = mono_ms();
 		int need_untake = 0, log_skip = 0;
 		double since_ms = 0.0;
@@ -2811,14 +2851,11 @@ EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 			g_saw_screen_controller = 1;
 			g_untake_promoted_priv = NULL;
 			g_requi_skip_logged = 0;
-		} else if (sess != NULL && session_is_wireless(sess) && scr_borrow_cnt <= 0) {
+		} else if (wireless && scr_borrow_cnt <= 0) {
 			since_ms = (prev_ms > 0.0 && now >= prev_ms) ? (now - prev_ms) : 0.0;
-			/* Promote at most ONCE per non-controller episode unless >= 15 s of quiet have elapsed
-			 * without any Untake or rollback RequestUI (ApplicationManager's transition timeout rolls
-			 * back at +10.000 s and calls RequestUI; updating g_last_untake_or_requi_ms above ensures
-			 * the +10.0 s rollback sees since_ms ~10000 ms < 15000 ms and breaks the loop immediately, #74). */
-			if (g_untake_promoted_priv != priv || (prev_ms > 0.0 && since_ms >= 15000.0)) {
+			if (may_promote(priv, now, prev_ms)) {
 				g_untake_promoted_priv = priv;
+				g_untake_sent_ms = now;
 				g_saw_screen_controller = 0;
 				g_requi_skip_logged = 0;
 				need_untake = 1;
@@ -2856,33 +2893,86 @@ EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 }
 
 /* ---- the screen that nobody asked the phone for ----
- * The car can want CarPlay in front without AppProjection ever calling RequestUI. Seen on a CN7 (260820)
- * with the request of the custom button (reason 316) right after a cold boot: showWindowFG only logs
- * "getScreenAllowed == true", the screen stays with the car, so the phone sends no picture. After 10 s
- * ApplicationManager rolls back to Home and asks again, for minutes, and taps on the CarPlay tile are lost.
- * ApplicationManager writes each request to its own log. When one for CarPlay (110) is WANT_AFTER_MS old, the
- * screen is still not with the phone and AppProjection has not asked, we do what a tap on the tile does:
- * Screen=Untake and RequestUI. Once per request, and at most WANT_MAX times until the phone has had the
- * screen, so a locked phone does not bring the loop of #74 back. Opt-out: cpaac.norequi_take. */
+ * The car can want CarPlay in front and get no picture. ApplicationManager then waits 10 s, ignores every tap
+ * meanwhile, and goes back (rollbackTransition). Seen so far:
+ *  - AppProjection never asks the phone. On a CN7 (260820) with the custom button (reason 316) right after a cold
+ *    boot, showWindowFG only logs "getScreenAllowed == true"; the car asked again every 10 s, for minutes.
+ *  - AppProjection asks, but the phone does not take the screen the first time (11.4 s until its stream).
+ * ApplicationManager writes each request to its own log, so we follow that: when CarPlay (110) is wanted and the
+ * phone has not got the screen, we do what a tap on the tile does: Screen=Untake and RequestUI, up to twice per
+ * request. A request made within WANT_AUTO_MS of a rollback was made by the car and belongs to the same chain, any
+ * other one starts a new chain, and so does the phone connecting.
+ * The asking can itself cause the next request (#74), so in one chain it is done for the first WANT_CHAIN
+ * requests (only the first if AppProjection asked), then for every third: a loop that we cause ends there,
+ * and one that goes on without us still gets help. Opt-out: cpaac.norequi_take. */
 #ifndef APPMGR_LOG
 #define APPMGR_LOG "/log_data/backtrace/AppManager_info.txt"
 #endif
-#define WANT_AFTER_MS 1500.0
-#define WANT_OLD_MS 9000.0
-#define WANT_MAX 3
+#define WANT_AFTER_MS 700.0	/* AppProjection asks within a few ms, if it does */
+#define WANT_AGAIN_MS 4000.0	/* the phone was asked, but has not taken the screen */
+#define WANT_LATE_MS 9000.0	/* too late to ask, the car gives up at 10 s */
+#define WANT_OLD_MS 11500.0
+#define WANT_AUTO_MS 300	/* by the times in the log; seen: 14 to 76 ms */
+#define WANT_TOLD_MS 8000.0	/* how long the screen says that the phone did not answer */
+#define OPENING_FILE CPAAC_RUNDIR "/cpaac.opening"
+#define WANT_CHAIN 3
 
-/* The newest line decides: 1 = CarPlay is wanted in front, 0 = something else is, -1 = no request in it */
+static struct {			/* only cp_ctrl_thread uses it */
+	double since;		/* when the open request was seen, 0 = none */
+	double rolled;		/* when the last one was given up, 0 = the chain is over */
+	long rolled_at;		/* the same by the clock of the log, ms of the day */
+	double asked;		/* when we asked for the open request, 0 = not yet */
+	int asks;		/* how often we asked for it */
+	int chain;		/* requests in this chain */
+	int stock;		/* AppProjection asked the phone in this chain */
+	int got;		/* the phone has had the screen for the open request */
+	int blind;		/* given up although the phone had the screen: no picture came */
+} g_want;
+
+enum { WANT_NONE, WANT_CARPLAY, WANT_OTHER, WANT_ROLLBACK };
+
 static int want_line(const char *s)
 {
 	const char *p = strstr(s, "requestShow AppId[");
-	if (!p) return strstr(s, "rollbackTransition [1][") ? 0 : -1;
-	if (!strstr(p, "display[1]")) return -1;
+	if (!p) return strstr(s, "rollbackTransition [1][") ? WANT_ROLLBACK : WANT_NONE;
+	if (!strstr(p, "display[1]")) return WANT_NONE;
 	p = strstr(p, "][");
-	return p ? strtol(p + 2, NULL, 10) == 110 : -1;
+	if (!p) return WANT_NONE;
+	return strtol(p + 2, NULL, 10) == 110 ? WANT_CARPLAY : WANT_OTHER;
 }
 
-/* Reads what was added to the log since the last call. Only full lines count. */
-static int want_read(void)
+/* "... | (2026-12-27)19:18:18.062 " -> ms of the day, -1 = no time in the line */
+static long want_time(const char *s)
+{
+	int h, m, sec, ms;
+	const char *p = strstr(s, "| (20");
+	if (!p || !(p = strchr(p, ')')) || sscanf(p + 1, "%2d:%2d:%2d.%3d", &h, &m, &sec, &ms) != 4) return -1;
+	return ((h * 60L + m) * 60 + sec) * 1000 + ms;
+}
+
+static void want_event(int e, double now, long at, int with_phone)
+{
+	if (e == WANT_ROLLBACK) {
+		if (g_want.chain > 0 && with_phone) g_want.blind = 1;
+		g_want.since = 0;
+		g_want.rolled = now;
+		g_want.rolled_at = at;
+	} else if (e == WANT_OTHER) {
+		memset(&g_want, 0, sizeof g_want);
+	} else if (e == WANT_CARPLAY && g_want.since <= 0) {	/* repeated while one is open: the same one */
+		long gap = at >= 0 && g_want.rolled_at >= 0 ? (at - g_want.rolled_at + 86400000L) % 86400000L : 0;
+		if (g_want.rolled <= 0 || gap > WANT_AUTO_MS || now - g_want.rolled > 2500.0) memset(&g_want, 0, sizeof g_want);
+		g_want.chain++;
+		g_want.since = now;
+		g_want.asked = 0;
+		g_want.asks = 0;
+		g_want.got = 0;
+		__atomic_store_n(&g_want_seen_ms, (int64_t)now, __ATOMIC_RELEASE);
+	}
+}
+
+/* Takes in what was added to the log since the last call. Only full lines count. */
+static void want_read(double now, int with_phone)
 {
 	static off_t pos = -1;
 	static int logged;
@@ -2891,92 +2981,137 @@ static int want_read(void)
 	if (fd < 0) {
 		if (!logged) L("screen watch: cannot open %s (errno=%d)", APPMGR_LOG, errno);
 		logged = 1;
-		return -1;
+		return;
 	}
-	int want = -1;
 	off_t end = lseek(fd, 0, SEEK_END);
-	if (end >= 0 && (pos < 0 || end < pos)) pos = end;	/* first call, or a new file: only what comes now */
+	if (end >= 0 && (pos < 0 || end < pos)) {	/* first call, or a new file: only what comes now */
+		if (pos < 0) L("screen watch: on");
+		pos = end;
+	}
 	if (end - pos > (off_t)sizeof buf - 1) pos = end - ((off_t)sizeof buf - 1);
 	if (end > pos) {
 		ssize_t n = pread(fd, buf, (size_t)(end - pos), pos);
 		buf[n > 0 ? n : 0] = 0;
+		for (ssize_t i = 0; i < n; i++) if (!buf[i]) buf[i] = ' ';
 		for (char *s = buf, *nl; (nl = strchr(s, '\n')); s = nl + 1) {
 			*nl = 0;
-			int w = want_line(s);
-			if (w >= 0) want = w;
+			want_event(want_line(s), now, want_time(s), with_phone);
 			pos += nl + 1 - s;
 		}
 	}
 	close(fd);
-	return want;
 }
 
-/* About once a second, from cp_ctrl_thread */
-static void poll_screen_wanted(void)
+/* Untake (only while the car has the screen) and RequestUI. 0 = there was no wireless session to ask */
+static int want_ask(void *priv, int untake, int32_t *rc, int32_t *ru)
 {
-	static double since;	/* when the open request was seen, 0 = none */
-	int w = want_read();
-	double now = mono_ms();
-	if (w >= 0) since = w ? now : 0;
-	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
-	if (priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1) {
-		since = 0;	/* the phone has the screen */
-		pthread_mutex_lock(&g_mode_mu);
-		g_want_asked = 0;
-		pthread_mutex_unlock(&g_mode_mu);
-	}
-	if (since <= 0 || now - since < WANT_AFTER_MS) return;
-	if (now - since > WANT_OLD_MS || !priv || disabled() || access(NOREQUI_TAKE_FLAG, F_OK) == 0) {
-		since = 0;
-		return;
-	}
-	pthread_mutex_lock(&g_sess_mu);
-	void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
-	int wireless = sess != NULL && sess == g_session && session_is_wireless(sess);
-	pthread_mutex_unlock(&g_sess_mu);
-	if (!wireless) return;		/* the phone may still be connecting */
-	int32_t borrows = *(const int32_t *)((const unsigned char *)priv + 0x1e8);
-	int32_t cur = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
-	int n = 0;
-	pthread_mutex_lock(&g_mode_mu);
-	/* the request was seen up to a second after it was made, so a call shortly before it belongs to it */
-	if (cur == 2 && borrows <= 0 && g_want_asked < WANT_MAX && g_last_untake_or_requi_ms < since - 1500.0) {
-		n = ++g_want_asked;
-		g_untake_promoted_priv = priv;
-		g_saw_screen_controller = 0;
-		g_last_untake_or_requi_ms = now;
-	}
-	pthread_mutex_unlock(&g_mode_mu);
-	double waited = now - since;
-	since = 0;
-	if (!n) return;
 	static CpChangeModesFn cm;
 	static CpRequestUIFn ui;
 	if (!cm) cm = (CpChangeModesFn)next("_Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30CarPlayAppFrameworkModeChanges");
 	if (!ui) ui = (CpRequestUIFn)next("_Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc");
-	if (!cm || !ui) return;
+	if (!cm || !ui) return 0;
 	CpFrameworkModeChanges mc;
 	memset(&mc, 0, sizeof mc);
 	mc.screen.type = 2;	/* Untake: the screen goes to CarPlay, the sound stays as it is */
 	mc.screen.borrow_id._M_p = mc.screen.borrow_id._M_local_buf;
 	mc.main_audio.borrow_id._M_p = mc.main_audio.borrow_id._M_local_buf;
-	int32_t rc = -1, ru = -1;
 	int sent = 0;
+	/* libCarPlayAppFramework ChangeModes/RequestUI read priv->session (+0x240) unlocked; holding g_sess_mu
+	 * matches poll_vehicle_gui_theme() and prevents a use after free at teardown. */
 	pthread_mutex_lock(&g_sess_mu);
-	/* Re-verify under g_sess_mu: libCarPlayAppFramework ChangeModes/RequestUI read priv->session (+0x240)
-	 * unlocked; holding g_sess_mu matches poll_vehicle_gui_theme() and prevents teardown UAF. */
-	void *cur_sess = *(void * const *)((const unsigned char *)priv + 0x240);
-	if (g_session != NULL && cur_sess == g_session && session_is_wireless(cur_sess)) {
-		rc = cm(priv, &mc);
+	for (int step = untake ? 0 : 1; step < 2; step++) {
+		void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
+		if (g_session == NULL || sess != g_session || !session_is_wireless(sess)) break;
+		if (step == 0) *rc = cm(priv, &mc);
+		else *ru = ui(priv, "");
 		sent = 1;
-		cur_sess = *(void * const *)((const unsigned char *)priv + 0x240);
-		if (g_session != NULL && cur_sess == g_session && session_is_wireless(cur_sess))
-			ru = ui(priv, "");
 	}
 	pthread_mutex_unlock(&g_sess_mu);
-	if (!sent) return;
-	L("screen watch: the car has waited %.1f s for CarPlay and AppProjection did not ask the phone - asked (%d of %d): Untake -> %d, RequestUI -> %d",
-	  waited / 1e3, n, WANT_MAX, (int)rc, (int)ru);
+	return sent;
+}
+
+/* For IONIQ Tools, which can show the driver that something is going on: "<phase> <uptime in s>", 1 = the car is
+ * opening CarPlay, 2 = the phone did not answer. No file = neither. */
+static void want_tell(double now)
+{
+	static int told;
+	static double when;
+	int phase = 0;
+	if (disabled()) phase = 0;
+	else if (g_want.since > 0) phase = g_want.chain > 1 ? 2 : 1;
+	else if (g_want.rolled > 0 && now - g_want.rolled < WANT_TOLD_MS) phase = 2;
+	if (phase == told && (!phase || now - when < 3000.0)) return;
+	if (!phase) {
+		unlink(OPENING_FILE);
+		told = 0;
+		return;
+	}
+	struct timespec up;
+	char line[48];
+	clock_gettime(CLOCK_BOOTTIME, &up);
+	int len = snprintf(line, sizeof line, "%d %ld\n", phase, (long)up.tv_sec);
+	int fd = open(OPENING_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) return;
+	int ok = write(fd, line, (size_t)len) == len;
+	(void)fsetxattr(fd, "security.SMACK64", "*", 1, 0);
+	close(fd);
+	if (ok && rename(OPENING_FILE ".tmp", OPENING_FILE) == 0) {
+		told = phase;
+		when = now;
+	}
+}
+
+static int want_poll(double now)
+{
+	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
+	int32_t cur = priv ? *(const int32_t *)((const unsigned char *)priv + 0x1f0) : 0;
+	want_read(now, cur == 1);
+	if (g_want.since <= 0) return 0;
+	double age = now - g_want.since;
+	if (age > WANT_OLD_MS) {
+		g_want.since = 0;
+		return 0;
+	}
+	if (!priv || disabled() || access(NOREQUI_TAKE_FLAG, F_OK) == 0) return 1;
+	if (cur == 1 && !g_want.blind) g_want.got = 1;
+	if (g_want.got || age > WANT_LATE_MS) return 1;
+	pthread_mutex_lock(&g_sess_mu);
+	int connected = g_session != NULL;
+	pthread_mutex_unlock(&g_sess_mu);
+	if (!connected) {	/* the phone is still connecting: these requests do not count */
+		g_want.chain = 1;
+		g_want.stock = 0;
+		return 1;
+	}
+
+	pthread_mutex_lock(&g_mode_mu);
+	/* the request was seen up to a second after it was made, so a call shortly before it belongs to it */
+	int stock = g_untake_sent_ms > 0.0 && g_untake_sent_ms >= g_want.since - 1500.0;
+	pthread_mutex_unlock(&g_mode_mu);
+	if (stock) g_want.stock = 1;
+	if (g_want.asks >= (stock ? 1 : 2)) return 1;
+	if (g_want.asks ? now - g_want.asked < WANT_AGAIN_MS : age < (stock ? WANT_AGAIN_MS : WANT_AFTER_MS)) return 1;
+	if (g_want.chain > (g_want.stock ? 1 : WANT_CHAIN) && g_want.chain % 3 != 0) return 1;
+	/* a camera or pop-up has borrowed the screen: wait until it gives it back */
+	if (*(const int32_t *)((const unsigned char *)priv + 0x1e8) > 0) return 1;
+
+	int32_t rc = 0, ru = -1;
+	if (!want_ask(priv, cur != 1, &rc, &ru)) return 1;	/* the phone may still be connecting */
+	g_want.asks++;
+	g_want.asked = now;
+	L("screen watch: the car has waited %.1f s for CarPlay, %s - asked the phone (request %d, try %d): Untake -> %d, RequestUI -> %d",
+	  age / 1e3, stock ? "the phone did not answer AppProjection" : g_want.asks > 1 ? "the phone did not answer"
+	  : "AppProjection did not ask", g_want.chain, g_want.asks, (int)rc, (int)ru);
+	return 1;
+}
+
+/* From cp_ctrl_thread, twice a second and more often while a request is open. Returns 1 while one is. */
+static int poll_screen_wanted(void)
+{
+	double now = mono_ms();
+	int open_request = want_poll(now);
+	want_tell(now);
+	return open_request;
 }
 /* ---- end of the screen that nobody asked the phone for ---- */
 
@@ -6576,12 +6711,18 @@ static void *cp_ctrl_thread(void *arg)
 	(void)fsetxattr(sfd, "security.SMACK64IPIN", "*", 1, 0);
 	(void)fsetxattr(sfd, "security.SMACK64IPOUT", "@", 1, 0);
 	L("cp_ctrl: listening on %s", CPAAC_CTRL_SOCK);
+	int open_request = 0;
+	double slow = 0;
 	for (;;) {
 		struct pollfd lpf = { sfd, POLLIN, 0 };
-		int pr = poll(&lpf, 1, 1000);
-		hot_cfg_refresh();
-		poll_vehicle_gui_theme();
-		poll_screen_wanted();
+		int pr = poll(&lpf, 1, open_request ? 250 : 500);
+		if (mono_ms() - slow >= 900.0) {	/* these need no more than once a second */
+			slow = mono_ms();
+			hot_cfg_refresh();
+			poll_vehicle_gui_theme();
+		}
+		poll_screen_owner();
+		open_request = poll_screen_wanted();
 		if (pr <= 0 || !(lpf.revents & POLLIN)) continue;
 		int cfd = accept4(sfd, NULL, NULL, SOCK_CLOEXEC);
 		if (cfd < 0) {
