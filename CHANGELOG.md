@@ -4,6 +4,28 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.76 — 2026-12-27 — Dual Navigation (Onboard + CarPlay/AA Together), Live Cluster/HUD Turn-by-Turn Source Switch & Bundled `IONIQ Tools v2.8.41` (#146)
+
+- **Dual Navigation — Run Built-in Navigation + CarPlay / Android Auto Together (`#146`):**
+  - Opt-in live toggle (**`IONIQ Control -> CarPlay & SSH`** or standalone USB markers `dual-nav-on` / `dual-nav-off`, taking effect in ≤ 1 s with no reboot) prevents Hyundai/Kia's built-in navigation and Waze / Google Maps / Apple Maps from canceling each other's active routes across CarPlay and Android Auto (`mode=both`, `carplay`, and `aa`).
+- **Live Cluster / HUD Turn-by-Turn Source Switch (`Phone` vs `Built-in Navigation`, `#146`):**
+  - Switch live (**`IONIQ Control -> CarPlay & SSH`** or standalone USB markers `tbt-onboard` / `tbt-phone`, taking effect in ≤ 500 ms with no reboot) between showing Phone directions or Built-in Navigation arrows/roundabouts in the instrument cluster and windscreen HUD — while keeping EV battery preconditioning (`#140`) active either way.
+- **Bundled [`IONIQ Tools v2.8.41`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.41) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Ships full 9-language UI toggles & guides for **Dual Navigation** and **Cluster / HUD Directions Source**.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/{cpaac.c,aawireless.c,aawireless.h}`, `tests/{dual-nav.sh,screen-wanted.sh}`, `.github/workflows/ci.yml` (`5e3e78e`):
+  - Adds `cpaac_dual_nav_enabled()` (1 s monotonic cache over `/run/iap2bt/cpaac.dual_nav`, `/rw_data/ioniqapp/dual_nav`, `/rw_data/om/iap2/dual_nav`; bypassed only by `cpaac.off`, active in `mode=aa`, `carplay`, and `both`).
+  - Clears `turn_by_turn = 1 -> 0` in `CarPlayAppFrameworkChangeModes` (`+0x68`), interposes SysV x86_64 `sret` `QDBusConnection::call` to suppress `set_navi_route_guide_application(0x6e|0x6f, status)` via read-only Qt 5.4 `QDBusMessagePrivate`/`QArrayData`/`QListData`/`QVariant` inspection (zero heap allocation), and rebinds `CAndroidAutoInterface::{C1Eb,init,D1Ev,sendNaviFocusChange}` via `dl_iterate_phdr` GOT hooks in `aawireless.c` (handling `liblinux-head-unit.so` `DT_NEEDED` precedence, cold-boot `g_aa_iface` capture, dropping `focus=1` `NATIVE`, and synthesizing `focus=2` `PROJECTED` when suppressing AA `0x6f` `true`).
+- `third_party/ioniq5-mods/iap2-bridge/src/hud.rs`, `templates/iap2_bridge.sh.in`, `usb-control/payload.sh`, `third_party/ioniqapp.env`:
+  - `Hud::refresh_onboard_tbt()` (500 ms cache over `/run/iap2bt/tbt_onboard`, `/rw_data/ioniqapp/tbt_onboard`, `/rw_data/om/iap2/tbt_onboard`) suppresses UART writes and immediately unlinks `/run/om_hud_own` without flashing blank frames, resumes `Refresh::All` on live switch back when the route is fresh, and keeps `0x5201` / `Hud::next_charger()` (`#140` preconditioning) active.
+  - Mirrors persistent `dual_nav`/`tbt_onboard` flags into `/run/iap2bt/` at boot, adds standalone `dual-nav-on`/`dual-nav-off` & `tbt-onboard`/`tbt-phone` USB markers, and pins `IONIQAPP_VERSION=v2.8.41` (`0f375456cdb41f48e3f6a1d2e13cfac361cef6d7`).
+</details>
+
+---
+
 ## v1.2.75 — 2026-12-27 — Rear Seat Heating & Ventilation Controls in CarPlay Climate / Ultra (#145)
 
 - **Rear Seat Heating & Ventilation in CarPlay Climate (`#145`):**
