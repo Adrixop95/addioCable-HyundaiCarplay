@@ -3003,7 +3003,8 @@ static void want_read(double now, int with_phone)
 	static off_t pos = -1;
 	static int logged;
 	static long long seen = -1;	/* time of the last line that was read */
-	int restarted = 0;
+	static unsigned long long dev, ino;	/* which file that was, 0 = not known */
+	int restarted = 0, other = 0;
 	char buf[8192];
 	int fd = open(APPMGR_LOG, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 	if (fd < 0) {
@@ -3011,11 +3012,20 @@ static void want_read(double now, int with_phone)
 		logged = 1;
 		return;
 	}
+	/* A new file under the same name may already be as long as the old one. The system call itself: the car's
+	 * glibc 2.25 has no fstat() that a library built today could use. If it fails, only the length tells. */
+	struct stat st;
+	memset(&st, 0, sizeof st);
+	if (syscall(SYS_fstat, fd, &st) == 0 && st.st_ino) {
+		other = ino && ((unsigned long long)st.st_ino != ino || (unsigned long long)st.st_dev != dev);
+		dev = (unsigned long long)st.st_dev;
+		ino = (unsigned long long)st.st_ino;
+	}
 	off_t end = lseek(fd, 0, SEEK_END);
 	if (end >= 0 && pos < 0) {	/* first call: only what comes now */
 		L("screen watch: on");
 		pos = end;
-	} else if (end >= 0 && end < pos) {	/* a new file: it may start with a request already */
+	} else if (end >= 0 && (other || end < pos)) {	/* a new file: it may start with a request already */
 		restarted = 1;
 		pos = 0;
 	}
