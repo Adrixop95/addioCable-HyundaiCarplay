@@ -41,7 +41,8 @@ case "$(run)" in "stop waited load evict "|"waited stop load evict ") ;; *) fail
 case "$(run)" in *"load evict load ") ;; *) fail "failed early load is not repeated: $(cat "$TMP/calls")" ;; esac
 mkdir "$USB_WIFI"; [ "$(run)" = "waited evict load " ] || fail "early load with the USB package installed"; rmdir "$USB_WIFI"
 
-# --- 2. wait_ap: quick to notice, same time limit ---
+# --- 2. wait_ap: quick to notice, same time limit, and an end when wpa_supplicant is gone ---
+ap_pids() { echo 1; }
 ap_on_air() { n=$((n + 1)); [ "$n" -ge "$need" ]; }
 sleep() { echo "$1" >> "$TMP/slept"; }
 n=0; need=3; : > "$TMP/slept"; wait_ap 15 || fail "wait_ap missed the AP"
@@ -51,7 +52,13 @@ n=0; need=999; : > "$TMP/slept"; if wait_ap 15; then fail "wait_ap without an AP
 sleep() { case "$1" in *.*) return 1 ;; esac; echo "$1" >> "$TMP/slept"; }   # no fractions in this sleep
 n=0; : > "$TMP/slept"; if wait_ap 15; then fail "wait_ap without an AP"; fi
 [ "$(grep -c . "$TMP/slept")" = 15 ] || fail "wait_ap limit without fractional sleep"
-unset -f sleep
+sleep() { echo "$1" >> "$TMP/slept"; }
+ap_pids() { :; }
+n=0; : > "$TMP/slept"; if wait_ap 15; then fail "wait_ap without wpa_supplicant"; fi
+[ "$(grep -c . "$TMP/slept")" = 12 ] || fail "wait_ap waits for a program that is gone: $(grep -c . "$TMP/slept")"
+ap_pids() { [ "$n" -lt 9 ] || [ "$n" -gt 14 ] && echo 1; :; }    # restarted meanwhile
+n=0; need=30; : > "$TMP/slept"; wait_ap 15 || fail "wait_ap gave up during a restart"
+unset -f sleep ap_pids
 
 # --- 3. firewall: same rules on a first and a repeated run, stale SSH rule removed ---
 fw() {   # a small iptables: one rule per line, newest first (no `t`: ap_fw_up uses it)

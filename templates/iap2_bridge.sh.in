@@ -521,8 +521,19 @@ ap_brief(){
   fi
   echo "ctl=$([ -n "$(wpa_st)" ] && echo ok || echo NONE) mode=$(wpa_st | sed -n 's/^mode=//p') state=$(wpa_st | sed -n 's/^wpa_state=//p') ssid='$(ap_ssid)' ch=$(ap_chan) iw=$_iwt${_im:+ iw_mhz=$_im}"
 }
-# wait_ap <seconds>: looks four times a second - with one look a second every other boot lost ~1 s
-wait_ap(){ i=0; while [ $i -lt $(($1 * 4)) ]; do ap_on_air && return 0; sleep 0.25 2>/dev/null || { sleep 1; i=$((i+3)); }; i=$((i+1)); done; return 1; }
+# wait_ap <seconds>: looks four times a second - with one look a second every other boot lost ~1 s.
+# Without its wpa_supplicant for 3 s it cannot come up any more: do not wait to the end (12-26: 25 s, five times)
+wait_ap(){
+  i=0; _wa_seen=0
+  while [ $i -lt $(($1 * 4)) ]; do
+    ap_on_air && return 0
+    if [ -n "$(ap_pids)" ]; then _wa_seen=$i
+    elif [ $((i - _wa_seen)) -ge 12 ]; then L "no wpa_supplicant is running - not waiting any longer"; return 1; fi
+    sleep 0.25 2>/dev/null || { sleep 1; i=$((i+3)); }
+    i=$((i+1))
+  done
+  return 1
+}
 ap_pids(){
   for p in $(pidof wpa_supplicant 2>/dev/null); do
     if [ -d "$USB_WIFI" ]; then

@@ -2980,6 +2980,8 @@ static void want_read(double now, int with_phone)
 {
 	static off_t pos = -1;
 	static int logged;
+	static long seen = -1;	/* time of the last line that was read */
+	int restarted = 0;
 	char buf[8192];
 	int fd = open(APPMGR_LOG, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 	if (fd < 0) {
@@ -2988,9 +2990,12 @@ static void want_read(double now, int with_phone)
 		return;
 	}
 	off_t end = lseek(fd, 0, SEEK_END);
-	if (end >= 0 && (pos < 0 || end < pos)) {	/* first call, or a new file: only what comes now */
-		if (pos < 0) L("screen watch: on");
+	if (end >= 0 && pos < 0) {	/* first call: only what comes now */
+		L("screen watch: on");
 		pos = end;
+	} else if (end >= 0 && end < pos) {	/* a new file: it may start with a request already */
+		restarted = 1;
+		pos = 0;
 	}
 	if (end - pos > (off_t)sizeof buf - 1) pos = end - ((off_t)sizeof buf - 1);
 	if (end > pos) {
@@ -2999,7 +3004,13 @@ static void want_read(double now, int with_phone)
 		for (ssize_t i = 0; i < n; i++) if (!buf[i]) buf[i] = ' ';
 		for (char *s = buf, *nl; (nl = strchr(s, '\n')); s = nl + 1) {
 			*nl = 0;
-			want_event(want_line(s), now, want_time(s), with_phone);
+			long at = want_time(s);
+			long later = at >= 0 && seen >= 0 ? (at - seen + 86400000L) % 86400000L : 0;
+			/* of a new file only lines later than the last one read, not a copy of old ones */
+			if (!restarted || (later > 0 && later < 43200000L)) {
+				want_event(want_line(s), now, at, with_phone);
+				if (at >= 0) seen = at;
+			}
 			pos += nl + 1 - s;
 		}
 	}
