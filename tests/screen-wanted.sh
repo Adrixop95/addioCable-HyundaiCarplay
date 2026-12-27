@@ -206,6 +206,10 @@ int main(void)
 	CHECK(cms == 1, "the second half");
 	fresh(); fclose(fopen("am.log", "w")); run(1); add(CP); run(1.5);
 	CHECK(cms == 1, "new log file");
+	fresh(); fclose(fopen("am.log", "w")); clk += 100; add(CP); run(1.5);
+	CHECK(cms == 1, "a request that is the first line of a new log file");
+	fresh(); fclose(fopen("am.log", "w")); clk -= 80000; add(CP); clk += 80000; run(3);
+	CHECK(cms == 0, "an old request copied to a new log file");
 	puts("PASS");
 	return 0;
 }
