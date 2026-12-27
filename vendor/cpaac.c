@@ -4114,6 +4114,125 @@ static void alt_screen_append_reply(void **response, int port)
 	if (top) c.rel(top);
 }
 
+/* ---- the first picture ----
+ * The logs show when the session starts and the first sound, but not the first picture. The main screen is
+ * stream 110: the SDK opens a TCP port for it (dataPort in its SETUP reply) and the phone sends H.264 there.
+ * One thread per stream asks the kernel (TCP_INFO) how much has arrived on that connection. It never reads the
+ * data and stops after 30 s of video, or PIC_WAIT_MS without any. Arrived video is not yet a drawn picture. */
+#ifndef PIC_FD_DIR
+#define PIC_FD_DIR "/proc/self/fd"
+#endif
+#ifndef PIC_WAIT_MS
+#define PIC_WAIT_MS 300000.0
+#endif
+#define PIC_STREAMS 20	/* logged per process */
+static unsigned g_pic_gen;
+struct pic { int port; unsigned gen; double t0; };
+
+/* bytes received so far on fd if it is the phone's connection to our local port, -1 = it is not, -2 = kernel too old */
+static long long pic_bytes(int fd, int port)
+{
+	struct sockaddr_storage a;
+	socklen_t n = sizeof a;
+	if (getsockname(fd, (struct sockaddr *)&a, &n) != 0) return -1;
+	int lport = a.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&a)->sin6_port)
+		  : a.ss_family == AF_INET ? ntohs(((struct sockaddr_in *)&a)->sin_port) : -1;
+	n = sizeof a;
+	if (lport != port || getpeername(fd, (struct sockaddr *)&a, &n) != 0) return -1;	/* the listening socket has no peer */
+	unsigned char ti[136];	/* struct tcp_info up to tcpi_bytes_received (Linux 4.1), newer than our headers */
+	uint64_t got;
+	n = sizeof ti;
+	if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, ti, &n) != 0) return -1;
+	if (n < sizeof ti) return -2;
+	memcpy(&got, ti + 128, sizeof got);
+	return (long long)got;
+}
+
+static int pic_find(int port)
+{
+	DIR *d = opendir(PIC_FD_DIR);
+	struct dirent *e;
+	int fd = -1;
+	while (d && fd < 0 && (e = readdir(d)))
+		if (e->d_name[0] >= '0' && e->d_name[0] <= '9' && pic_bytes(atoi(e->d_name), port) != -1) fd = atoi(e->d_name);
+	if (d) closedir(d);
+	return fd;
+}
+
+static void *pic_thread(void *arg)
+{
+	static const double at[] = {1, 3, 10, 30};
+	struct pic p = *(struct pic *)arg;
+	free(arg);
+	double first = 0, now;
+	long long got = 0;
+	size_t mark = 0;
+	int fd = -1;
+	char line[120] = "";
+	while (mark < sizeof at / sizeof at[0] && __atomic_load_n(&g_pic_gen, __ATOMIC_ACQUIRE) == p.gen) {
+		now = mono_ms();
+		if (fd < 0) fd = pic_find(p.port);
+		if (fd >= 0) {
+			long long b = pic_bytes(fd, p.port);
+			if (b == -2) {
+				L("picture: this kernel does not count received bytes - not logged");
+				return NULL;
+			}
+			if (b < 0) break;	/* closed */
+			got = b;
+		}
+		if (!first && got > 0) {
+			first = now;
+			L("picture: first video from the phone, %.1f s after its screen stream was set up", (now - p.t0) / 1e3);
+		}
+		if (!first && now - p.t0 > PIC_WAIT_MS) {
+			L("picture: no video from the phone in %.0f s", PIC_WAIT_MS / 1e3);
+			return NULL;
+		}
+		while (first && mark < sizeof at / sizeof at[0] && now - first >= at[mark] * 1e3) {
+			size_t n = strlen(line);
+			snprintf(line + n, sizeof line - n, "%s%lld kB in %.0f s", n ? ", " : "", got / 1024, at[mark++]);
+		}
+		/* quick around the start, then slow: a phone can wait minutes until the driver opens CarPlay */
+		usleep(first || now - p.t0 < 30000 ? 100000 : 1000000);
+	}
+	if (line[0]) L("picture: video received: %s", line);	/* a still loading screen needs far less than a drawn one */
+	return NULL;
+}
+
+static void pic_watch(int port)
+{
+	static int streams, told;
+	if (port < 0 && !told++) L("picture: the main screen's SETUP reply has no dataPort - not logged");
+	if (port <= 0 || __atomic_fetch_add(&streams, 1, __ATOMIC_RELAXED) >= PIC_STREAMS) return;
+	struct pic *p = malloc(sizeof *p);
+	pthread_t t;
+	if (!p) return;
+	p->port = port;
+	p->t0 = mono_ms();
+	p->gen = __atomic_add_fetch(&g_pic_gen, 1, __ATOMIC_ACQ_REL);
+	if (pthread_create(&t, NULL, pic_thread, p) != 0) free(p);
+	else pthread_detach(t);
+}
+
+/* dataPort of the main screen stream (type 110) in a SETUP reply, 0 = no such stream, -1 = it has no port */
+static int pic_port(const void *response)
+{
+	struct cfl c;
+	if (!response || !cfl_load(&c)) return 0;
+	const void *s = cfl_get(&c, response, "streams");
+	long n = s && c.tid(s) == c.atid() ? c.count(s) : 0;
+	for (long i = 0; i < n; i++) {
+		const void *e = c.at(s, i);
+		if (e && c.tid(e) == c.dtid() && cfl_num(&c, e, "type") == 110) {
+			int port = (int)cfl_num(&c, e, "dataPort");
+			return port > 0 ? port : -1;
+		}
+	}
+	return 0;
+}
+/* ---- end of the first picture ---- */
+
 EXPORT int32_t AirPlayReceiverSessionSetup(void *session, const void *request, void **response)
 {
 	static SessSetupFn real;
@@ -4160,6 +4279,7 @@ EXPORT int32_t AirPlayReceiverSessionSetup(void *session, const void *request, v
 				__atomic_store_n(&g_keepalive_port, (int)cfl_num(&c, *response, "keepAlivePort"), __ATOMIC_RELEASE);
 			if (*response) enable_features(session, request, response);
 			data_stream_setup(session, request, response);
+			pic_watch(pic_port(*response));
 		} else {
 			static void *last_wired;
 			if (__atomic_exchange_n(&last_wired, session, __ATOMIC_RELAXED) != session)
