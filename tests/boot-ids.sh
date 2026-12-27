@@ -119,6 +119,13 @@ wl_ap_report() { echo report >> "$TMP/order"; }
 radio_report() { echo radio >> "$TMP/order"; }
 [ "$(order)" = "tune vswait ready env ids radio report " ] || fail "chanim_apply and vs_wait must precede ready, the reports follow ids: $(order)"
 
+# --- 7b. firewall, link-local and DHCP run next to the tuning, in their order, and are done before ap.ready ---
+ap_fw_up() { sleep 1; echo fw >> "$TMP/order"; }
+ensure_ll6() { echo ll6 >> "$TMP/order"; return 1; }
+dhcp_up() { echo dhcp >> "$TMP/order"; }
+[ "$(order)" = "tune fw ll6 dhcp vswait ready env ids radio report " ] || fail "network and radio side: $(order)"
+for f in ap_fw_up ensure_ll6 dhcp_up; do eval "$f() { :; }"; done
+
 # --- 8. before ap.ready the radio is only set, not read back; the CarPlay element built for the beacon is reused ---
 for f in chanim_apply radio_report power_save_off usb_mounts; do
 	awk -v n="$f" 'index($0, n "(){") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$SRC"
