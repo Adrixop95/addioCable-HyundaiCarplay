@@ -1279,6 +1279,16 @@ fn read_volume_cap() -> u8 {
         .unwrap_or(volume::DEFAULT_CAP)
 }
 
+const VOLUME_LIVE: &str = "/rw_data/om/iap2/vs_volume_live";
+
+/// Whether a volume change made in the car (knob, steering wheel) is sent to the phone at once.
+/// In full CarPlay Ultra iOS answers each one with its own volume overlay, on top of the bar that
+/// Hyundai's AppOSD already draws (#116). There the new level is only kept, so the phone gets it
+/// when it reads the volume. The file VOLUME_LIVE brings the live updates (and both bars) back.
+fn tells_car_volume(ultra: bool, live: &Path) -> bool {
+    !ultra || live.exists()
+}
+
 enum Event {
     Phone(u8, u32, Vec<u8>),
     Car(u32, Vec<u8>),
@@ -1801,7 +1811,10 @@ fn run(
                     );
                     vol_list = list;
                     if session.is_some() && vol_hold_until.is_none() {
-                        answers.extend(state.set_gauges(&volume::levels(&vol_list)));
+                        let told = state.set_gauges(&volume::levels(&vol_list));
+                        if tells_car_volume(active_profile.ultra, Path::new(VOLUME_LIVE)) {
+                            answers.extend(told);
+                        }
                     }
                 }
                 Event::Notice(line) => {
@@ -2726,6 +2739,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_volume_bar_in_ultra() {
+        let live = std::env::temp_dir().join(format!("vs_volume_live.{}", std::process::id()));
+        let _ = std::fs::remove_file(&live);
+        assert!(tells_car_volume(false, &live));
+        assert!(!tells_car_volume(true, &live));
+        std::fs::write(&live, "").unwrap();
+        assert!(tells_car_volume(true, &live));
+        let _ = std::fs::remove_file(&live);
+    }
 
     #[test]
     fn car_page_schema_and_notice_parsing() {
