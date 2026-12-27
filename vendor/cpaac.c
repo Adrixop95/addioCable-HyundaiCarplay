@@ -7002,6 +7002,7 @@ int cpaac_teardown_wireless_session(void)
 	if (g_session != NULL && g_session_wireless) {
 		g_torn_session = g_session;
 		g_session = NULL;
+		g_front.meant = 1;
 		__atomic_store_n(&g_session_wireless, 0, __ATOMIC_RELEASE);
 		forced_clear = 1;
 	}
