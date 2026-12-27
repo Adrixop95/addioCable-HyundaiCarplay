@@ -2412,6 +2412,8 @@ async fn run(mut c: conf::Conf) {
     let mut bt_poll_slow = false;
     let mut bt_polls = 0u32;
     let mut was_discoverable = false;
+    let mut carplay_ran = CarPlayRan::load(format!("{}.ran", c.phone_cache_file));
+    let mut quick_stall_used = false;
     if let Some(n) = c.connect_after_bt {
         log!("car-side ConnectSPP {n} s after the phone's Bluetooth connects unless it opens iAP2 first ({} device object(s))",
              bt_devs.len());
@@ -2526,7 +2528,7 @@ async fn run(mut c: conf::Conf) {
             run_accessory(ev::EvChannel::new(channel, ev_models), auth, id, cp, ev_tx, vfeed).await;
             let _ = end_tx.send(sid);
         });
-        Sess { sid, ch: None, wr, gated, dropped: 0, start_sent: None, started_at: Instant::now() }
+        Sess { sid, ch: None, wr, gated, dropped: 0, start_sent: None, wifi_sent: None, quick: false, started_at: Instant::now() }
     };
 
     // iAP2 inside the CarPlay session (tunnel.rs): the shim's FIFOs exist only when the script set
@@ -2601,7 +2603,7 @@ async fn run(mut c: conf::Conf) {
         let pending_deadline = pending_uipc_ch
             .map(|(_, at)| tokio::time::Instant::from_std(at + Duration::from_millis(PENDING_PROTO_WAIT_MS)));
         let sess_deadline = if tun.is_none() {
-            session.as_ref().map(|s| tokio::time::Instant::from_std(session_deadline(s.started_at, s.start_sent)))
+            session.as_ref().map(|s| tokio::time::Instant::from_std(session_deadline(s.started_at, s.start_sent, s.wifi_sent.filter(|_| s.quick))))
         } else {
             None
         };
@@ -3096,6 +3098,8 @@ async fn run(mut c: conf::Conf) {
                     if active_bt_mac.is_none() {
                         active_bt_mac = infer_active_mac(&conn).await;
                     }
+                    quick_stall_used = false;
+                    carplay_ran.ran(active_bt_mac.as_deref());
                     let cp_mac = resolve_cp_projection_mac(
                         active_bt_mac.as_deref(),
                         last_cp_bt_mac.as_deref(),
@@ -3302,6 +3306,12 @@ async fn run(mut c: conf::Conf) {
             Some(ev) = ev_rx.recv() => {
                 match &ev {
                     BringupEvent::Incoming { msg_id, frame } => {
+                        if *msg_id == CARPLAY_AVAILABILITY {
+                            if let Some(s) = session.as_mut() {
+                                s.wifi_sent = None;
+                                s.quick = false;
+                            }
+                        }
                         for line in bt_frames.frame(Instant::now(), *msg_id, frame.len()) {
                             log!("{line}");
                         }
@@ -3318,6 +3328,15 @@ async fn run(mut c: conf::Conf) {
                     if let Some(m) = active_bt_mac.as_deref() {
                         phone_cache.record(m, aa::SppProto::CarPlay);
                         last_cp_bt_mac = aa::extract_mac(m);
+                    }
+                }
+                if matches!(ev, BringupEvent::WifiConfigSent) {
+                    if active_bt_mac.is_none() {
+                        active_bt_mac = infer_active_mac(&conn).await;
+                    }
+                    if let Some(s) = session.as_mut() {
+                        s.wifi_sent = Some(Instant::now());
+                        s.quick = !quick_stall_used && active_bt_mac.as_deref().is_some_and(|m| carplay_ran.is(m));
                     }
                 }
                 if matches!(ev, BringupEvent::CarPlayStartSent { .. }) {
@@ -4015,6 +4034,11 @@ async fn run(mut c: conf::Conf) {
                     if let Some(mut old) = session.take() {
                         log!("iAP2 session #{} stalled ({:.1} s, start_sent={}) without Wi-Fi tunnel - closing to allow retry",
                              old.sid, old.started_at.elapsed().as_secs_f32(), old.start_sent.is_some());
+                        if old.start_sent.is_none() && old.quick && old.wifi_sent.is_some() {
+                            // once: the next tries wait the full time, for a phone that is only slow
+                            quick_stall_used = true;
+                            log!("the phone did not answer the Wi-Fi config in {BT_NO_ANSWER_SECS} s (it normally does at once) - trying again sooner, the next wait is {BT_BRINGUP_TIMEOUT_SECS} s");
+                        }
                         state("session_timeout");
                         let _ = old.wr.shutdown().await;
                         if old.start_sent.is_some() {
@@ -4121,6 +4145,7 @@ async fn run(mut c: conf::Conf) {
                 if adapter_is_discoverable(&conn, &adapters).await {
                     was_discoverable = true;
                     bt_watch.on_pairing_active(Instant::now());
+                    carplay_ran.pairing();
                     continue;
                 }
                 let just_finished_pairing = std::mem::replace(&mut was_discoverable, false);
@@ -4146,12 +4171,13 @@ async fn run(mut c: conf::Conf) {
                     states.push((d, device_ready_for_auto_spp(&conn, d).await));
                 }
                 let now = Instant::now();
+                bt_watch.known_ready = carplay_ran.mac.clone().filter(|_| ap_ready_marker_ok(&c));
                 if let Some((fire_at, d)) = bt_watch.observe(now, bt_idle, sid + aid, tun_n, &states) {
                     if bt_watch.redialing(&d.path) {
                         log!("redial: {} is not on Bluetooth after its last session - ConnectSPP now, once", d.path);
                         state("redial");
                     } else {
-                        let n = fire_at.saturating_duration_since(now).as_secs();
+                        let n = fire_at.saturating_duration_since(now).as_secs_f32();
                         log!("phone Bluetooth connected ({}) {:.1} s after ListenSPP - car-side ConnectSPP in {n} s unless it opens SPP first",
                              d.path, listened.elapsed().as_secs_f32());
                         state("phone_bt_connected");
@@ -4162,6 +4188,7 @@ async fn run(mut c: conf::Conf) {
                 if adapter_is_discoverable(&conn, &adapters).await {
                     was_discoverable = true;
                     bt_watch.on_pairing_active(Instant::now());
+                    carplay_ran.pairing();
                     continue;
                 }
                 if let Some(due) = bt_due {
@@ -4218,6 +4245,7 @@ async fn run(mut c: conf::Conf) {
                     if adapter_is_discoverable(&conn, &adapters).await {
                         was_discoverable = true;
                         bt_watch.on_pairing_active(Instant::now());
+                        carplay_ran.pairing();
                         early[0] = tokio::time::Instant::now() + Duration::from_millis(BT_DEFER_MS);
                         continue;
                     }
@@ -4288,6 +4316,7 @@ async fn run(mut c: conf::Conf) {
                 if adapter_is_discoverable(&conn, &adapters).await {
                     was_discoverable = true;
                     bt_watch.on_pairing_active(Instant::now());
+                    carplay_ran.pairing();
                 } else if !bt_watch.in_pairing_settle(Instant::now()) {
                     if let Some(pid) = vbtd::vbtd_pid() {
                         let devs: Vec<_> = vbtd::discover(&conn, pid)
@@ -4336,12 +4365,20 @@ async fn run(mut c: conf::Conf) {
 }
 
 const MAX_RESYNCS: u32 = 5;
+/// iAP2 CarPlayAvailability from the phone
+const CARPLAY_AVAILABILITY: u16 = 0x4300;
 const DETECT_MARKER: [u8; 6] = [0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10];
 const DEFAULT_BT_RECONNECT_DELAY_SECS: u64 = 1;
 const TUNNEL_END_COOLDOWN_SECS: u64 = 3;
 const HANDOVER_WAIT_SECS: u64 = 15;
 const BT_BRINGUP_TIMEOUT_SECS: u64 = 45;
 const BT_POST_START_TIMEOUT_SECS: u64 = 20;
+/// A phone that is going to start CarPlay answers the Wi-Fi config with 0x4300 at once: 0.06-0.43 s in
+/// the 10 starts we have logs of.
+const BT_NO_ANSWER_SECS: u64 = 12;
+/// ConnectSPP delay for a known phone when the hotspot is already up. Not 0: a phone that opens iAP2 by
+/// itself still gets the first go.
+const BT_KNOWN_DELAY_MS: u64 = 300;
 const BT_RETRY_MAX: u8 = 4;
 const BT_RETRY_INTERVAL_SECS: u64 = 5;
 const BT_DEFER_MS: u64 = 500;
@@ -4381,6 +4418,8 @@ struct BtReconnectWatch {
     last_seen: Option<String>,
     /// Redials after a stalled bring-up since the last CarPlay session.
     stall_redials: u8,
+    /// MAC of the phone that is dialed after BT_KNOWN_DELAY_MS, set while the hotspot is up.
+    known_ready: Option<String>,
 }
 
 impl BtReconnectWatch {
@@ -4396,6 +4435,7 @@ impl BtReconnectWatch {
             redial_path: None,
             last_seen: None,
             stall_redials: 0,
+            known_ready: None,
         }
     }
 
@@ -4575,7 +4615,7 @@ impl BtReconnectWatch {
         }
         let pref = self.preferred_path.as_ref().map(|(p, _)| p.as_str());
 
-        let delay = self.delay_secs();
+        let delay = Duration::from_secs(self.delay_secs());
         let mut scheduled = None;
         for (dev, connected) in states {
             match connected {
@@ -4588,7 +4628,11 @@ impl BtReconnectWatch {
                     if scheduled.is_none() {
                         match self.attempts.get(&dev.path) {
                             None => {
-                                let fire_at = now + Duration::from_secs(delay);
+                                let known = self.known_ready.as_deref().is_some_and(|k| {
+                                    aa::extract_mac(&dev.path).is_some_and(|m| mac_eq(&m, k))
+                                });
+                                let wait = if known { delay.min(Duration::from_millis(BT_KNOWN_DELAY_MS)) } else { delay };
+                                let fire_at = now + wait;
                                 self.pending = Some((fire_at, (*dev).clone()));
                                 scheduled = Some((fire_at, (*dev).clone()));
                             }
@@ -4658,6 +4702,10 @@ struct Sess {
     dropped: usize,
     /// when CarPlayStartSession (the Wi-Fi details) went to the phone
     start_sent: Option<Instant>,
+    /// when WifiConfigSent was reported; back to None once the phone has said anything about CarPlay (0x4300)
+    wifi_sent: Option<Instant>,
+    /// give up after BT_NO_ANSWER_SECS when the phone does not go on after the Wi-Fi config
+    quick: bool,
     started_at: Instant,
 }
 
@@ -4665,10 +4713,52 @@ struct Sess {
 /// full time to join the Wi-Fi from the moment it was told about it: CarPlayStartSession may go out
 /// late (it waits up to 30 s for the AP), and counted from the start of the session the limit had then
 /// passed already, so the phone was thrown off the Wi-Fi while it was joining.
-fn session_deadline(started_at: Instant, start_sent: Option<Instant>) -> Instant {
-    match start_sent {
-        Some(at) => at + Duration::from_secs(BT_POST_START_TIMEOUT_SECS),
-        None => started_at + Duration::from_secs(BT_BRINGUP_TIMEOUT_SECS),
+///
+/// `unanswered` is when the Wi-Fi config went to a phone that has not answered it and that is known to
+/// answer at once (see `CarPlayRan`): that one gets BT_NO_ANSWER_SECS.
+fn session_deadline(started_at: Instant, start_sent: Option<Instant>, unanswered: Option<Instant>) -> Instant {
+    let full = started_at + Duration::from_secs(BT_BRINGUP_TIMEOUT_SECS);
+    match (start_sent, unanswered) {
+        (Some(at), _) => at + Duration::from_secs(BT_POST_START_TIMEOUT_SECS),
+        (None, Some(at)) => full.min(at + Duration::from_secs(BT_NO_ANSWER_SECS)),
+        (None, None) => full,
+    }
+}
+
+/// The phone whose CarPlay has run since the car was last in pairing mode, kept in a small file across
+/// ignition cycles. A phone that was just paired can be showing its "Use CarPlay?" question, so only the
+/// phone named here is dialed sooner and given up on sooner.
+struct CarPlayRan {
+    path: String,
+    mac: Option<String>,
+}
+
+impl CarPlayRan {
+    fn load(path: String) -> Self {
+        let mac = std::fs::read_to_string(&path).ok().and_then(|t| aa::extract_mac(t.trim()));
+        Self { path, mac }
+    }
+
+    fn is(&self, mac_or_path: &str) -> bool {
+        match (&self.mac, aa::extract_mac(mac_or_path)) {
+            (Some(a), Some(b)) => mac_eq(a, &b),
+            _ => false,
+        }
+    }
+
+    /// Writes only when the phone is another one.
+    fn ran(&mut self, mac: Option<&str>) {
+        let Some(mac) = mac.and_then(aa::extract_mac) else { return };
+        if !self.is(&mac) {
+            let _ = std::fs::write(&self.path, format!("{mac}\n"));
+            self.mac = Some(mac);
+        }
+    }
+
+    fn pairing(&mut self) {
+        if self.mac.take().is_some() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -4895,9 +4985,50 @@ mod tests {
     fn phone_gets_the_full_join_time_after_the_wifi_details() {
         let t = Instant::now();
         let s = Duration::from_secs;
-        assert_eq!(session_deadline(t, None), t + s(BT_BRINGUP_TIMEOUT_SECS));
+        assert_eq!(session_deadline(t, None, None), t + s(BT_BRINGUP_TIMEOUT_SECS));
         // sent 28 s into the session (the AP was slow): 20 s from then, not "8 s ago"
-        assert_eq!(session_deadline(t, Some(t + s(28))), t + s(28 + BT_POST_START_TIMEOUT_SECS));
+        assert_eq!(session_deadline(t, Some(t + s(28)), None), t + s(28 + BT_POST_START_TIMEOUT_SECS));
+    }
+
+    #[test]
+    fn a_known_phone_that_does_not_answer_the_wifi_config_is_given_up_sooner() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(session_deadline(t, None, Some(t + s(1))), t + s(1 + BT_NO_ANSWER_SECS));
+        // never later than before, and CarPlayStartSession still gives the full join time
+        assert_eq!(session_deadline(t, None, Some(t + s(40))), t + s(BT_BRINGUP_TIMEOUT_SECS));
+        assert_eq!(session_deadline(t, Some(t + s(2)), Some(t + s(1))), t + s(2 + BT_POST_START_TIMEOUT_SECS));
+    }
+
+    #[test]
+    fn the_phone_that_ran_carplay_is_remembered_until_the_next_pairing() {
+        let path = std::env::temp_dir().join(format!("iap2bt-ran-{}", std::process::id()));
+        let p = || path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        let mut r = CarPlayRan::load(p());
+        assert!(!r.is("/dev_02_00_00_00_00_0A"));
+        r.ran(None);
+        assert!(!path.exists());
+        r.ran(Some("02:00:00:00:00:0A"));
+        let mut r2 = CarPlayRan::load(p());
+        assert!(r2.is("/dev_02_00_00_00_00_0A") && !r2.is("/dev_02_00_00_00_00_0B"));
+        r2.pairing();
+        assert!(!r2.is("02:00:00:00:00:0A") && !path.exists());
+        assert!(!CarPlayRan::load(p()).is("02:00:00:00:00:0A"));
+    }
+
+    #[test]
+    fn a_known_phone_is_dialed_sooner_once_the_hotspot_is_up() {
+        let phone = dev("/dev_02_00_00_00_00_0A");
+        let t = Instant::now();
+        let at = |known: Option<&str>| {
+            let mut w = BtReconnectWatch::new(Some(1));
+            w.known_ready = known.map(str::to_string);
+            w.observe(t, true, 0, 0, &[(&phone, Some(true))]).expect("scheduled").0 - t
+        };
+        assert_eq!(at(Some("02:00:00:00:00:0A")), Duration::from_millis(BT_KNOWN_DELAY_MS));
+        assert_eq!(at(Some("02:00:00:00:00:0B")), Duration::from_secs(1), "another phone");
+        assert_eq!(at(None), Duration::from_secs(1), "hotspot not up or phone not known");
     }
 
     #[test]
