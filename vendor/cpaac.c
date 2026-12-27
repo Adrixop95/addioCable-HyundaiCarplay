@@ -958,6 +958,7 @@ EXPORT int32_t TXTRecordSetValue(void *txt, const char *key, uint8_t len, const 
 #define ULTRA_FLAG CPAAC_RUNDIR "/cpaac.ultra"
 #define APPS_FLAG CPAAC_RUNDIR "/cpaac.apps"
 #define ULTRA_BACKOFF_FLAG CPAAC_RUNDIR "/cpaac.ultra.backoff"
+#define ULTRA_REPAIR_FLAG CPAAC_RUNDIR "/cpaac.ultra.repair"
 #define ULTRA_SPLIT_FORCE_FLAG CPAAC_RUNDIR "/cpaac.ultra.split_force"
 #define RHD_FLAG CPAAC_RUNDIR "/cpaac.rhd"
 #define SPLIT_FLAG CPAAC_RUNDIR "/cpaac.split"
@@ -1058,6 +1059,30 @@ static int ultra_effective(void)
 	       !ultra_backoff_active() &&
 	       __atomic_load_n(&g_phone_uisync, __ATOMIC_ACQUIRE) != 0;
 }
+static const char *ultra_off_reason(void)
+{
+	if (disabled()) return "the shim is disabled";
+	if (!vs_effective()) return "the vehicle state is off";
+	if (access(ULTRA_FLAG, R_OK) != 0) return "another style is chosen";
+	if (ultra_backoff_active()) return "it fell back after rapid teardowns";
+	if (ultra_split_stepdown()) return "Split Screen is on";
+	if (__atomic_load_n(&g_phone_uisync, __ATOMIC_ACQUIRE) == 0) return "the phone did not offer uiSync";
+	return "it was not accepted for this session";
+}
+/* iap2_bridge.sh tells the driver to pair the iPhone again while this file exists */
+static void ultra_repair_flag(int on)
+{
+	if (!on) {
+		(void)unlink(ULTRA_REPAIR_FLAG);
+		return;
+	}
+	int fd = open(ULTRA_REPAIR_FLAG, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) return;
+	(void)fchmod(fd, 0644);
+	(void)fsetxattr(fd, "security.SMACK64", "*", 1, 0);
+	close(fd);
+}
+
 /* True whenever the session runs under Apple's 44C9FA31EC Automaker theme in single-display
  * "Apps" ("Ultra Light") mode — either explicitly via /run/iap2bt/cpaac.apps or via Split-Screen
  * step-down from Ultra (#90). Like full dual-display Ultra (#75), 44C9FA31EC requires
@@ -2134,6 +2159,17 @@ typedef int32_t (*SendIapFn)(void *session, const void *data, void *completion, 
 
 static pthread_mutex_t g_tun_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_sess_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static void *g_uisync_session; /* the session whose SETUP reply accepted uiSync (g_sess_mu) */
+/* The phone may ask for the uiSync and cluster streams long after the SETUP reply that accepted them
+ * (95 s in one log). Whatever was chosen in the meantime counts from the next session on: refusing a
+ * stream that was promised makes the phone end the session. */
+static int uisync_promised(void *session)
+{
+	pthread_mutex_lock(&g_sess_mu);
+	int r = session && session == g_uisync_session;
+	pthread_mutex_unlock(&g_sess_mu);
+	return r;
+}
 static int g_tun_up = -1;
 static void *g_session;
 static int g_session_wireless;	/* set and cleared with g_session, under g_sess_mu; the audio path reads it without */
@@ -2521,6 +2557,7 @@ static void end_tracked_session(void *session, const char *why)
 	if (is_finalize && (!session || g_torn_session == session)) {
 		g_torn_session = NULL;
 	}
+	if (session && session == g_uisync_session) g_uisync_session = NULL;
 	if (session && session == g_setup_session) {
 		g_setup_session = NULL;
 		sstart = g_setup_start_ms;
@@ -3115,6 +3152,10 @@ static void enable_features(void *session, const void *request, void **response)
 	if (ultra_cfg && !phone_has_uisync) {
 		L("ultra: phone SETUP did not offer uiSync (existing Classic pairing) - using Classic vehicleStateProtocol");
 	}
+	if (ultra_cfg) ultra_repair_flag(!phone_has_uisync);
+	pthread_mutex_lock(&g_sess_mu);
+	if (g_uisync_session == session) g_uisync_session = NULL;
+	pthread_mutex_unlock(&g_sess_mu);
 	if (vs && !strstr(want, "vehicleStateProtocol"))
 		snprintf(want + strlen(want), sizeof want - strlen(want), ",vehicleStateProtocol");
 	if (ultra && !strstr(want, "altScreen"))
@@ -3156,6 +3197,11 @@ static void enable_features(void *session, const void *request, void **response)
 	rel(*response);
 	*response = copy;
 	L("enabledFeatures: [%s] added to the session SETUP reply", said);
+	if (strstr(said, "uiSync")) {
+		pthread_mutex_lock(&g_sess_mu);
+		g_uisync_session = session;
+		pthread_mutex_unlock(&g_sess_mu);
+	}
 out:
 	if (arr) rel(arr);
 	if (kf) rel(kf);
@@ -3599,7 +3645,7 @@ static void *ds_thread(void *arg)
  * stream always, the vehicle-state lanes only while VS_INFO exists; the other type-130 ones
  * (uiSync, videoPlayback, ...) stay the SDK's */
 struct ds_want { int kind; uint64_t seed; };
-static int ds_wanted(const void *request, struct ds_want *out, int max)
+static int ds_wanted(void *session, const void *request, struct ds_want *out, int max)
 {
 	void *(*str)(void *, const char *, uint32_t) = (void *(*)(void *, const char *, uint32_t))dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
 	const void *(*get)(const void *, const void *) = (const void *(*)(const void *, const void *))dlsym(RTLD_DEFAULT, "CFDictionaryGetValue");
@@ -3613,7 +3659,7 @@ static int ds_wanted(const void *request, struct ds_want *out, int max)
 	if (!str || !get || !count || !at || !num || !tid || !atid || !dtid || !rel) return 0;
 	void *ks = str(NULL, "streams", 0x08000100), *kt = str(NULL, "type", 0x08000100),
 	     *ku = str(NULL, "clientTypeUUID", 0x08000100), *kd = str(NULL, "seed", 0x08000100);
-	int found = 0, vs = vs_effective(), ultra = ultra_effective();
+	int found = 0, vs = vs_effective(), ultra_now = ultra_effective(), ultra = ultra_now || uisync_promised(session);
 	const void *streams = ks ? get(request, ks) : NULL;
 	if (streams && tid(streams) != atid()) streams = NULL;
 	for (long i = 0; streams && kt && ku && kd && i < count(streams) && found < max; i++) {
@@ -3629,8 +3675,17 @@ static int ds_wanted(const void *request, struct ds_want *out, int max)
 				break;
 			}
 			if (k == DS_UISYNC && !ultra) {
-				L("%s: SETUP offered but CarPlay Ultra is off - left to the SDK", ds_name[k]);
+				L("%s: SETUP offered but CarPlay Ultra is off (%s) - left to the SDK", ds_name[k], ultra_off_reason());
 				break;
+			}
+			if (k == DS_UISYNC) {
+				pthread_mutex_lock(&g_sess_mu);
+				double since = session == g_setup_session && g_setup_start_ms > 0.0 ? mono_ms() - g_setup_start_ms : -1.0;
+				pthread_mutex_unlock(&g_sess_mu);
+				if (since >= 0.0) L("%s: asked for %.1f s after the session SETUP", ds_name[k], since / 1000.0);
+				if (!ultra_now)
+					L("%s: CarPlay Ultra is off now (%s), but this session was promised it - answered; the change counts from the next session",
+					  ds_name[k], ultra_off_reason());
 			}
 			out[found].kind = k, out[found].seed = (uint64_t)v, found++;
 			break;
@@ -3769,7 +3824,7 @@ static int ds_listen(void *session, int kind, uint64_t seed, int *port_out)
 static void data_stream_setup(void *session, const void *request, void **response)
 {
 	struct ds_want w[DS_KINDS + 1];
-	int n = ds_wanted(request, w, DS_KINDS + 1), kinds[DS_KINDS + 1], ports[DS_KINDS + 1], k = 0;
+	int n = ds_wanted(session, request, w, DS_KINDS + 1), kinds[DS_KINDS + 1], ports[DS_KINDS + 1], k = 0;
 	for (int i = 0; i < n; i++)
 		if (ds_listen(session, w[i].kind, w[i].seed, &ports[k]) == 0) kinds[k++] = w[i].kind;
 	if (!k) return;
@@ -4068,7 +4123,7 @@ EXPORT int32_t AirPlayReceiverSessionSetup(void *session, const void *request, v
 	int wireless = !disabled() && session_is_wireless(session);
 	void *filtered = NULL;
 	int had_alt = 0, only_alt = 0, alt_port = 0;
-	if (wireless && request && response && ultra_effective()) {
+	if (wireless && request && response && (ultra_effective() || uisync_promised(session))) {
 		had_alt = alt_screen_filter_request(session, request, &filtered, &only_alt, &alt_port);
 	}
 	int32_t st;

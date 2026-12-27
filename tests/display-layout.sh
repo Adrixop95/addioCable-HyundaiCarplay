@@ -249,6 +249,8 @@ static void *next(const char *name)
 #define IDS_FILE "/nonexistent/cpaac.ids"
 static pthread_mutex_t g_sess_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *g_setup_session;
+static void *g_uisync_session;
+static void ultra_repair_flag(int on) { (void)on; }
 static double g_setup_start_ms;
 static int g_setup_was_ultra, g_setup_was_corners, g_setup_was_vs_dock, g_phone_uisync;
 static double mono_ms(void) { return 0; }

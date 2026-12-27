@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/usb-wifi" "$tmp/run" "$tmp/om" "$tmp/ioniqapp/bin"
-awk '/^usb_wifi_failed\(\)\{/ {f=1} f {print} f && /^\}/ {f=0}' templates/iap2_bridge.sh.in |
+awk '/^(usb_wifi_failed|driver_popup)\(\)\{/ {f=1} f {print} f && /^\}/ {f=0}' templates/iap2_bridge.sh.in |
     sed "s|/rw_data/ioniqapp/bin/ioniq-popup.sh|$tmp/ioniqapp/bin/ioniq-popup.sh|g" > "$tmp/fn.sh"
 grep -q '^usb_wifi_failed' "$tmp/fn.sh"
 cat > "$tmp/usb-wifi/usb-wifi.sh" <<EOF
