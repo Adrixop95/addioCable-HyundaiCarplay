@@ -4,6 +4,24 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.72 — 2026-12-27 — Accurate Mid-Drive Disconnect Detection & Inode-Aware Log Rotation Tracking (`#142`, `#143`)
+
+- **Prevents false "CarPlay disconnected" alerts when the driver just left CarPlay (`#142`, contributed by `@Adrixop95`):**
+  - If you switch from CarPlay to Home or Radio shortly before the session ends (or switch intentionally to Android Auto), `addioCable` no longer flags it as a mid-drive CarPlay drop.
+  - Genuine mid-drive drops (when the session drops while CarPlay is in the foreground and the car falls back to Home) are still detected cleanly, and Reverse/Surround View cameras (`APP_CAMERA` / `25`) neither hide a drop nor prematurely cancel the reconnect notice.
+- **Detects `ApplicationManager` log replacement even when the new file is not shorter (`#143`, contributed by `@Adrixop95`):**
+  - Tracks `(st_dev, st_ino)` alongside file size using Linux `SYS_fstat` (`glibc 2.25` safe, zero `fstat()` symbol dependency), so if `AppManager_info.txt` is replaced by a new file of equal or greater size, screen requests at the start of the new file are never missed.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/cpaac.c`, `tests/screen-wanted.sh` (`#142`, `#143`, `6c68e58`, `afb5048`):
+  - Adds `g_front` (`had`, `left`, `linked`, `meant`) with `LEFT_MS = 3000.0`, `WANT_CAMERA` (`app == 12 || app == 25`), and `g_front.meant = 1` on intentional `cpaac_teardown_wireless_session()` teardown paths; keeps `lost_poll()` ahead of `want_poll()` so same-tick disconnect + `APP_HOME` fallback stays phase `3` (+40 timing cases in `tests/screen-wanted.sh`).
+  - Uses `syscall(SYS_fstat, fd, &st)` (`SYS_fstat == 5`, `sizeof(struct stat) == 144`, `st_dev@0`, `st_ino@8` verified under Zig `x86_64-linux-gnu.2.25`, `syscall@@GLIBC_2.2.5`) in `want_read()` to detect inode/device changes even when `end >= pos`, with graceful fallback to size comparison if `SYS_fstat` fails.
+</details>
+
+---
+
 ## v1.2.71 — 2026-12-27 — Accurate Date-and-Time Comparison Across `ApplicationManager` Log Rotations (`#141`)
 
 - **Prevents false screen requests and preserves same-millisecond events when `ApplicationManager`'s log rotates (`#141`, contributed by `@Adrixop95`):**
