@@ -4,6 +4,23 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.75 — 2026-12-27 — Rear Seat Heating & Ventilation Controls in CarPlay Climate / Ultra (#145)
+
+- **Rear Seat Heating & Ventilation in CarPlay Climate (`#145`):**
+  - On equipped Hyundai/Kia Gen5W_L vehicles (such as IONIQ 6, IONIQ 5, and EV6 trims with rear heated/ventilated seats), the **CarPlay Climate** menu (CarPlay Ultra / Vehicle State) now automatically shows **Rear Left** and **Rear Right** seat heating/ventilation controls right alongside the front seats, supporting your trim's exact 2-step or 3-step levels and syncing live with physical rear-door switches and the head unit's stock Climate screen.
+  - **Automatic hardware detection:** On trims without rear heated/ventilated seats, the rear seat controls stay hidden automatically — nothing extra is shown and existing saved seat profiles remain fully backwards-compatible.
+
+<details>
+<summary>Technical details</summary>
+
+- `build/iap2-bridge/{climate_can.rs,climate_cmd.rs,iap2vs.rs,patch_livi_vs.py}` (`51ef6d1`):
+  - Decodes `0x438` (`INTEL_RL_SHVU_01_200ms`) and `0x453` (`INTEL_RR_SHVU_01_200ms`) on `can0` (`SLOT_COUNT = 34`, `live_mask: u64`, `min_len = 1`, `KEPT_SLOTS` persisted) using the OEM `AppVH`-verified SHVU bit layout (`d[0] & 0x07` `SeatOptSta`, `(d[0] >> 3) & 0x0F` `SeatHtOperSta`), with rear seat options defaulting to `[0, 0]` (disabled until detected).
+  - Sends OEM `AppHomeScreen`-verified `0x4A2` `SetCANMicomRecv` byte `d5` commands (`d5.4` `(state << 4) | 0x0F` Rear Left, `d5.0` `0xF0 | state` Rear Right, followed by `0xFF` release after 120 ms) and expands `climate_cmd::known()` allowlist to permit only valid `0x4A2` `d5` nibbles.
+  - Patches LIVI `body.rs` & `vehicle_state.rs` with Apple VSPI services `1065` (`seat_2ndRow_left`, `rearLeftSeatHeatingLevel`/`rearLeftSeatHeatingOn`) and `1069` (`seat_2ndRow_right`, `rearRightSeatHeatingLevel`/`rearRightSeatHeatingOn`), dynamically retained only when `climate_can::has_seat(iid)` is true, and persists optional 4-seat lines (`d p rl rr`) in `vs_seats` while keeping 2-seat format (`d p`) when rear seats are absent.
+</details>
+
+---
+
 ## v1.2.74 — 2026-12-27 — Reverse Steering-Wheel Track Controls, Custom `MAP`/`NAV` & `MODE` Button Remapping, Direct CarPlay Maps/Music Triggers & Bundled `IONIQ Tools v2.8.40` (`ioniqApp#80`, `ioniqApp#81`)
 
 - **System-wide Reverse Steering-Wheel Track Controls (`ioniqApp#80`):**
