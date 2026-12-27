@@ -4,6 +4,40 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.64 — 2026-12-27 — OEM Broadcom CarPlay Beacon Fix, Zero-Freeze Bluetooth Coexistence, Wired USB CarPlay Coexistence, Faster Cold Boot, Petrol Car Page & Bundled `IONIQ Tools v2.8.34` (`#34`, `#99`, `#102`–`#112`, `#114`, `#115`, `ioniqApp#30`, `ioniqApp#61`)
+
+- **Eliminates periodic 1–4 second Wireless CarPlay audio, call & screen freezes on 5 GHz (`#34`, `#115`, reported with logs by `@Fikatje` and `@tacjazo`):**
+  - **OEM Broadcom CarPlay Wi-Fi Beacon & Association IE injection (`#34`, `#115`):** Fixed a Broadcom `bcmdhd.ko` firmware quirk where Apple's `00:A0:40` CarPlay Vendor IE was silently dropped from 802.11 Beacons and Association Responses (`hw_vndr_ie=no`), causing iPhones to treat the car's `10.42.0.1` hotspot as a normal no-internet Wi-Fi network and pause every ~75–110 seconds for multi-band Wi-Fi scans. `addioCable` now injects the CarPlay IE via LG's exact factory kernel ioctl (`ie_ioctl=ok`) across Beacons, Probe Responses, and Association Responses before the iPhone connects.
+  - **Zero-delay Bluetooth paging block during Wireless CarPlay (`#115`, `#34`):** Whenever an iPhone switches onto Wireless CarPlay Wi-Fi and drops Bluetooth, Hyundai's `BluetoothHMI` could briefly re-enable Bluetooth auto-connect during foreground screen changes and trigger a 10-millisecond `vbtd` Bluetooth page (even toward your own single paired iPhone!), stalling the shared Broadcom `BCM4359` Wi-Fi/BT radio for ~1 second. `iap2bt` now marks the active CarPlay iPhone as wireless-projected inside `vbtd` (`0.0 ms` paging) and intercepts `vbtd` auto-connect D-Bus signals in real time (`~1–2 ms`) before any Bluetooth page can touch the radio.
+- **Seamless Wired USB CarPlay coexistence (`541f54d`):**
+  - Plugging an iPhone in via USB cable while `addioCable` is installed now receives 100% untouched factory OEM receiver metadata on `/info` (even when Climate, CarPlay Apps, or Ultra is enabled for wireless) and automatically pauses wireless Bluetooth dialling while the USB `ncm0` link is active — so wired and wireless CarPlay never collide. *(Note: on cars without internal Wi-Fi using a USB Wi-Fi dongle in the front data port, unplug the USB hub/dongle first so the port can switch to USB Device mode.)*
+- **Faster, single-connect Cold Boot (`#102`, `#103`, `ioniqApp#30`, contributed by `@Adrixop95` & reported by `@tacjazo`):**
+  - Brings the Wi-Fi hotspot on air and dials your phone **~3–4 seconds earlier** at cold boot by building the CarPlay Beacon element in pure shell (`7` processes instead of `43`), starting `iap2vs` alongside the hotspot, and deferring radio readbacks until after `ap.ready`.
+  - Verifies via Qt main-thread D-Bus `Introspect` (~1 ms, zero artificial sleep) that `AppProjection` has finished registering with `AppLauncher` (`sendLaunched()`) before starting CarPlay — preventing double CarPlay reconnects on busy cold boots.
+- **Live CarPlay Car Page for Petrol & Hybrid cars + Slovak (`Slovenčina`) language (`#104`, `#105`, `#107`, contributed by `@Adrixop95`, reviewed by `@blfarkas`):**
+  - Non-EV Hyundai and Kia `2D`-cluster cars (such as **Elantra**, **i30**, **Tucson**, **Kona**, **Sportage**) now display live **fuel range, outside temperature, 12V battery voltage, odometer, coolant temperature, gearbox temperature, average fuel consumption, and distance to service** right inside CarPlay's **Car** app, with full **Slovak (`sk`)** translation (`9` languages total).
+- **Clearer USB Wi-Fi & Diagnostic Logs (`#99`, `#106`, `#108`–`#112`, `#114`, `ioniqApp#61`, contributed by `@Adrixop95`):**
+  - Shows a clear on-screen Hyundai/Kia notice when a car without built-in Wi-Fi boots without a supported 5 GHz USB Wi-Fi adapter plugged in, fixes standalone `USB-WiFi-Probe.zip` checks on `260820` Kia EV6 units, records exact installed & previous versions in `INSTALL.log` and bug reports, and adds a human-readable **Problems found**, **Startup times**, and **Drives** summary right at the top of `00-overview.txt`.
+- **Bundled [`IONIQ Tools v2.8.34`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.34) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Includes the 3-second non-freezing Split-Screen EV Dashboard (`dbus-send` power-timer fix + persistent graph + IONIQ 6 electronics Wh integration), Cold-Boot `Fast Boot` CPU-priority fix, Live Petrol Engine Split-Screen Panel + Drive History CSV export, Custom Driver Profile Photos, Slovak language, and 100% translated pop-up notifications across all 9 languages.
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniq5-mods/iap2-bridge/src/wlcmd.rs`, `src/main.rs`, `templates/iap2_bridge.sh.in`, `tests/carplay-ie.sh` (`#34`, `#115`, `5000554`):
+  - Disassembly of `bcmdhd.ko` (`wl_cfg80211_set_ies` `0x38009`), `/usr/sbin/wl` (`wl_add_ie` `0x6fc32`), and `/usr/sbin/wpa_supplicant` (`AddCarPlayIE` `0xe8d30`) showed `bcmdhd.ko` ignores `beacon->beacon_ies` (`+0x10`) and `assocresp_ies` (`+0x20`) and `/usr/sbin/wl` targets `"vndr_ie"`, whereas OEM `AddCarPlayIE` sends `SIOCDEVPRIVATE+1` (`0x89F1`) `"add_ie %d 00a040 %s"` (`0`=Beacon, `1`=ProbeResp, `2`=AssocResp) -> `wl_android_add_vendor_ie` (`0x1375`) -> `wldev_iovar_setbuf(dev, "ie", ...)`. Adds single-socket `iap2bt wlcmd wlan0 --batch` (`?del_ie` + `add_ie` with MAC-redacted diagnostics) before `ap_ready_set`.
+- `third_party/ioniq5-mods/iap2-bridge/src/vbtd.rs`, `src/main.rs`, `src/aa.rs` (`#115`, `#34`, `ioniqApp#30`, `f257d96`, `91a5bb9`, `3e69e9a`):
+  - Subscribes via `zbus::MessageStream::for_match_rule` to `vbtd`'s `onAutoConnectableAttributeChanged` and `onAutoConnectingAttributeChanged` signals in a high-priority `biased` `select!` branch (cancelling `vbtd`'s 10 ms `VBTTimer` `0x6cf258` via `RemoveTimer` `0x6cf19f` + `StartAutoConnect(0)` when `BluetoothHMI` `UiFlow.qml:1322` flips `AutoConnectable` on foreground switches).
+  - Calls `SetProjectionConnectionState(raw_mac, projType=1 [CarPlay], wireType=2 [WIRELESS], status=3)` (`0x6db1e0`/`0x6db454`, `removeSpecifiedDevice` + `SkipProjectionDevice == true` while skipping `HandleWiredProjection`, with `/run/iap2bt/cp.vbtd_proj_mac` crash recovery).
+  - Adds `AppProjLaunchGate` (`vbtd::probe_service_introspect` on `com.lge.hkmc.avn.appprojection` `/com/lge/hkmc/avn/appprojection` matching newest `AppProjection` `(starttime_ticks, pid)`, with 11.5 s same-PID fail-open) so `iap2bt` never connects into `AppProjection` prior to `CEngineMain::sendLaunched()` (`0x495ff`).
+- `vendor/cpaac.c`, `third_party/ioniq5-mods/iap2-bridge/src/main.rs`, `tests/display-layout.sh` (`541f54d`):
+  - Gates `AirPlayCopyServerInfo` (`libAirPlay.so` `0xdb68`, arg 0 = `AirPlayReceiverSessionRef`), `AirPlayGetFeatures`, `AirPlayInfoArrayAddAudioFormat`, `AirPlayInfoArrayAddAudioLatency`, `AirPlayInfoArrayAddScreenDisplay`, and `HTTPHeader_AddFieldF` on `session_is_wireless(session)` via lock-free atomic `g_wired_info_tid` (avoiding `__tls_get_addr` in `-nostdlib` glibc 2.25), publishes `/run/iap2bt/wired.active`, and stands down `iap2bt` Bluetooth CarPlay bringup whenever `wired.active` or `ncm0` (`operstate=up` / `IFF_UP && carrier==1`) is live.
+- `templates/iap2_bridge.sh.in`, `build/iap2-bridge/iap2vs.rs`, `scripts/collect_logs.sh`, `scripts/preflight.sh`, `scripts/probe-usb-wifi.sh`, `usb-control/payload.sh`, `third_party/ioniqapp.env` (`#102`–`#112`, `#114`, `ioniqApp#61`):
+  - Pure-shell `cpie_str_hex` / `mac_hex` / `mode_of` / `usb_mounts`, parallel `BOOT_VS_BG=1` + `vs_wait` before `ap_ready_set`, `2D` petrol Car Page rows + Slovak locale, missing-USB-Wi-Fi toast, `PREFLIGHT_PROBE_ONLY=1` for `260820` `vbtd-63` probe zips, BusyBox `1.23.2` `ENVIRON[...]` awk safety (`0` `awk -v`), `00-overview.txt` summary, shared `/tmp/ioniq-usb-export.lock`, and pinned `IONIQAPP_VERSION=v2.8.34` (`feeb7d404d0d0e235a92f33dfac24930cf547e8a`).
+</details>
+
+---
+
 ## v1.2.64-beta1 — 2026-12-26 — Faster Cold-Boot Phone Dialling (`ap.ready` Before Radio Readbacks, `#102`)
 
 - **Faster cold-boot CarPlay & Android Auto dialling (`#102`, contributed by `@Adrixop95`):**
