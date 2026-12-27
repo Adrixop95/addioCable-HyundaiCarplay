@@ -63,7 +63,13 @@ usb_mounts(){
 # trim it, treat empty/"Soul" as unknown, fall back to the generic name, and re-read once booted.
 vbt_name(){
   _vbt_raw=$(tr -d '\r\n' < "$VBT_CONF" 2>/dev/null | sed -n 's/.*"Default Device Name"[^"]*"\([^"]*\)".*/\1/p' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-  case "$_vbt_raw" in ''|[Ss][Oo][Uu][Ll]) return 0 ;; esac
+  # In many boots the placeholder is still there when we look (3 of 4 in one log), and the car was then
+  # "Hyundai" or "Elantra" by chance: remember the real name for those boots.
+  _vbt_kept="$OM/iap2/vbt_name.last"
+  case "$_vbt_raw" in ''|[Ss][Oo][Uu][Ll]) sed -n 1p "$_vbt_kept" 2>/dev/null; return 0 ;; esac
+  if [ -d "$OM/iap2" ] && [ "$(sed -n 1p "$_vbt_kept" 2>/dev/null)" != "$_vbt_raw" ]; then
+    { printf '%s\n' "$_vbt_raw" > "$_vbt_kept.new" && mv -f "$_vbt_kept.new" "$_vbt_kept"; } 2>/dev/null
+  fi
   printf '%s\n' "$_vbt_raw"
 }
 vbt_custom_name(){
