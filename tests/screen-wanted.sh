@@ -57,12 +57,13 @@ static int disabled(void) { return off; }
 #define EXPORT
 #define maybe_schedule_resize_reconnect(...) ((void)0)
 static int session_is_wireless(void *s) { (void)s; return wireless; }
-static int cms, uis, untake, audio, gets_screen;
+static int cms, uis, ui_any, untake, audio, gets_screen;
+static char last_ui_url[32];
 static unsigned char priv[0x300];
 #define CUR (*(int32_t *)(priv + 0x1f0))
 #define BORROW (*(int32_t *)(priv + 0x1e8))
 static int32_t fake_cm(void *p, void *m) { (void)p; cms++; untake = *(int32_t *)m; audio = *(int32_t *)((char *)m + 0x30); return 0; }
-static int32_t fake_ui(void *p, const char *u) { (void)p; uis += u && !*u; if (gets_screen) CUR = 1; return 0; }
+static int32_t fake_ui(void *p, const char *u) { (void)p; uis += u && !*u; ui_any++; snprintf(last_ui_url, sizeof last_ui_url, "%s", u ? u : "<null>"); if (gets_screen) CUR = 1; return 0; }
 static void *next(const char *n) { return strstr(n, "ChangeModes") ? (void *)fake_cm : strstr(n, "RequestUI") ? (void *)fake_ui : NULL; }
 #include "code.inc"
 /* the next session starts, at the same address or another one */
@@ -302,6 +303,45 @@ int main(void)
 	CHECK(cms == 1, "a shorter file, without fstat");
 	fresh(); add(CP); run(1.5); CHECK(cms == 1, "no other file, only no fstat"); no_fstat = 0;
 	fresh(); add(CP); run(1.5); CHECK(cms == 1, "fstat works again");
+
+	/* external CarPlay RequestUI trigger (/run/iap2bt/cpaac.requi, Issue #81) */
+	fresh(); ui_any = 0; last_ui_url[0] = '\0';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("maps:\n", f); fclose(f); }
+	run(0.25);
+	CHECK(cms == 1 && ui_any == 1 && strcmp(last_ui_url, "maps:") == 0 && access("cpaac.requi", F_OK) != 0,
+	      "requi maps: unlinks file, untakes when CUR!=1, and calls RequestUI('maps:')");
+	/* already in front (CUR == 1): skips Untake and calls RequestUI('nowplaying:') directly */
+	fresh(); CUR = 1; ui_any = 0; last_ui_url[0] = '\0';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("nowplaying:\r\n", f); fclose(f); }
+	run(0.25);
+	CHECK(cms == 0 && ui_any == 1 && strcmp(last_ui_url, "nowplaying:") == 0,
+	      "requi nowplaying: when CUR==1 skips Untake and calls RequestUI('nowplaying:')");
+	/* invalid URL rejected */
+	fresh(); ui_any = 0; last_ui_url[0] = '\0';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("waze://evil\n", f); fclose(f); }
+	run(0.5);
+	CHECK(cms == 0 && ui_any == 0 && access("cpaac.requi", F_OK) != 0,
+	      "requi rejects non-allowlisted URL and unlinks file");
+	/* queued while disconnected, fires as soon as wireless session connects within 15 s */
+	fresh(); g_session = NULL; ui_any = 0; last_ui_url[0] = '\0';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("music:\n", f); fclose(f); }
+	run(3.0);
+	CHECK(cms == 0 && ui_any == 0, "requi waits while disconnected");
+	g_session = &wireless; run(0.25);
+	CHECK(cms == 1 && ui_any == 1 && strcmp(last_ui_url, "music:") == 0,
+	      "requi fires queued music: as soon as wireless session connects");
+	/* expires after 15 s if still disconnected */
+	fresh(); g_session = NULL; ui_any = 0; last_ui_url[0] = '\0';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("phone:\n", f); fclose(f); }
+	run(16.0); g_session = &wireless; run(0.5);
+	CHECK(cms == 0 && ui_any == 0, "requi expires after 15 s TTL");
+	/* wired session: never calls RequestUI */
+	fresh(); wireless = 0; ui_any = 0; last_ui_url[0] = '\0';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("maps:\n", f); fclose(f); }
+	run(1.0);
+	CHECK(cms == 0 && ui_any == 0, "requi does not touch wired CarPlay session");
+	wireless = 1; run(16.0);
+
 	puts("PASS");
 	return 0;
 }

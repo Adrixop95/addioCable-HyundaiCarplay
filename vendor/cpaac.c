@@ -3054,8 +3054,8 @@ static void want_read(double now, int with_phone)
 	close(fd);
 }
 
-/* Untake (only while the car has the screen) and RequestUI. 0 = there was no wireless session to ask */
-static int want_ask(void *priv, int untake, int32_t *rc, int32_t *ru)
+/* Untake (only while the car has the screen) and RequestUI(url). 0 = there was no wireless session to ask */
+static int want_ask_url(void *priv, int untake, const char *url, int32_t *rc, int32_t *ru)
 {
 	static CpChangeModesFn cm;
 	static CpRequestUIFn ui;
@@ -3075,11 +3075,16 @@ static int want_ask(void *priv, int untake, int32_t *rc, int32_t *ru)
 		void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
 		if (g_session == NULL || sess != g_session || !session_is_wireless(sess)) break;
 		if (step == 0) *rc = cm(priv, &mc);
-		else *ru = ui(priv, "");
+		else *ru = ui(priv, url ? url : "");
 		sent = 1;
 	}
 	pthread_mutex_unlock(&g_sess_mu);
 	return sent;
+}
+
+static int want_ask(void *priv, int untake, int32_t *rc, int32_t *ru)
+{
+	return want_ask_url(priv, untake, "", rc, ru);
 }
 
 /* For IONIQ Tools, which can show the driver that something is going on: "<phase> <uptime in s>", 1 = the car is
@@ -3190,14 +3195,81 @@ static int want_poll(double now)
 	return 1;
 }
 
+#define REQUI_FILE CPAAC_RUNDIR "/cpaac.requi"
+#define REQUI_TTL_MS 15000.0
+static struct {			/* only cp_ctrl_thread uses it */
+	int pending;
+	double since;
+	char url[24];
+} g_requi;
+
+static int requi_url_allowed(const char *s)
+{
+	return strcmp(s, "") == 0 ||
+	       strcmp(s, "maps:") == 0 ||
+	       strcmp(s, "music:") == 0 ||
+	       strcmp(s, "nowplaying:") == 0 ||
+	       strcmp(s, "phone:") == 0;
+}
+
+/* External CarPlay RequestUI trigger (Issue #81): IONIQ Tools writes a URL scheme ("maps:",
+ * "nowplaying:", "music:", "phone:", or "") to /run/iap2bt/cpaac.requi. Queued up to 15 s if
+ * the wireless CarPlay session is still connecting. */
+static int poll_requi(double now)
+{
+	int fd = open(REQUI_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd >= 0) {
+		char raw[64];
+		ssize_t n = read(fd, raw, sizeof raw - 1);
+		close(fd);
+		unlink(REQUI_FILE);
+		if (n < 0) n = 0;
+		raw[n] = '\0';
+		char *nl = strpbrk(raw, "\r\n");
+		if (nl) *nl = '\0';
+		char *p = raw;
+		while (*p == ' ' || *p == '\t') p++;
+		size_t len = strlen(p);
+		while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) p[--len] = '\0';
+		if (requi_url_allowed(p)) {
+			snprintf(g_requi.url, sizeof g_requi.url, "%s", p);
+			g_requi.since = now;
+			g_requi.pending = 1;
+		} else {
+			L("requi: ignored invalid url");
+		}
+	}
+	if (!g_requi.pending) return 0;
+	if (disabled()) {
+		g_requi.pending = 0;
+		return 0;
+	}
+	if (now - g_requi.since > REQUI_TTL_MS) {
+		L("requi: timed out waiting for wireless session ('%s')", g_requi.url);
+		g_requi.pending = 0;
+		return 0;
+	}
+	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
+	if (!priv) return 1;
+	if (*(const int32_t *)((const unsigned char *)priv + 0x1e8) > 0) return 1;
+	int32_t cur = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
+	int32_t rc = 0, ru = -1;
+	if (!want_ask_url(priv, cur != 1, g_requi.url, &rc, &ru)) return 1;
+	g_requi.pending = 0;
+	L("requi: CarPlayAppFrameworkRequestUI('%s') (untake=%d rc=%d ru=%d)",
+	  g_requi.url, cur != 1, (int)rc, (int)ru);
+	return 0;
+}
+
 /* From cp_ctrl_thread, twice a second and more often while a request is open. Returns 1 while one is. */
 static int poll_screen_wanted(void)
 {
 	double now = mono_ms();
 	lost_poll(now);
 	int open_request = want_poll(now);
+	int open_requi = poll_requi(now);
 	want_tell(now);
-	return open_request;
+	return open_request || open_requi;
 }
 /* ---- end of the screen that nobody asked the phone for ---- */
 
