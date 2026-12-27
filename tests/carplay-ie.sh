@@ -91,12 +91,13 @@ import sys
 raw = bytes.fromhex(sys.argv[1])
 # 1) 802.11u Vehicular Interworking IE: 6b 03 00 0a 01
 assert raw[:5] == bytes([0x6B, 0x03, 0x00, 0x0A, 0x01]), f"bad 802.11u IE: {raw[:5].hex()}"
-# 2) Apple MFi CarPlay Vendor IE: dd <len> 00 a0 40 <sub-TLVs>
+# 2) Apple MFi CarPlay Vendor IE: dd <len> 00 a0 40 00 <sub-TLVs> (byte 10 = Apple OUI Type 0x00)
 assert raw[5] == 0xDD, f"expected 0xDD vendor IE, got {raw[5]:#x}"
 dd_len = raw[6]
 assert dd_len == len(raw) - 7, f"0xDD len mismatch: {dd_len} vs {len(raw) - 7}"
 assert raw[7:10] == bytes([0x00, 0xA0, 0x40]), f"bad Apple CarPlay OUI: {raw[7:10].hex()}"
-sub = raw[10:]
+assert raw[10] == 0x00, f"missing Apple CarPlay OUI Type 0x00 byte: {raw[10]:#x}"
+sub = raw[11:]
 tlvs = {}
 i = 0
 while i < len(sub):
@@ -127,7 +128,8 @@ raw = bytes.fromhex(sys.argv[1])
 assert raw[:5] == bytes([0x6B, 0x03, 0x00, 0x0A, 0x01])
 assert raw[6] == len(raw) - 7
 assert raw[7:10] == bytes([0x00, 0xA0, 0x40])
-sub = raw[10:]
+assert raw[10] == 0x00, f"missing Apple CarPlay OUI Type 0x00 byte: {raw[10]:#x}"
+sub = raw[11:]
 tlvs, i = {}, 0
 while i < len(sub):
     t, l = sub[i], sub[i + 1]
@@ -168,8 +170,8 @@ radio_report
 grep -q '^  ARG:--batch$' "$WL_CALLS" || fail "missing --batch flag: $(cat "$WL_CALLS")"
 grep -q '^  ARG:?SETROAMMODE 1$' "$WL_CALLS" || fail "missing ?SETROAMMODE 1: $(cat "$WL_CALLS")"
 for _pf in 0 1 2; do
-  grep -q "^  ARG:?del_ie $_pf 00a040 00020021" "$WL_CALLS" || fail "missing ?del_ie $_pf 00a040: $(cat "$WL_CALLS")"
-  grep -q "^  ARG:add_ie $_pf 00a040 00020021" "$WL_CALLS" || fail "missing add_ie $_pf 00a040: $(cat "$WL_CALLS")"
+  grep -q "^  ARG:?del_ie $_pf 00a040 0000020021" "$WL_CALLS" || fail "missing ?del_ie $_pf 00a040: $(cat "$WL_CALLS")"
+  grep -q "^  ARG:add_ie $_pf 00a040 0000020021" "$WL_CALLS" || fail "missing add_ie $_pf 00a040: $(cat "$WL_CALLS")"
 done
 ! grep -qE 'add_ie|del_ie|vndr_ie' "$MOCK_WL_CALLS" || fail "unexpected /usr/sbin/wl vndr_ie/add_ie call: $(cat "$MOCK_WL_CALLS")"
 grep -q 'carplay_ie: 802.11u vehicular (6b03000a01) + Apple CarPlay (00:A0:40, flags=0x0021(5G), mfg=Hyundai.*ie_ioctl=ok)' "$LOG" || fail "missing carplay_ie ie_ioctl=ok log: $(cat "$LOG")"

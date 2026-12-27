@@ -141,19 +141,19 @@ wl() { for _a in "$@"; do echo "wlcmd $_a" >> "$TMP/calls"; done; }
 ampdu_lowlat_wanted() { return 0; }; ampdu_txaggr_off_wanted() { return 0; }; ampdu_tid_off_wanted() { return 1; }
 cpie_wanted() { return 0; }; chanim_wanted() { return 0; }; on_5g() { return 0; }
 carplay_ie_meta() { _cp_mfg=Hyundai; _cp_model=Elantra; echo meta >> "$TMP/calls"; }
-carplay_ie_subtlvs() { echo built >> "$TMP/calls"; echo 00020021aa; }
+carplay_ie_subtlvs() { echo built >> "$TMP/calls"; echo 0000020021aa; }
 iw() { case "$*" in *get*) echo "iw get" >> "$TMP/calls" ;; esac; }
-_ve_is5=1; _ves=6b03000a01dd0800a04000020021bb
+_ve_is5=1; _ves=6b03000a01dd0900a0400000020021bb
 : > "$TMP/calls"; power_save_off; chanim_apply
-grep -q '^wlcmd add_ie 0 00a040 00020021bb$' "$TMP/calls" || fail "the element of the beacon is not reused: $(cat "$TMP/calls")"
-grep -q '^wlcmd add_ie 1 00a040 00020021bb$' "$TMP/calls" || fail "probe resp IE missing: $(cat "$TMP/calls")"
-grep -q '^wlcmd add_ie 2 00a040 00020021bb$' "$TMP/calls" || fail "assoc resp IE missing: $(cat "$TMP/calls")"
+grep -q '^wlcmd add_ie 0 00a040 0000020021bb$' "$TMP/calls" || fail "the element of the beacon is not reused: $(cat "$TMP/calls")"
+grep -q '^wlcmd add_ie 1 00a040 0000020021bb$' "$TMP/calls" || fail "probe resp IE missing: $(cat "$TMP/calls")"
+grep -q '^wlcmd add_ie 2 00a040 0000020021bb$' "$TMP/calls" || fail "assoc resp IE missing: $(cat "$TMP/calls")"
 grep -q '^wl chanim_mode 0$' "$TMP/calls" || fail "channel mitigation not turned off"
 ! grep -E '^(built|meta|iw get|wl chanspec|wl chanim_mode)$' "$TMP/calls" || fail "work for the log before ap.ready"
 : > "$TMP/calls"; radio_report
-grep -q '^meta$' "$TMP/calls" && grep -q '^wl chanspec$' "$TMP/calls" && grep -q 'carplay_ie: .*len=8, ie_ioctl=ok)' "$LOG" || fail "radio_report: $(cat "$TMP/calls")"
+grep -q '^meta$' "$TMP/calls" && grep -q '^wl chanspec$' "$TMP/calls" && grep -q 'carplay_ie: .*len=9, ie_ioctl=ok)' "$LOG" || fail "radio_report: $(cat "$TMP/calls")"
 _ve_is5=0; : > "$TMP/calls"; chanim_apply
-grep -q '^wlcmd add_ie 0 00a040 00020021aa$' "$TMP/calls" || fail "element for the other band reused"
+grep -q '^wlcmd add_ie 0 00a040 0000020021aa$' "$TMP/calls" || fail "element for the other band reused"
 _ve_is5=1; _ves=6b03000a01; : > "$TMP/calls"; chanim_apply
 grep -q '^built$' "$TMP/calls" || fail "no CarPlay element in the beacon, and none built"
 

@@ -648,7 +648,9 @@ carplay_ie_subtlvs(){   # carplay_ie_subtlvs <is_5g: 1|0>
   cpie_wanted || return 0
   if [ "${1:-0}" = "1" ]; then _cp_fl="0021"; else _cp_fl="0022"; fi
   carplay_ie_meta
-  _cp_out="0002${_cp_fl}"
+  # Leading 00 = Apple CarPlay OUI Type (0x00) immediately after OUI 00:A0:40, followed by
+  # sub-TLV 00 len 02 flags (0x0021=5G / 0x0022=2.4G), matching OEM connmand::wifi_apply_carplay (#34).
+  _cp_out="000002${_cp_fl}"
   _h=$(cpie_str_hex "$_cp_dev"); [ -n "$_h" ] && _cp_out="${_cp_out}$(printf '01%02x%s' "$(( ${#_h} / 2 ))" "$_h")"
   _h=$(cpie_str_hex "$_cp_mfg"); [ -n "$_h" ] && _cp_out="${_cp_out}$(printf '02%02x%s' "$(( ${#_h} / 2 ))" "$_h")"
   _h=$(cpie_str_hex "$_cp_model"); [ -n "$_h" ] && _cp_out="${_cp_out}$(printf '03%02x%s' "$(( ${#_h} / 2 ))" "$_h")"
@@ -970,10 +972,10 @@ chanim_apply(){
   fi
   if [ -n "$_cp_sub" ]; then
     _cp_len=$(( 3 + ${#_cp_sub} / 2 ))
-    # Inject 00:A0:40 via LG's exact OEM bcmdhd.ko kernel path (SIOCDEVPRIVATE+1 "add_ie <0|1|2>
-    # 00a040 <subtlvs>" -> wl_android_add_vendor_ie -> wldev_iovar_setbuf("ie", ...)) for Beacon (0),
-    # ProbeResp (1), and AssocResp (2) in one socket/fork; bcmdhd's wl_cfg80211_set_ies ignores
-    # beacon->beacon_ies and never sets AssocResp, while /usr/sbin/wl add_ie uses "vndr_ie" (#34).
+    # Inject 00:A0:40:00 via LG's exact OEM bcmdhd.ko kernel path (SIOCDEVPRIVATE+1 "add_ie <0|1|2>
+    # 00a040 <oui_type+subtlvs>" -> wl_android_add_vendor_ie -> wldev_iovar_setbuf("vndr_ie", ...))
+    # for Beacon (0), ProbeResp (1), and AssocResp (2) in one socket/fork; bcmdhd's
+    # wl_cfg80211_set_ies ignores beacon->beacon_ies and never sets AssocResp (#34).
     if _cp_ie_out=$(wl --batch \
       "?SETROAMMODE 1" \
       "?del_ie 0 00a040 $_cp_sub" "add_ie 0 00a040 $_cp_sub" \
