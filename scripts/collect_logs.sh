@@ -336,7 +336,7 @@ addio_version() {
 # NB: never use `awk -v`: Gen5W_L glibc-2.25 /bin/busybox awk 1.23.2 aborts with `free(): invalid pointer`.
 FLIGHT_DIR="${COLLECT_FLIGHT_DIR:-/tmp/flight_watch}"
 start_times() {
-	LC_ALL=C ST_LD="$LOG_DATA" ST_FW="$FLIGHT_DIR" ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
+	LC_ALL=C ST_LD="$LOG_DATA" ST_IQ="${COLLECT_IQ_DIR:-/rw_data/ioniqapp}" ST_FW="$FLIGHT_DIR" ST_OM="$RW_OM" ST_RUN="$RUN_DIR" ST_NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" awk '
 	function first(b, k, t) { if (!((b, k) in M) || t < M[b, k]) M[b, k] = t }
 	function session(b, t, kind) {
 		if (!((b, "session") in M) || t < M[b, "session"]) { M[b, "session"] = t; K[b] = kind }
@@ -365,23 +365,70 @@ start_times() {
 	}
 	# ApplicationManager notes each app that ended: "... a_nSigNum[15] a_strName[AppNavi] ... time (2026-12-27)13:57:02.141"
 	# The power-on that a line of ApplicationManager with "(2026-12-27)13:57:02" belongs to; its age goes to AGE.
-	function boot_at(l,    d, t, o, b, w, s, best) {
+	function boot_at(l,    d, t, o, b, s, best) {
 		match(l, /\(20[0-9-]+\)/); d = substr(l, RSTART + 1, 10); t = secs(substr(l, RSTART + 12, 8))
 		best = -1; b = ""
 		for (o = 1; o <= on && o <= 10; o++) {	# the last power-on before it, on the same day
-			w = heading(ORDER[o]); s = wrap(t - CK[ORDER[o]])
-			if (index(w, " " d " ") && t >= s && s <= LT[ORDER[o]] + 60 && (best < 0 || s < best)) { best = s; b = ORDER[o] }
+			if (!(o in HD)) HD[o] = heading(ORDER[o])
+			s = wrap(t - CK[ORDER[o]])
+			if (index(HD[o], " " d " ") && t >= s && s <= LT[ORDER[o]] + 60 && (best < 0 || s < best)) { best = s; b = ORDER[o] }
 		}
 		AGE = best
 		return b
 	}
 	# CarPlay (110) was wanted in front, but had no picture after 10 s: "rollbackTransition [1][11][110] ... (2026-12-27)19:18:27.994"
-	function rolled(l,    b) {
+	function rolled(l,    b, k) {
 		if (l !~ /rollbackTransition \[1\]\[[0-9]+\]\[11[01]\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
 		b = boot_at(l)
 		if (AGE < 0) return
 		if (!RB[b]++ || AGE < RF[b]) RF[b] = AGE
 		if (AGE > RL[b]) RL[b] = AGE
+		# the same request given up again and again is one line
+		if ((k = GI[b]) && GR[b] == QR[b]) { GN2[b, k]++; GE[b, k] = AGE }
+		else { event(b, AGE, "no picture within 10 s, the car gave up"); GI[b] = EC[b]; GR[b] = QR[b] }
+		GT2[b] = AGE
+	}
+	# What happened with the screen, in order: from ApplicationManager, the shim and the taps that IONIQ Tools notes.
+	function event(b, t, x) { EV[b, ++EC[b]] = t; EX[b, EC[b]] = x }
+	# "requestShow AppId[APP_CARPLAY][110] reason[316] display[1] ... (2026-12-27)19:18:18.062"
+	function wanted(l,    b, app, id, r) {
+		if (l !~ /requestShow AppId\[[A-Z0-9_]+\]\[[0-9]+\] reason\[[0-9]+\] display\[1\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
+		b = boot_at(l)
+		if (AGE < 0) return
+		app = l; sub(/^.*AppId\[/, "", app); id = app; sub(/\].*/, "", app); sub(/^[^[]*\[/, "", id); id += 0
+		r = l; sub(/^.*reason\[/, "", r); r += 0
+		QR[b] = id "/" r
+		if (GI[b] && GR[b] == QR[b] && AGE - GT2[b] < 2) return	# asked again right after giving up
+		GI[b] = 0
+		event(b, AGE, "the car wants " (id == 110 ? "CarPlay" : id == 111 ? "Android Auto" : id == 11 ? "Home" : app) " in front, reason " r "" (r == 41 || r == 42 ? " (as from its tile)" : r == 316 ? " (star button)" : ""))
+	}
+	function tapped(l,    b) {	# "(2026-12-27)19:18:30 tap 9"
+		if (l !~ /^\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9] tap [89]$/) return
+		b = boot_at(l)
+		if (AGE >= 0) event(b, AGE, "tap on the " (l ~ /8$/ ? "Android Auto" : "CarPlay") " tile, but Home stayed")
+	}
+	function screen_line(b, t, m, l) {
+		if (m ~ /^screen: now with the (phone|car|nobody)$/) event(b, t, "the screen is now with the " substr(m, 22))
+		else if (m ~ /^screen: the car (takes|gives up|borrows|gives back) the screen/) { sub(/ \(.*/, "", m); event(b, t, substr(m, 9)) }
+		else if (m ~ /^screen: the car asks the phone for its picture/) event(b, t, "the car asks the phone for its picture")
+		else if (m ~ /^screen watch: the car has waited/) event(b, t, "addioCable asks the phone for its picture" (index(l, "AppProjection did not ask") ? ", because the car did not" : ", because no answer came"))
+		else if (m ~ /^picture: first video/) event(b, t, "first video from the phone")
+	}
+	function events_of(b,    i, j, k, n, line) {
+		n = EC[b]
+		for (i = 1; i <= n; i++) {	# in order of time; events of one source are in order already
+			for (j = i - 1; j >= 1 && EV[b, SO[j]] > EV[b, i]; j--) SO[j + 1] = SO[j]
+			SO[j + 1] = i
+		}
+		for (i = 1; i <= n; i++) {	# the first 20 and the last 40
+			if (n > 60 && i > 20 && i <= n - 40) {
+				if (i == 21) print "          ... " n - 60 " more, see AppManager_info.txt and cpaac-run.log in the archive"
+				continue
+			}
+			k = SO[i]; line = sprintf("%8.1f  ", EV[b, k]) EX[b, k]
+			if (GN2[b, k]) line = line sprintf(", asked again and gave up %d more times until %.0f s", GN2[b, k], GE[b, k])
+			print line
+		}
 	}
 	function ended(l,    b, best, name, sig, k) {
 		if (l !~ /a_nSigNum\[[0-9]+\] a_strName\[[A-Za-z0-9_]+\].*\(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return
@@ -563,6 +610,7 @@ start_times() {
 				if (index(l, "CarPlay Ultra is off")) UR[cur] = t
 				ua = 0
 			}
+			if (m ~ /^(screen|screen watch|picture): /) screen_line(cur, t, m, l)
 			if (t > 900) continue
 			if (m ~ /^session command "startSession"/) session(cur, t, "CarPlay")
 			else if (m ~ /^stream: [0-9]+ packets/) first(cur, "audio", t)
@@ -632,7 +680,10 @@ start_times() {
 		while (n++ < 5000 && (getline s < f) > 0) ended(s)
 		close(f)
 		f = ENVIRON["ST_LD"] "/backtrace/AppManager_info.txt"; n = 0
-		while (n++ < 20000 && (getline s < f) > 0) if (index(s, "rollbackTransition [1][")) rolled(s)
+		while (n++ < 20000 && (getline s < f) > 0) if (index(s, "rollbackTransition [1][")) rolled(s); else if (index(s, "requestShow AppId[")) wanted(s)
+		close(f)
+		f = ENVIRON["ST_IQ"] "/logs/carplay-taps.log"; n = 0
+		while (n++ < 2000 && (getline s < f) > 0) tapped(s)
 		close(f)
 
 		# The filter for the cluster has a log of its own, started anew at each boot. Only when addioCable starts
@@ -710,6 +761,11 @@ start_times() {
 		print "- = not in the logs, or later than 15 minutes. picture = first video from the phone (not yet"
 		print "drawn), audio = first sound played over CarPlay; for earlier boots only the flight recorder saves them."
 		print "phone connected by itself = the car had not dialled it yet, for example because it came later."
+		print ""
+
+		print "== CarPlay requests in order (seconds since power-on, newest boot first) =="
+		for (o = n = 0; o++ < on && o <= 10;) if (EC[ORDER[o]]) { n++; print "start " substr(heading(ORDER[o]), 6); events_of(ORDER[o]) }
+		if (!n) print "none in the logs"
 		print ""
 
 		print "== Drives (newest first) =="
@@ -1244,9 +1300,11 @@ redact_bg "$RUN_DIR/cpaac-prev.log" "$STAGE/logs/cpaac-prev.log" 262144
 redact_bg "$RUN_DIR/cpaac-ultra.log" "$STAGE/logs/cpaac-ultra.log" 262144
 redact_bg "$RUN_DIR/iap2vs.log" "$STAGE/logs/iap2vs.log" 262144
 redact_bg "$RUN_DIR/hud-shim.log" "$STAGE/logs/hud-shim.log" 262144
-for _btf in aprojection_backtrace.txt AppManager_deregister.txt AppManager_backtrace.txt; do
+for _btf in aprojection_backtrace.txt AppManager_deregister.txt AppManager_backtrace.txt AppManager_info.txt; do
 	if [ -f "$LOG_DATA/backtrace/$_btf" ]; then
-		tail -c 65536 "$LOG_DATA/backtrace/$_btf" 2>/dev/null | tr -cd '\11\12\15\40-\176' | redact_stream > "$STAGE/logs/$_btf"
+		# AppManager_info.txt has the screen requests of several days; one drive can fill 64 KB
+		_btn=65536; [ "$_btf" = AppManager_info.txt ] && _btn=393216
+		tail -c "$_btn" "$LOG_DATA/backtrace/$_btf" 2>/dev/null | tr -cd '\11\12\15\40-\176' | redact_stream > "$STAGE/logs/$_btf"
 	fi
 done
 if [ -f "$RUN_DIR/iap2-chanmon.log" ]; then

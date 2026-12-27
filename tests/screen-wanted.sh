@@ -1,7 +1,7 @@
 #!/bin/sh
-# tests/screen-wanted.sh - when ApplicationManager waits for CarPlay and AppProjection never asks the phone for
-# the screen, the shim asks: once per request, 3 times at most, and not when something else is wanted, the stock
-# app has asked itself, the camera has the screen or the session is wired.
+# tests/screen-wanted.sh - when ApplicationManager waits for CarPlay and the phone has not got the screen, the
+# shim asks for it: from the custom button, the tile, after a missed answer and in a loop of the car, but
+# without making a loop of its own (#74), and not for another app, a camera or a wired session.
 # Runs the shipped code of vendor/cpaac.c on log lines from a car (CN7, 260820).
 # Usage: tests/screen-wanted.sh [cpaac.c]
 set -eu
@@ -14,7 +14,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 
 {
-	awk '/^#define NOREQUI_TAKE_FLAG/ { on = 1 } /^EXPORT int32_t _Z30/ { exit } on { print }' "$SRC"
+	awk '/^#define NOREQUI_TAKE_FLAG/ { on = 1 } /^\/\* ---- the screen that nobody/ { exit } on { print }' "$SRC"
 	awk '/^\/\* ---- the screen that nobody asked the phone for ----/ { on = 1 } /^\/\* ---- end of the screen that nobody/ { exit } on { print }' "$SRC"
 } > "$TMP/code.inc"
 for w in 'poll_screen_wanted(' 'cpaac_reset_screen_take_state(' 'CpFrameworkModeChanges'; do
@@ -31,7 +31,12 @@ cat > "$TMP/t.c" <<'E2'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+#ifndef CLOCK_BOOTTIME
+#define CLOCK_BOOTTIME CLOCK_MONOTONIC
+#endif
+#define fsetxattr(...) 0
 #define CPAAC_RUNDIR "."
 #define APPMGR_LOG "am.log"
 static double clk = 1e6;
@@ -43,6 +48,9 @@ static pthread_mutex_t g_sess_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *g_cp_priv, *g_session;
 static int wireless = 1, off;
 static int disabled(void) { return off; }
+#define ERR_PARAM -1
+#define EXPORT
+#define maybe_schedule_resize_reconnect(...) ((void)0)
 static int session_is_wireless(void *s) { (void)s; return wireless; }
 static int cms, uis, untake, audio, gets_screen;
 static unsigned char priv[0x300];
@@ -54,12 +62,26 @@ static void *next(const char *n) { return strstr(n, "ChangeModes") ? (void *)fak
 #include "code.inc"
 
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s (asked %d/%d)\n", m, cms, uis); exit(1); } } while (0)
-#define ROLL "LWP[4388]: XXXXXXXXX ResponseHandler::rollbackTransition [1][11][110] XXXXXXXXXXXX | (2026-12-27)19:18:27.994 \n"
-#define SHOW(app, id) "LWP[4388]: requestShow AppId[" app "][" id "] reason[316] display[1] AvMode[76] Command[0] Temoral[0] UsingReturn[1] | (2026-12-27)19:18:18.062 \n"
-#define CP SHOW("APP_CARPLAY", "110")
-static void add(const char *s) { FILE *f = fopen("am.log", "a"); fputs(s, f); fclose(f); }
-static void run(int s) { while (s--) { clk += 1000; poll_screen_wanted(); } }
-static void fresh(void) { run(12); cms = uis = 0; CUR = 2; BORROW = 0; g_session = &wireless; wireless = 1; clk += 60000; cpaac_reset_screen_take_state(); }
+#define ROLL "LWP[4388]: XXXXXXXXX ResponseHandler::rollbackTransition [1][11][110] XXXXXXXXXXXX | (2026-12-27)@ \n"
+#define SHOW(app, id, r) "LWP[4388]: requestShow AppId[" app "][" id "] reason[" r "] display[1] AvMode[76] Command[0] Temoral[0] UsingReturn[1] | (2026-12-27)@ \n"
+#define CP SHOW("APP_CARPLAY", "110", "316")
+#define TILE SHOW("APP_CARPLAY", "110", "41")
+#define HOME SHOW("APP_HOME", "11", "30")
+#define request_ui() _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(priv, "")
+static void add(const char *s)	/* @ = the time now */
+{
+	FILE *f = fopen("am.log", "a");
+	long ms = (long)clk % 86400000L;
+	for (; *s; s++)
+		if (*s == '@') fprintf(f, "%02ld:%02ld:%02ld.%03ld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+		else fputc(*s, f);
+	fclose(f);
+}
+static int phase(void) { int p = 0; FILE *f = fopen("cpaac.opening", "r"); if (f) { if (fscanf(f, "%d", &p) != 1) p = -1; fclose(f); } return p; }
+static void run(double s) { for (; s > 0; s -= 0.25) { clk += 250; poll_screen_wanted(); } }
+static void fresh(void) { add(HOME); run(12); clk += 60000; run(1); cms = uis = 0; gets_screen = 0; CUR = 2; BORROW = 0; g_session = &wireless; wireless = 1; cpaac_reset_screen_take_state(); }
+/* a tap on the tile, as AppProjection handles it */
+static void tap(void) { add(TILE); request_ui(); }
 
 int main(void)
 {
@@ -67,56 +89,110 @@ int main(void)
 	CUR = 2, g_session = &wireless, g_cp_priv = priv;
 
 	run(3);
-	CHECK(logs == 1 && strstr(last, "cannot open"), "no log yet: one line, not one per second");
-
-	add(CP);
-	run(5);
+	CHECK(logs == 1 && strstr(last, "cannot open"), "no log yet: one line, not one per poll");
+	add(CP); run(5);
 	CHECK(cms == 0, "a request from before the start was used");
 
-	/* the car: a request, nothing asked, rollback and a new request every 10 s */
-	gets_screen = 1;
-	add(CP);
-	run(1);
-	CHECK(cms == 0, "asked at once, without giving the stock app its time");
-	run(2);
-	CHECK(cms == 1 && uis == 1 && untake == 2 && audio == 0, "the phone was not asked for the screen");
-	CHECK(CUR == 1, "screen");
-	run(3);
-	CHECK(cms == 1, "asked again for the same request");
+	/* the custom button: AppProjection does not ask */
+	fresh(); gets_screen = 1;
+	add(CP); run(0.5);
+	CHECK(cms == 0, "asked at once, without giving AppProjection its time");
+	run(0.75);
+	CHECK(cms == 1 && uis == 1 && untake == 2 && audio == 0 && CUR == 1, "the phone was not asked for the screen");
+	run(8);
+	CHECK(cms == 1, "asked again although the phone has the screen");
 
-	/* a phone that does not take the screen: 3 times, then left alone (#74) */
-	gets_screen = 0;
+	/* the phone misses the first one: once more in the same request, not a third time */
+	fresh(); add(CP); run(3);
+	CHECK(cms == 1, "the second try came too early");
+	run(3); CHECK(cms == 2 && uis == 2, "no second try");
+	run(3); CHECK(cms == 2, "a third try");
+
+	/* the car goes on by itself and nothing helps: requests 1, 2, 3, 6, 9, twice each */
 	fresh();
-	for (int i = 0; i < 8; i++) { add(ROLL CP); run(10); }
-	CHECK(cms == 3 && uis == 3, "the limit of 3");
-	CUR = 1; run(1); CUR = 2;
-	add(CP); run(4);
-	CHECK(cms == 4, "the limit does not end when the phone had the screen");
+	for (int i = 0; i < 10; i++) { add(i ? ROLL CP : CP); run(10); if (i == 4) CHECK(cms == 6, "requests 1 to 5"); }
+	CHECK(cms == 10 && uis == 10, "requests 6 to 10");
+	/* and then the driver tries again: a new chain */
+	add(ROLL); run(5); add(CP); run(3);
+	CHECK(cms == 11, "the limit is still on for a new press");
 
-	fresh(); add(CP); run(1); add(SHOW("APP_HOME", "11")); run(4);
-	CHECK(cms == 0, "the driver went Home");
-	fresh(); add(CP); run(1); add(ROLL); run(4);
-	CHECK(cms == 0, "rolled back and not wanted again");
-	fresh(); add(SHOW("APP_CAMERA", "12")); run(4);
-	CHECK(cms == 0, "camera");
-	fresh(); BORROW = 1; add(CP); run(4);
-	CHECK(cms == 0, "the camera has borrowed the screen");
-	fresh(); wireless = 0; add(CP); run(4);
-	CHECK(cms == 0, "wired session");
+	/* #74: a locked phone, where each Untake makes the car want CarPlay again. It has to end by itself. */
+	fresh();
+	int n = 0;
+	for (int was = -1; n < 20 && cms != was; n++) { was = cms; add(n ? ROLL CP : CP); run(10); }
+	CHECK(n == 4, "button: the loop that we cause does not end after 3 requests");
+	fresh(); tap(); n = 1;
+	for (int was = 0; n < 20; n++) { run(10); if (cms == was) break; was = cms; add(ROLL); request_ui(); add(CP); }
+	CHECK(n <= 3, "tile: the loop that we cause does not end");
+
+	/* a tap on the tile */
+	fresh(); gets_screen = 1; tap(); run(9);
+	CHECK(cms == 1 && uis == 1, "a good tap needs no help");
+	fresh(); tap(); run(3);
+	CHECK(cms == 1 && uis == 1, "the phone had no time to answer the tap");
+	run(3); CHECK(cms == 2 && uis == 2, "no second try after a tap");
+	run(4); add(ROLL); request_ui();
+	CHECK(cms == 2, "the RequestUI after a rollback was promoted (#74)");
+	run(3); tap(); CHECK(cms == 3, "the next tap was ignored");
+	run(2); request_ui(); CHECK(cms == 4, "a quick second tap was ignored");
+	clk += 300; request_ui(); CHECK(cms == 4, "one tap counted twice");
+	/* our own try, then the rollback of a request that AppProjection had not asked for, long after the last tap */
+	fresh(); tap(); add(HOME); run(60); cms = 0;
+	add(CP); run(10); CHECK(cms == 2, "button after a tap"); add(ROLL); request_ui();
+	CHECK(cms == 2, "promoted at the rollback of the button's request");
+	fresh(); add(CP); run(10); cms = 0; add(ROLL); request_ui();
+	CHECK(cms == 0, "promoted at the first rollback of a session");
+	/* the request log cannot be read: only the old rule of 15 s */
+	fresh(); g_want_seen_ms = 0; request_ui(); clk += 5000; request_ui(); clk += 10050; request_ui();
+	CHECK(cms == 1, "without the log: promoted too early");
+	clk += 15000; request_ui(); CHECK(cms == 2, "without the log: 15 s");
+
+	/* the phone has the screen, but no picture came: RequestUI alone */
+	fresh(); CUR = 1; add(CP); run(9); CHECK(uis == 0, "asked although the phone has the screen");
+	run(1); add(ROLL CP); run(2);
+	CHECK(uis == 1 && cms == 0, "no picture: the phone was not asked again");
+
+	fresh(); add(CP); run(0.5); add(HOME); run(4); CHECK(cms == 0, "the driver went Home");
+	fresh(); add(CP); run(0.5); add(ROLL); run(4); CHECK(cms == 0, "rolled back and not wanted again");
+	fresh(); add(SHOW("APP_CAMERA", "12", "800")); run(4); CHECK(cms == 0, "camera");
+	fresh(); add(SHOW("APP_ANDROIDAUTO", "111", "42")); run(4); CHECK(cms == 0, "Android Auto");
+	fresh(); BORROW = 1; add(CP); run(4); CHECK(cms == 0, "the camera has borrowed the screen");
+	BORROW = 0; run(1); CHECK(cms == 1, "the camera gave the screen back");
+	fresh(); wireless = 0; add(CP); run(4); CHECK(cms == 0, "wired session");
 	fresh(); g_session = NULL; add(CP); run(3); CHECK(cms == 0, "no session");
-	g_session = &wireless; run(1);
-	CHECK(cms == 1, "the session came a moment later");
-	fresh(); add(CP); g_last_untake_or_requi_ms = clk + 400; run(4);
-	CHECK(cms == 0, "the stock app has asked itself (a tap on the tile)");
-	fresh(); off = 1; add(CP); run(4); off = 0;
-	CHECK(cms == 0, "shim switched off");
+	g_session = &wireless; run(1); CHECK(cms == 1, "the session came a moment later");
+	fresh(); off = 1; add(CP); run(4); off = 0; CHECK(cms == 0, "shim switched off");
 
-	/* a line written in two parts, and a log that starts again */
-	fresh(); add("LWP[4388]: requestShow AppId[APP_CARPLAY][11"); run(3);
+	/* tapped again half a second after the car gave up: a new try, not a leftover of the last one */
+	fresh(); tap(); run(10); add(ROLL); request_ui(); run(0.5); cms = 0; tap(); run(1.25);
+	CHECK(cms == 1, "the tap right after a rollback got no help");
+	/* the button before the phone is there: the car's requests until then do not count */
+	fresh(); g_session = NULL;
+	for (int i = 0; i < 4; i++) { add(i ? ROLL CP : CP); run(10); }
+	add(ROLL CP); run(2); CHECK(cms == 0, "asked without a phone");
+	g_session = &wireless; run(1); CHECK(cms == 1, "not asked as soon as the phone was there");
+	/* the car took the screen back: not asked over the driver's choice */
+	fresh(); gets_screen = 1; add(CP); run(2); CHECK(cms == 1, "asked"); CUR = 2; run(7);
+	CHECK(cms == 1, "asked again although the phone had the screen");
+	/* AppProjection calls RequestUI at each rollback: no Untake from it, and ours go on */
+	fresh();
+	for (int i = 0; i < 4; i++) { if (i) { add(ROLL); request_ui(); } add(CP); run(10); }
+	CHECK(cms == 6, "the RequestUI at a rollback was taken for an answer");
+
+	/* what the driver is told */
+	fresh(); CHECK(phase() == 0, "told something without a request");
+	add(CP); run(0.5); CHECK(phase() == 1, "not told that CarPlay opens");
+	run(9.5); add(ROLL); run(1); CHECK(phase() == 2, "not told that the phone did not answer");
+	run(9); CHECK(phase() == 0, "told for too long");
+	add(CP); run(1); CHECK(phase() == 1, "new try"); add(HOME); run(0.5); CHECK(phase() == 0, "the driver went Home");
+
+	/* a line with a NUL, one written in two parts, and a log that starts again */
+	fresh(); { FILE *f = fopen("am.log", "a"); fwrite("x\0y\n", 1, 4, f); fclose(f); }
+	add("LWP[4388]: requestShow AppId[APP_CARPLAY][11"); run(3);
 	CHECK(cms == 0, "half a line");
-	add("0] reason[316] display[1] AvMode[76]\n"); run(3);
+	add("0] reason[316] display[1] AvMode[76]\n"); run(1.5);
 	CHECK(cms == 1, "the second half");
-	fresh(); fclose(fopen("am.log", "w")); run(1); add(CP); run(3);
+	fresh(); fclose(fopen("am.log", "w")); run(1); add(CP); run(1.5);
 	CHECK(cms == 1, "new log file");
 	puts("PASS");
 	return 0;

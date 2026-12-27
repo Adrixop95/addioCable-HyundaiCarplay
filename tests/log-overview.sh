@@ -205,6 +205,39 @@ back(){ echo "LWP[4388]: XXXXXXXXX ResponseHandler::rollbackTransition [1][11][$
 overview; problems 1
 has '- 2026-12-26 10:00  the car could not show CarPlay / Android Auto 3 times, at 60 s to 360 s after power-on: no picture came within 10 s, and the screen went back'
 
+# The same with everything around it, in order: requests of the car, taps, and what the shim did and saw.
+show(){ echo "LWP[4388]: requestShow AppId[$1][$2] reason[$3] display[1] AvMode[76] Command[0] Temoral[0] | (2026-12-26)$4.062 "; }
+mkdir -p "$tmp/iq/logs"
+{
+  show APP_HOME 11 12 10:00:50; show APP_CARPLAY 110 316 10:01:00; back 110 2026-12-26 10:01:10; show APP_CARPLAY 110 316 10:01:10
+  back 110 2026-12-26 10:01:20; show APP_CARPLAY 110 316 10:01:20; back 110 2026-12-26 10:01:30; show APP_CARPLAY 110 41 10:02:00
+  echo 'requestShow AppId[APP_X][1] reason[1] display[2] | (2026-12-26)10:02:01.000'; echo 'requestShow AppId['
+} > "$tmp/ld/backtrace/AppManager_info.txt"
+{ echo '(2026-12-26)10:01:15 tap 9'; echo '(2026-12-26)10:01:16 tap 9; x'; } > "$tmp/iq/logs/carplay-taps.log"
+cat > "$run/cpaac.log" <<'LOG'
+[  120.010] screen: the car asks the phone for its picture (the screen is with the car)
+[  124.200] screen watch: the car has waited 4.0 s for CarPlay, the phone did not answer AppProjection - asked the phone (request 1, try 1): Untake -> 0, RequestUI -> 0
+[  124.300] picture: first video from the phone, 0.1 s after its screen stream was set up
+[  124.500] screen: now with the phone
+LOG
+export COLLECT_IQ_DIR="$tmp/iq"; overview; unset COLLECT_IQ_DIR
+sed -n '/^== CarPlay requests in order/,/^$/p' "$tmp/out" > "$tmp/order"
+cat > "$tmp/want" <<'LOG'
+== CarPlay requests in order (seconds since power-on, newest boot first) ==
+start 2026-12-26 10:00
+    50.0  the car wants Home in front, reason 12
+    60.0  the car wants CarPlay in front, reason 316 (star button)
+    70.0  no picture within 10 s, the car gave up, asked again and gave up 2 more times until 90 s
+    75.0  tap on the CarPlay tile, but Home stayed
+   120.0  the car wants CarPlay in front, reason 41 (as from its tile)
+   120.0  the car asks the phone for its picture
+   124.2  addioCable asks the phone for its picture, because no answer came
+   124.3  first video from the phone
+   124.5  the screen is now with the phone
+
+LOG
+diff "$tmp/want" "$tmp/order" || fail "requests in order"
+
 # Nothing there, and damaged logs.
 new; overview; problems 0; has none
 head -c 20000 /dev/urandom > "$om/iap2bt.log"; cp "$om/iap2bt.log" "$run/cpaac.log"; cp "$om/iap2bt.log" "$fw/cpu-top.log"; cp "$om/iap2bt.log" "$om/flight-recorder.log"
