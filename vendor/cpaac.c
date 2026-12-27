@@ -2172,6 +2172,7 @@ static int uisync_promised(void *session)
 }
 static int g_tun_up = -1;
 static void *g_session;
+static unsigned g_session_no;	/* counts the wireless sessions, under g_sess_mu: a new one can have the address of the last */
 static int g_session_wireless;	/* set and cleared with g_session, under g_sess_mu; the audio path reads it without */
 static void *g_wired_session;	/* active wired USB session, guarded by g_sess_mu */
 static void *g_torn_session;
@@ -2474,6 +2475,7 @@ static int session_command(void *session, const void *cmd, const void *params, c
 		long cm_now = 0;
 		corners_cfg(&cm_now, NULL, NULL);
 		pthread_mutex_lock(&g_sess_mu);
+		if (g_session != session) g_session_no++;
 		g_session = session;
 		__atomic_store_n(&g_session_wireless, 1, __ATOMIC_RELEASE);
 		g_torn_session = NULL;
@@ -2503,6 +2505,7 @@ static int session_command(void *session, const void *cmd, const void *params, c
 	if (session && session == g_torn_session) {
 		torn = 1;
 	} else if (!g_session) {
+		if (g_session != session) g_session_no++;
 		g_session = session;
 		__atomic_store_n(&g_session_wireless, 1, __ATOMIC_RELEASE);
 	}
@@ -2935,6 +2938,7 @@ static struct {
 	double had;	/* when the phone was last seen with the screen, 0 = the driver has left CarPlay since */
 	double left;	/* when the driver opened something else during a session */
 	int linked;	/* a wireless session was there at the last look */
+	unsigned no;	/* and which one: had and left belong to it */
 	int meant;	/* we ended the session ourselves, for example for Android Auto; under g_sess_mu */
 } g_front;
 
@@ -3113,29 +3117,31 @@ static void want_tell(double now)
 
 /* Did the session end while the phone had the screen? Looked at twice a second, so the end is seen a little late:
  * the phone may give the screen back just before that, therefore 1.5 s. Not if the driver left CarPlay before. When
- * Home and the end of the session come between the same two looks nobody can tell, and it counts as broken off. */
+ * Home and the end of the session come between the same two looks nobody can tell, and it counts as broken off.
+ * A session can end and the next one start between two looks. That is the same end: the picture is gone. */
 static void lost_poll(double now)
 {
 	pthread_mutex_lock(&g_sess_mu);
 	int connected = g_session != NULL, meant = g_front.meant;
+	unsigned no = g_session_no;
 	g_front.meant = 0;
 	pthread_mutex_unlock(&g_sess_mu);
 	g_front.linked = connected;
 	if (meant) g_front.had = 0;
-	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
-	if (connected) {
-		if (priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1 &&
-		    (g_front.left <= 0 || now - g_front.left > LEFT_MS)) {
-			g_front.had = now;
-			g_front.left = 0;
-			g_lost_ms = 0;
-		}
-	} else if (g_front.had > 0) {
-		if (now - g_front.had <= 1500.0) {
+	if (!connected || no != g_front.no) {	/* the session of the last look has ended */
+		if (g_front.had > 0 && now - g_front.had <= 1500.0) {
 			g_lost_ms = now;
 			L("screen: the session ended while CarPlay was in front");
 		}
-		g_front.had = 0;
+		g_front.had = g_front.left = 0;
+		g_front.no = no;
+	}
+	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
+	if (connected && priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1 &&
+	    (g_front.left <= 0 || now - g_front.left > LEFT_MS)) {
+		g_front.had = now;
+		g_front.left = 0;
+		g_lost_ms = 0;
 	}
 	if (g_lost_ms > 0 && now - g_lost_ms > LOST_TOLD_MS) g_lost_ms = 0;
 }
