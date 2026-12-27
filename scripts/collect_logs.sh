@@ -505,6 +505,7 @@ start_times() {
 			if (t > 900) continue
 			if (m ~ /^session command "startSession"/) session(cur, t, "CarPlay")
 			else if (m ~ /^stream: [0-9]+ packets/) first(cur, "audio", t)
+			else if (m ~ /^picture: first video/) first(cur, "picture", t)
 		}
 		close(f)
 	}
@@ -611,10 +612,10 @@ start_times() {
 				for (i = 1; i <= SN[b]; i++) if (S[b, i] > M[b, "session"] + 2 && S[b, i] < M[b, "session"] + 60 && (!again || S[b, i] < again)) again = S[b, i]
 				line = line " (" K[b] (again ? sprintf(", again at %.1f", again) : "") ")"
 			}
-			print line "  audio " value(b, "audio") (b in V ? "  addioCable " V[b] : "")
+			print line "  picture " value(b, "picture") "  audio " value(b, "audio") (b in V ? "  addioCable " V[b] : "")
 		}
-		print "- = not in the logs, or later than 15 minutes. audio = first sound played over CarPlay; for earlier boots"
-		print "only the flight recorder saves it. The logs have no line for the first picture."
+		print "- = not in the logs, or later than 15 minutes. picture = first video from the phone (not yet"
+		print "drawn), audio = first sound played over CarPlay; for earlier boots only the flight recorder saves them."
 		print ""
 
 		print "== Drives (newest first) =="
