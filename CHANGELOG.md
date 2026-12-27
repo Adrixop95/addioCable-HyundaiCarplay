@@ -4,6 +4,34 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.65 — 2026-12-27 — Apple CarPlay Wi-Fi Beacon Alignment, USB Wi-Fi EV6 Cluster TBT Fix, Single Volume Bar in CarPlay Ultra, On-Screen USB Install Progress & Bundled `IONIQ Tools v2.8.35` (`#34`, `#115`–`#129`)
+
+- **Fixes Apple CarPlay Wi-Fi Beacon alignment to eliminate periodic ~75-second iPhone scan pauses (`#34`, `#115`, reported with logs by `@Fikatje`):**
+  - Disassembly of LG's factory Wi-Fi stack (`connmand::wifi_apply_carplay`) revealed a missing leading `0x00` Apple CarPlay OUI-Type byte immediately after `00:A0:40` in our SoftAP Vendor IE. Prepending `0x00` (`00 A0 40 00 00 02 00 21 ...`) matches the OEM CarPlay vehicular Beacon byte-for-byte so iOS recognizes the car's 5 GHz / 2.4 GHz hotspot as a native CarPlay network and stops periodic off-channel Wi-Fi scans.
+- **Fixes cluster Turn-by-Turn flickering on USB Wi-Fi Kia EV6 head units (`#129`, reported with logs by `@Blittz98`):**
+  - The early cluster TBT filter (`libhudshim.so` via `om-hudshim-early.service`) was previously bypassed on USB Wi-Fi installations, letting the factory navigation compass overwrite Google Maps / Apple Maps turn directions whenever turning corners. `libhudshim.so` now loads cleanly at early boot on USB Wi-Fi EV6 units too.
+- **Cleaner CarPlay Ultra experience (`#116`, `#117`, `#125`, contributed by `@Adrixop95`):**
+  - Shows a **single native Hyundai/Kia volume bar** in CarPlay Ultra instead of two overlapping volume overlays (`#125`).
+  - Automatically displays a clear on-screen prompt when switching Ultra display modes requires forgetting and re-pairing Bluetooth on your iPhone (`#117`).
+- **Faster cold-boot connection, USB install progress & richer diagnostics (`#118`–`#124`, `#126`–`#128`, contributed by `@Adrixop95`):**
+  - Displays a live **on-screen installation progress notice** in all 9 languages while the USB stick installs (`#124`), dials known phones sooner and retries stalled bring-ups cleanly (`#118`, `#121`), parallelizes network setup with radio tuning (`#122`), and remembers the real car model name across `"Soul"` placeholder boots (`#120`).
+  - Automatically redacts iPhone UDIDs from bug reports (`#119`), lowers log-collection CPU/I/O priority, cuts flight-watcher forks by ~60% (`#123`), logs first-video-frame timing and `TCP_INFO` telemetry (`#126`), lists crashed or system-stopped apps at the top of `00-overview.txt` (`#127`), and adds a host script to compare two bug reports (`#128`).
+- **Bundled [`IONIQ Tools v2.8.35`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.35) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Includes coordinated USB install progress pop-ups, latest UI & daemon fixes, and full 9-language support.
+
+<details>
+<summary>Technical details</summary>
+
+- `templates/iap2_bridge.sh.in`, `tests/carplay-ie.sh`, `tests/boot-ids.sh` (`#34`, `#115`, `0ccec8c`):
+  - Prepends Apple CarPlay OUI-Type `0x00` in `carplay_ie_subtlvs()` (`_cp_out="000002${_cp_fl}"`) matching `/usr/sbin/connmand::wifi_apply_carplay` (`0x31e21..0x3201b`) for both `ap_vendor_elements` (`6b03000a01dd<len>00a040000002...`) and `SIOCDEVPRIVATE+1` `add_ie <0|1|2> 00a040 000002...` (`bcmdhd.ko::wl_android_add_vendor_ie` `0x1375`). Verified `/usr/sbin/wpa_supplicant` (`0xa7e60`/`0xa9118`) lacks `interworking`/`venue_group`/`venue_type` config keywords, keeping `wpa_ap.conf` untouched.
+- `scripts/usb-projection.sh`, `templates/iap2_bridge.sh.in`, `tests/usb-startup.sh` (`#129`, `3e59e93`):
+  - Changes `usb_enter()` `hudshimearly|hudshimwait` from `exit 0` to `return 0` so `om-hudshim-early.service` binds `libhudshim.so` over `libdlt.so.2.17.0` before `micommanager_userspace` starts without touching `$USB_LOCK`, and calls `hudshim_up` (plus `hudshim.trial` reset) in both `USB_EARLY=1` `bootrun` and `usb_start()`.
+- `build/iap2-bridge/iap2vs.rs`, `vendor/cpaac.c`, `third_party/ioniq5-mods/iap2-bridge/src/main.rs`, `scripts/flight_watch.sh`, `scripts/collect_logs.sh`, `scripts/compare_reports.sh`, `usb-control/payload.sh`, `third_party/ioniqapp.env` (`#116`–`#128`):
+  - Omits `AudioVolume` from CarPlay Ultra VSPI when native OSD handles volume (`#125`), tracks promised `uiSync` streams + per-boot tmpfs guard on Ultra re-pair hint (`#117`), shortens known-phone silent bring-up timeout (`#118`, `#121`), runs `ap_net` alongside `chanim_apply` (`#122`), cuts `flight_watch.sh` forks (`639 -> 259`, `#123`), adds 9-language USB install progress pop-up (`#124`), logs first video frame + `TCP_INFO` (`#126`), redacts iPhone UDIDs (`#119`), reports crashed/stopped apps (`#127`) + host diff tool (`#128`), and pins `IONIQAPP_VERSION=v2.8.35` (`d7317cb895c3d03492c1f68f13d0f4d3132078f4`).
+</details>
+
+---
+
 ## v1.2.64 — 2026-12-27 — OEM Broadcom CarPlay Beacon Fix, Zero-Freeze Bluetooth Coexistence, Wired USB CarPlay Coexistence, Faster Cold Boot, Petrol Car Page & Bundled `IONIQ Tools v2.8.34` (`#34`, `#99`, `#102`–`#112`, `#114`, `#115`, `ioniqApp#30`, `ioniqApp#61`)
 
 - **Eliminates periodic 1–4 second Wireless CarPlay audio, call & screen freezes on 5 GHz (`#34`, `#115`, reported with logs by `@Fikatje` and `@tacjazo`):**
