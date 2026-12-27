@@ -497,6 +497,7 @@ start_times() {
 			if (t > 900) { late = 1; continue }
 			if (m ~ /^phone Bluetooth connected/) first(b, "seen", t0 + t)
 			else if (m ~ /^ConnectSPP\(/) { if (!met) first(b, "dialled", t0 + t) }	# later ones: after a drive
+			else if (m ~ /^starting iAP2 session #1 \(new connection on channel /) { if (!((b, "dialled") in M)) first(b, "came", t0 + t) }
 			else if (m ~ /^tunnel: CarPlay session started/) { met = 1; session(b, t0 + t, "CarPlay") }
 			else if (m ~ /^Android Auto wireless projection active/) { met = 1; session(b, t0 + t, "Android Auto") }
 		}
@@ -644,10 +645,11 @@ start_times() {
 				for (i = 1; i <= SN[b]; i++) if (S[b, i] > M[b, "session"] + 2 && S[b, i] < M[b, "session"] + 60 && (!again || S[b, i] < again)) again = S[b, i]
 				line = line " (" K[b] (again ? sprintf(", again at %.1f", again) : "") ")"
 			}
-			print line "  picture " value(b, "picture") "  audio " value(b, "audio") (b in V ? "  addioCable " V[b] : "")
+			print line "  picture " value(b, "picture") "  audio " value(b, "audio") ((b, "came") in M ? "  phone connected by itself " value(b, "came") : "") (b in V ? "  addioCable " V[b] : "")
 		}
 		print "- = not in the logs, or later than 15 minutes. picture = first video from the phone (not yet"
 		print "drawn), audio = first sound played over CarPlay; for earlier boots only the flight recorder saves them."
+		print "phone connected by itself = the car had not dialled it yet, for example because it came later."
 		print ""
 
 		print "== Drives (newest first) =="

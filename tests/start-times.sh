@@ -72,6 +72,17 @@ has 'boot 07:00  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth 16.6 
 has 'boot 06:00  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session 43.0 (Android Auto)  picture -  audio -'
 has 'boot 05:00  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth 16.7  phone dialled 29.2  session 32.6 (CarPlay, again at 39.0)  picture -  audio -'
 
+# The phone comes after the car gave up dialling, and connects by itself (addioCable #34). When the car dialled,
+# the channel that opens is its own.
+new
+boot_log 17:50 4100 > "$om/iap2-bridge-boot.log"; boot_log 16:00 4200 > "$h/prev-1/iap2-bridge-boot.log"
+came='starting iAP2 session #1 (new connection on channel 11)'
+printf '[    0.000] iap2bt 0.1.0 mode=run conf=x pid=4100 uid=0\n[   46.049] connect_early window (45 s) expired without active BT peer\n[   57.757] %s\n[   63.400] tunnel: CarPlay session started - iAP2 session T1 inside it\n' "$came" > "$om/iap2bt.log"
+{ bt_log 4200 | sed -n 1,3p; echo "[   16.500] $came"; echo '[   19.600] tunnel: CarPlay session started - iAP2 session T1 inside it'; } > "$h/prev-1/iap2bt.log"
+start_times; boots 2
+has 'boot 17:50  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth -  phone dialled -  session 76.4 (CarPlay)  picture -  audio -  phone connected by itself 70.8'
+has 'boot 16:00  bridge 6.5  driver 12.0  hotspot 20.2  phone on Bluetooth 16.7  phone dialled 29.2  session 32.6 (CarPlay)  picture -  audio -'
+
 # The clock jumps back an hour in the middle, and was never set in the boot before.
 new
 { boot_log 18:31 4100 | sed '$d'; echo "[17:31:47 up 47.00] came up: start at boot OK (trial reset)"; } > "$om/iap2-bridge-boot.log"
