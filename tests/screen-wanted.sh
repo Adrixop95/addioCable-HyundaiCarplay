@@ -46,6 +46,7 @@ static int logs;
 static void L(const char *f, ...) { va_list a; va_start(a, f); vsnprintf(last, sizeof last, f, a); va_end(a); logs++; puts(last); }
 static pthread_mutex_t g_sess_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *g_cp_priv, *g_session;
+static unsigned g_session_no;
 static int wireless = 1, off;
 static int disabled(void) { return off; }
 #define ERR_PARAM -1
@@ -60,6 +61,8 @@ static int32_t fake_cm(void *p, void *m) { (void)p; cms++; untake = *(int32_t *)
 static int32_t fake_ui(void *p, const char *u) { (void)p; uis += u && !*u; if (gets_screen) CUR = 1; return 0; }
 static void *next(const char *n) { return strstr(n, "ChangeModes") ? (void *)fake_cm : strstr(n, "RequestUI") ? (void *)fake_ui : NULL; }
 #include "code.inc"
+/* the next session starts, at the same address or another one */
+static void next_session(void *s) { g_session_no++; g_session = s; }
 
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s (asked %d/%d)\n", m, cms, uis); exit(1); } } while (0)
 #define ROLL "LWP[4388]: XXXXXXXXX ResponseHandler::rollbackTransition [1][11][110] XXXXXXXXXXXX | (2026-12-27)@ \n"
@@ -220,8 +223,30 @@ int main(void)
 	fresh(); add(CP); CUR = 1; run(5); add(SHOW("APP_CAMERA", "12", "800")); run(1); g_session = NULL; run(0.5);
 	CHECK(phase() == 3, "broke off behind the camera");
 	add(SHOW("APP_CAMERAFRONT", "25", "800")); run(1); CHECK(phase() == 3, "the camera ended it");
-	/* a new session replaces the old one, and we end one ourselves */
-	fresh(); add(CP); CUR = 1; run(5); { static int other; g_session = &other; } CUR = 2; run(3); CHECK(phase() == 0, "a new session took over");
+	/* the next session starts before anybody saw the end of this one: CarPlay is gone from the screen all the same */
+	static int other;
+	for (int same = 0; same < 2; same++) for (int ends = 0; ends < 2; ends++) {
+		void *b = same ? (void *)&wireless : (void *)&other;
+		fresh(); add(CP); CUR = 1; run(5); next_session(b); CUR = 2; run(0.5);
+		CHECK(phase() == 3, "replaced while CarPlay was in front");
+		if (ends) { g_session = NULL; run(1); CHECK(phase() == 3, "the new one ended too"); }
+		else { CUR = 1; run(0.5); CHECK(phase() == 0, "the new one has the screen"); }
+		fresh(); add(CP); CUR = 1; run(5); next_session(b); run(3); CHECK(phase() == 0, "replaced, and CarPlay stayed on the screen");
+		/* what the driver did in the old session says nothing about the new one, and the other way round */
+		fresh(); add(CP); CUR = 1; run(5); add(HOME); run(0.5); next_session(b); CUR = 2; run(0.5);
+		CHECK(phase() == 0, "left, then replaced"); if (ends) g_session = NULL; run(1); CHECK(phase() == 0, "left, replaced, ended");
+		for (int seen = 0; seen < 2; seen++) {
+			fresh(); add(CP); CUR = 1; run(5); add(HOME); CUR = 2; run(0.5);
+			if (seen) { g_session = NULL; run(0.5); }
+			next_session(b); CUR = 1; run(0.5); g_session = NULL; CUR = 2; run(0.5);
+			CHECK(phase() == 3, "the new session broke off soon after the old one was left");
+		}
+	}
+	/* one that comes and goes between two looks */
+	fresh(); add(CP); CUR = 1; run(5); next_session(&other); g_session = NULL; CUR = 2; run(0.5); CHECK(phase() == 3, "two ends at once");
+	fresh(); add(HOME); run(5); g_session = NULL; run(1); next_session(&other); g_session = NULL; run(1); CHECK(phase() == 0, "a short one that never had the screen");
+	/* we end one ourselves */
+	fresh(); add(CP); CUR = 1; run(5); g_front.meant = 1; next_session(&other); CUR = 2; run(2); CHECK(phase() == 0, "ended by us, and the next one is there");
 	fresh(); add(CP); CUR = 1; run(5); g_session = NULL; g_front.meant = 1; run(2); CHECK(phase() == 0, "ended by us");
 	g_session = &wireless; CUR = 1; run(1); g_session = NULL; run(1); CHECK(phase() == 3, "and the next one that breaks off");
 	fresh(); CUR = 1; run(1); g_session = NULL; CUR = 2; run(47); CHECK(phase() == 0, "told for too long that it broke off");
@@ -252,5 +277,7 @@ int main(void)
 E2
 $CC -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -o "$TMP/t" "$TMP/t.c" -lpthread
 (cd "$TMP" && ./t) > "$TMP/out" || { cat "$TMP/out"; exit 1; }
+# every place that takes a new session counts it
+[ "$(grep -c '^[[:space:]]*g_session = session;' "$SRC")" = "$(grep -c '^[[:space:]]*if (g_session != session) g_session_no++;' "$SRC")" ] || fail "a session that is not counted"
 grep -q '^PASS' "$TMP/out" || fail "test did not finish"
 echo "PASS: the phone is asked for the screen when the car waits for CarPlay and nobody has asked"
