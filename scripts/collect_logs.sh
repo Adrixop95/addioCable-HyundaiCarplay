@@ -1252,7 +1252,12 @@ if [ -f "$RW_OM/iap2/vs_listen" ] && [ -f "$RUN_DIR/cpaac.log" ]; then
 		| head -n 1500 | redact_stream > "$USB/collected/vehicle-state.log"
 fi
 # iap2vs: what the phone asked for and set, and the fixed answers
-[ -f "$RUN_DIR/iap2vs.log" ] && head -n 5000 "$RUN_DIR/iap2vs.log" 2>/dev/null | redact_stream > "$USB/collected/iap2vs.log"
+# (the start and the end: the first 5000 lines alone left out the last hour of a long drive)
+if [ -f "$RUN_DIR/iap2vs.log" ]; then
+	if [ "$(wc -l < "$RUN_DIR/iap2vs.log")" -le 5000 ]; then cat "$RUN_DIR/iap2vs.log"
+	else head -n 1500 "$RUN_DIR/iap2vs.log"; echo "[... cut ...]"; tail -n 3500 "$RUN_DIR/iap2vs.log"
+	fi 2>/dev/null | redact_stream > "$USB/collected/iap2vs.log"
+fi
 cp "$STAGE/01-summary.txt" "$USB/diag/system.txt" 2>/dev/null || true
 
 # Flush every large report, archive, collected file, and directory entry to USB NAND via fsync(2)

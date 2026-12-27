@@ -68,35 +68,52 @@ echo $$ > "$PIDF"
 chmod 644 "$PIDF" 2>/dev/null
 chsmack -a '*' "$PIDF" 2>/dev/null || true
 
-usb_mounts() {
-	awk '$2 ~ "^/media/usb" || $2 ~ "^/run/media" || $2 ~ "^/mnt/usb" { print $2 }' /proc/mounts 2>/dev/null
+# Everything the loop does every few seconds avoids starting processes: on this unit each one costs
+# milliseconds of a slow core, and the loop runs all through a drive.
+
+# rd <variable> <file>: the first line of a file, empty when it cannot be read
+rd() {
+	eval "$1="
+	[ -r "$2" ] && read -r "$1" < "$2"
+} 2>/dev/null
+
+# same_proc <pid> <name>...: does that process still run under one of the names? Saves a pidof, which
+# reads all of /proc.
+same_proc() {
+	[ -n "$1" ] || return 1
+	rd _sc "$PROC/$1/comm"; shift
+	for _sn in "$@"; do [ "$_sc" = "$_sn" ] && return 0; done
+	return 1
 }
+
+usb_mounts() {
+	while read -r _ _um _; do
+		case "$_um" in /media/usb*|/run/media*|/mnt/usb*) printf '%s\n' "$_um" ;; esac
+	done < "$PROC/mounts"
+} 2>/dev/null
 
 # Broadcom bcmdhd SoftAP returns -23 (BCME_UNSUPPORTED) on `iw dev wlan0 station dump` (#61).
 is_bcmdhd_ap() {
 	[ ! -d "$R/usb-wpa" ] && [ ! -f "$R/usb.active" ] && [ -d /sys/module/bcmdhd ]
 }
 
-count_est_tcp() {
-	# NB: never use `awk -v` (BusyBox 1.23.2 awk aborts with SIGABRT on -v).
-	# Pure in-shell /proc/net/tcp{,6} parse: 0 child forks per poll (#61).
-	_hex_port=$1
-	_cnt=0
-	for _tf in /proc/net/tcp /proc/net/tcp6; do
+# Established AirPlay (:7000) and Android Auto (:5288) connections from outside -> cur_tcp, cur_aa_tcp.
+# Pure in-shell /proc/net/tcp{,6} parse: 0 child forks per poll (#61).
+count_tcp() {
+	cur_tcp=0; cur_aa_tcp=0
+	for _tf in "$PROC/net/tcp" "$PROC/net/tcp6"; do
 		[ -r "$_tf" ] || continue
 		while read -r _sl _loc _rem _st _rest; do
 			[ "$_st" = "01" ] || continue
-			case "$_loc" in
-				*":$_hex_port") ;;
-				*) continue ;;
-			esac
 			case "$_rem" in
 				0100007F:*|0100007f:*|00000000000000000000000001000000:*) continue ;;
 			esac
-			_cnt=$((_cnt + 1))
+			case "$_loc" in
+				*:1B58) cur_tcp=$((cur_tcp + 1)) ;;
+				*:14A8) cur_aa_tcp=$((cur_aa_tcp + 1)) ;;
+			esac
 		done < "$_tf"
 	done
-	echo "$_cnt"
 }
 
 is_proj_streaming() {
@@ -205,12 +222,13 @@ trim_ram_logs() {
 cpu_sample() {
 	{
 		echo "T $(cut -d' ' -f1 "$PROC/uptime" 2>/dev/null)"
-		grep '^cpu' "$PROC/stat" 2>/dev/null
+		grep -E '^(cpu|processes )' "$PROC/stat" 2>/dev/null
 		cat "$PROC"/[0-9]*/stat 2>/dev/null
 	} | awk '
 		$1 == "T" { print; next }
 		/^cpu[0-9]/ { cores++; next }
-		$1 == "cpu" { for (i = 2; i <= 9; i++) all += $i; print "C", $5 + $6, all; next }
+		$1 == "cpu" { for (i = 2; i <= 9; i++) all += $i; print "C", $5 + $6, all, $2 + $3, $4, $7 + $8; next }
+		$1 == "processes" { print "F", $2; next }
 		{ # pid (name, may hold spaces) state ppid ... utime stime ... starttime
 			name = $0; sub(/^[0-9]+ \(/, "", name); sub(/\) [A-Za-z] .*$/, "", name); gsub(/[ \t]/, "_", name)
 			rest = $0; sub(/^.*\) /, "", rest); split(rest, f, " ")
@@ -220,10 +238,11 @@ cpu_sample() {
 	if [ -s "$W/cpu.old" ]; then
 		cat "$W/cpu.old" "$W/cpu.new" | awk '
 			$1 == "T" { half++; t[half] = $2 }
-			$1 == "C" { idle[half] = $2; all[half] = $3 }
+			$1 == "C" { idle[half] = $2; all[half] = $3; us[half] = $4; sy[half] = $5; irq[half] = $6 }
+			$1 == "F" { forks[half] = $2 }
 			$1 == "N" { cores = $2 }
 			$1 == "P" && half == 1 { was[$2] = $3 }
-			$1 == "P" && half == 2 && $3 - was[$2] > 0 { use[$4] += $3 - was[$2] }
+			$1 == "P" && half == 2 && $3 - was[$2] > 0 { use[$4] += $3 - was[$2]; seen += $3 - was[$2] }
 			END {
 				dt = t[2] - t[1]; da = all[2] - all[1]
 				if (dt < 2 || da <= 0) exit
@@ -235,6 +254,10 @@ cpu_sample() {
 					line = line sprintf(" %s %.0f", top, use[top] / dt)
 					delete use[top]
 				}
+				# "other" is what no process alive at the end used: short-lived ones and the kernel itself
+				k = 100 * cores / da; busy = k * (da - idle[2] + idle[1]); other = busy - seen / dt
+				line = line sprintf(" | all %.0f = user %.0f + system %.0f + irq %.0f; other %.0f", busy, k * (us[2] - us[1]), k * (sy[2] - sy[1]), k * (irq[2] - irq[1]), other > 0 ? other : 0)
+				if (forks[1] != "") line = line sprintf("; %.1f new processes/s", (forks[2] - forks[1]) / dt)
 				print line
 			}' >> "$CPU_LOG" 2>/dev/null
 	fi
@@ -268,42 +291,104 @@ if [ ! -s "$TELEM" ]; then
 	printf '%s\n' "$TELEM_HDR" > "$TELEM" 2>/dev/null
 fi
 
+# fds_of <pid> -> _n
+fds_of() {
+	_n=0
+	[ -n "$1" ] || return 0
+	set -- "$PROC/$1/fd"/*
+	[ "$1" = "${1%\*}" ] && _n=$#
+}
+
+# gl_tot and cur_glitch (the newest playout line with a real glitch) from the shim's log
+read_glitches() {
+	gl_tot=0; cur_glitch=""
+	[ -r "$R/cpaac.log" ] || return 0
+	grep 'glitches +' "$R/cpaac.log" 2>/dev/null | awk '
+		{ l = $0 }
+		!/glitches \+0 / && !/, 0 below zero,/ { bad = $0 }
+		END { sub(/ session\).*/, "", l); sub(/.*\(/, "", l); print l + 0; print bad }' > "$W/gl" 2>/dev/null
+	{ read -r gl_tot; read -r cur_glitch; } < "$W/gl"
+}
+
+# kline and smline: the newest kernel alert and Smack denial
+read_kernel() {
+	dmesg 2>/dev/null | grep -iE 'WLC_E_|ch_switch|segfault|oom-killer|Out of memory|Killed process|gpuHang|lsm=SMACK.*action=denied' |
+		awk '/lsm=SMACK.*action=denied/ { s = $0; next } { k = $0 } END { print k; print s }' > "$W/kern" 2>/dev/null
+	{ read -r kline; read -r smline; } < "$W/kern"
+}
+
+count_backtraces() {	# -> bt_cnt
+	set -- /log_data/backtrace/*
+	bt_cnt=$#; [ -e "$1" ] || bt_cnt=0
+}
+
+# How the radio receives the phone, -> radio (text) and radio_rssi. Asking the driver can hold up the
+# stream (#61), so it is done only with diagnostics on, only when something has just gone wrong, and at
+# most once a minute. bcmdhd has no station dump.
+WL=/usr/sbin/wl
+note_radio() {
+	radio=""
+	[ -f "$OM/iap2/diag" ] && [ -x "$WL" ] && is_bcmdhd_ap || return 0
+	[ $((${ticks:-0} - ${radio_at:--20})) -ge 20 ] || return 0
+	radio_at=${ticks:-0}
+	_sta=$("$WL" -i wlan0 assoclist 2>/dev/null | sed -n 's/^assoclist  *//p' | head -n 1)
+	if [ -z "$_sta" ]; then radio="radio: no phone on the hotspot"; return 0; fi
+	radio_rssi=$("$WL" -i wlan0 rssi "$_sta" 2>/dev/null | sed -n 's/^\(-[0-9][0-9]*\).*/\1/p' | head -n 1)
+	radio="radio: phone at ${radio_rssi:-?} dBm; $("$WL" -i wlan0 sta_info "$_sta" 2>/dev/null |
+		grep -iE '^[[:space:]]*(idle|in network|tx (total|ucast|failures|pkts)|rate of last|rx (total|ucast|decrypt)|per antenna rssi)' |
+		sed 's/^[[:space:]]*//; s/[[:space:]][[:space:]]*/ /g' | head -n 14 | tr '\n' ';')"
+}
+
+# "-" = not measured. The radio columns have a value only right after note_radio asked the driver, and
+# with a USB Wi-Fi adapter, where `iw station dump` works.
 append_telemetry_row() {
-	now_ts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo "-")
-	up_s=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
-	load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
-	mhz=$(cpu_mhz)
-	t_c=$(cpu_temp_c)
-	mem_av=$(awk '/^MemAvailable:/ {print $2; f=1} END {if(!f) print 0}' /proc/meminfo 2>/dev/null)
-	[ "${mem_av:-0}" -eq 0 ] && mem_av=$(awk '/^MemFree:/ {f=$2} /^Cached:/ {c=$2} END {print f+c+0}' /proc/meminfo 2>/dev/null)
-
-	ap_r=$(proc_rss_kb "$ap_pid")
-	ap_fd=$(proc_fds "$ap_pid")
-	bt_r=$(proc_rss_kb "$bt_pid")
-	dc_p=$(pidof dashcam 2>/dev/null | awk '{print $1}')
-	dc_r=$(proc_rss_kb "$dc_p")
-
-	rssi=$(printf '%s\n' "$sdump" | awk '/^[[:space:]]*signal:/ {print $2; exit}')
-	tx_b=$(printf '%s\n' "$sdump" | awk '/^[[:space:]]*tx bitrate:/ {print $3; exit}')
-	rx_b=$(printf '%s\n' "$sdump" | awk '/^[[:space:]]*rx bitrate:/ {print $3; exit}')
-	tx_ret=$(printf '%s\n' "$sdump" | awk '/^[[:space:]]*tx retries:/ {print $3; exit}')
-	tx_fl=$(printf '%s\n' "$sdump" | awk '/^[[:space:]]*tx failed:/ {print $3; exit}')
-	inact=$(printf '%s\n' "$sdump" | awk '/^[[:space:]]*inactive time:/ {print $3; exit}')
-	w_rxd=$(awk '/wlan0:/ {sub(/.*wlan0:/, ""); print $4; f=1} END {if(!f) print 0}' /proc/net/dev 2>/dev/null)
-	w_txd=$(awk '/wlan0:/ {sub(/.*wlan0:/, ""); print $12; f=1} END {if(!f) print 0}' /proc/net/dev 2>/dev/null)
-
-	udp_cnt=$(awk 'NR>1 {c++} END {print c+0}' /proc/net/udp /proc/net/udp6 2>/dev/null)
-	gl_tot=$(grep 'glitches +' "$R/cpaac.log" 2>/dev/null | tail -n 1 | sed -n 's/.*(\([0-9][0-9]*\) session).*/\1/p')
+	mhz="-"; rd _v /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+	case "$_v" in ''|*[!0-9]*) mhz=$(cpu_mhz) ;; *) mhz=$((_v / 1000)) ;; esac
+	t_c="-"
+	for _tf in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp1_input; do
+		rd _v "$_tf"
+		case "$_v" in ''|*[!0-9-]*) ;; *) t_c=$((_v / 1000)); break ;; esac
+	done
+	fds_of "$ap_pid"; ap_fd=$_n
+	read_glitches
 	h_own=0; [ -f /run/om_hud_own ] && h_own=1
-	h_drp=$(sed -n 's/.*] \([0-9][0-9]*\) nav write(s) left out.*/\1/p' "$R/hud-shim.log" 2>/dev/null | tail -n 1)
-	[ -n "$h_drp" ] || h_drp=$(grep -c 'left out ' "$R/hud-shim.log" 2>/dev/null || true)
-	st_short=$(printf '%s' "${cur_state:-none}" | tr '\t ' '__')
-
-	row=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
-		"$now_ts" "$up_s" "${load1:--}" "${mhz:--}" "${t_c:--}" "${mem_av:-0}" \
-		"${ap_pid:-0}" "${ap_r:-0}" "${ap_fd:-0}" "${bt_pid:-0}" "${bt_r:-0}" "${dc_p:-0}" "${dc_r:-0}" \
-		"${freq:-0}" "${rssi:--}" "${tx_b:-0}" "${rx_b:-0}" "${tx_ret:-0}" "${tx_fl:-0}" "${inact:-0}" \
-		"${w_rxd:-0}" "${w_txd:-0}" "${cur_tcp:-0}" "${udp_cnt:-0}" "${gl_tot:-0}" "$h_own" "${h_drp:-0}" "$st_short")
+	_files=""
+	for _f in loadavg uptime meminfo net/dev net/udp net/udp6 ${ap_pid:+$ap_pid/status} ${bt_pid:+$bt_pid/status} ${dc_pid:+$dc_pid/status}; do
+		[ -r "$PROC/$_f" ] && _files="$_files $PROC/$_f"
+	done
+	[ -r "$R/hud-shim.log" ] && _files="$_files $R/hud-shim.log"
+	[ -n "$sdump" ] && printf '%s\n' "$sdump" > "$W/sdump" && _files="$_files $W/sdump"
+	# shellcheck disable=SC2086
+	row=$(T_MHZ=$mhz T_C=$t_c T_AP=${ap_pid:-0} T_FD=$ap_fd T_BT=${bt_pid:-0} T_DC=${dc_pid:-0} T_FREQ=${freq:-0} \
+		T_TCP=${cur_tcp:-0} T_GL=${gl_tot:-0} T_OWN=$h_own T_ST=${cur_state:-none} T_RSSI=${radio_rssi:--} \
+		awk '
+		function or_dash(v) { return v == "" ? "-" : v }
+		FNR == 1 { n = split(FILENAME, p, "/"); f = p[n]; pid = p[n - 1] }
+		f == "loadavg" { load = $1; next }
+		f == "uptime" { up = $1; next }
+		f == "meminfo" { if ($1 == "MemAvailable:") av = $2; else if ($1 == "MemFree:") fr = $2; else if ($1 == "Cached:") ca = $2; next }
+		f == "status" { if ($1 == "VmRSS:") rss[pid] = $2; next }
+		f == "udp" || f == "udp6" { if (FNR > 1) udp++; next }
+		f == "dev" { if (sub(/^ *wlan0:/, "")) { rxd = $4; txd = $12 } next }
+		f == "hud-shim.log" { if (match($0, /\] [0-9]+ nav write\(s\) left out/)) { hud = substr($0, RSTART + 2) + 0; got = 1 } if (index($0, "left out ")) lo++; next }
+		f == "sdump" {
+			if ($1 == "signal:") sig = $2; else if ($1 == "tx" && $2 == "bitrate:") tx = $3; else if ($1 == "rx" && $2 == "bitrate:") rx = $3
+			else if ($1 == "tx" && $2 == "retries:") re = $3; else if ($1 == "tx" && $2 == "failed:") fa = $3; else if ($1 == "inactive") ina = $3
+		}
+		END {
+			E = "T_"; st = ENVIRON[E "ST"]; gsub(/[ \t]/, "_", st)
+			ap = ENVIRON[E "AP"]; bt = ENVIRON[E "BT"]; dc = ENVIRON[E "DC"]
+			if (sig == "") sig = ENVIRON[E "RSSI"]
+			if (!av) av = fr + ca
+			if (!got) hud = lo + 0
+			printf "%s\t%s\t%s\t%s\t%d\t", or_dash(up), or_dash(load), ENVIRON[E "MHZ"], ENVIRON[E "C"], av
+			printf "%s\t%d\t%s\t%s\t%d\t%s\t%d\t", ap, rss[ap], ENVIRON[E "FD"], bt, rss[bt], dc, rss[dc]
+			printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t", ENVIRON[E "FREQ"], or_dash(sig), or_dash(tx), or_dash(rx), or_dash(re), or_dash(fa), or_dash(ina)
+			printf "%d\t%d\t%s\t%d\t%s\t%s\t%d\t%s\n", rxd, txd, ENVIRON[E "TCP"], udp, ENVIRON[E "GL"], ENVIRON[E "OWN"], hud, st
+		}' $_files 2>/dev/null)
+	radio_rssi=""
+	[ -n "$row" ] || return 0	# a process ended while it was read; the next row is 9 s away
+	row="$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo "-")	$row"
 
 	printf '%s\n' "$row" >> "$TELEM" 2>/dev/null
 
@@ -419,12 +504,14 @@ note_glitches() {
 	seen_glitches=$_gn
 	[ "$_new" -gt 0 ] || return 0
 	cpu_sample	# what ran in the seconds around it
+	note_radio
 	[ "$_new" -gt 10 ] && _more=" (last 10 shown)" && _new=10 || _more=""
 	{
 		echo ""
 		echo "[$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) | up $(cut -d' ' -f1 /proc/uptime 2>/dev/null)s] NOTE=GLITCH_LINES$_more | load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
 		grep '\] audio glitch: ' "$R/cpaac.log" 2>/dev/null | tail -n "$_new" | sed 's/^/  /'
 		tail -n 1 "$CPU_LOG" 2>/dev/null | sed 's/^/  /'
+		[ -z "${radio:-}" ] || echo "  $radio"
 		grep 'vbtd: AutoConnectable drifted' "$OM/iap2bt.log" 2>/dev/null | tail -n 1 | sed 's/^/  last: /'
 	} >> "$FLOG" 2>/dev/null
 	chmod 666 "$FLOG" 2>/dev/null
@@ -453,12 +540,10 @@ fi
 prev_sig=""
 prev_rate=""
 weak_rssi_logged=0
-cur_tcp=$(count_est_tcp 1B58)
-cur_aa_tcp=$(count_est_tcp 14A8)
+count_tcp
 prev_tcp=$cur_tcp
-prev_bt_cnt=$(ls -1 /log_data/backtrace 2>/dev/null | wc -l | tr -d ' ')
-prev_kline=$(dmesg 2>/dev/null | grep -iE 'WLC_E_|ch_switch|segfault|oom-killer|Out of memory|Killed process|gpuHang' | tail -n 1)
-prev_smack=$(dmesg 2>/dev/null | grep -E 'lsm=SMACK.*action=denied' | tail -n 1)
+count_backtraces; prev_bt_cnt=$bt_cnt
+read_kernel; prev_kline=$kline; prev_smack=$smline
 prev_glitch=$(grep 'glitches +' "$R/cpaac.log" 2>/dev/null | grep -v 'glitches +0 ' | tail -n 1)
 prev_hud_own=0; [ -f /run/om_hud_own ] && prev_hud_own=1
 newest_vbt=$(ls -1t /log_data/BT/vbt*.log 2>/dev/null | head -n 1)
@@ -474,7 +559,8 @@ while :; do
 	ticks=$((ticks + 1))
 
 	# 1. AppProjection crash / restart (note if reverse camera / AppCamera was active)
-	ap_pid=$(pidof AppProjection 2>/dev/null | awk '{print $1}')
+	ap_pid=$prev_ap_pid
+	same_proc "$ap_pid" AppProjection || ap_pid=$(pidof AppProjection 2>/dev/null | awk '{print $1}')
 	if [ "$ap_pid" != "$prev_ap_pid" ]; then
 		cam_note=""
 		[ -s "$DBUS_LOG" ] && cam_note=$(tail -n 8 "$DBUS_LOG" 2>/dev/null | grep -iE 'Camera|RVC|Gear' | tail -n 1)
@@ -491,7 +577,7 @@ while :; do
 	fi
 
 	# 2. iap2bt daemon health
-	bt_pid=$(cat "$R/pid" 2>/dev/null)
+	rd bt_pid "$R/pid"
 	[ -n "$bt_pid" ] && ! kill -0 "$bt_pid" 2>/dev/null && bt_pid=""
 	if [ "$bt_pid" != "$prev_bt_pid" ]; then
 		if [ -n "$prev_bt_pid" ] && [ -z "$bt_pid" ]; then
@@ -504,7 +590,8 @@ while :; do
 	fi
 
 	# 3. vbtd & dashcam health (+ one-shot trial self-heal once shim + bridge stabilize after multi-stage EV6 startup)
-	vbtd_p=$(pidof vbtd vbtd-51 vbtd-63 2>/dev/null | awk '{print $1}')
+	vbtd_p=$prev_vbtd_pid
+	same_proc "$vbtd_p" vbtd vbtd-51 vbtd-63 || vbtd_p=$(pidof vbtd vbtd-51 vbtd-63 2>/dev/null | awk '{print $1}')
 	if [ "${trial_healed:-0}" -eq 0 ] && [ "$ticks" -ge 3 ] && [ -n "$ap_pid" ] && [ -n "$bt_pid" ]; then
 		if grep -q "loaded into pid $ap_pid " "$R/cpaac.log" 2>/dev/null || \
 		   grep -q 'libCarPlayAppFramework\.real\.so' "/proc/$ap_pid/maps" 2>/dev/null; then
@@ -527,7 +614,11 @@ while :; do
 		prev_vbtd_pid=$vbtd_p
 	fi
 
-	dc_pid=$(pidof dashcam 2>/dev/null | awk '{print $1}')
+	dc_pid=$prev_dc_pid
+	if ! same_proc "$dc_pid" dashcam; then
+		# most cars have none: look every 15 s
+		if [ -n "$dc_pid" ] || [ $((ticks % 5)) -eq 0 ]; then dc_pid=$(pidof dashcam 2>/dev/null | awk '{print $1}'); fi
+	fi
 	if [ "$dc_pid" != "$prev_dc_pid" ]; then
 		if [ -n "$prev_dc_pid" ] || [ -n "$dc_pid" ]; then
 			record_event "DASHCAM_CHANGE" "dashcam PID changed ${prev_dc_pid:-none} -> ${dc_pid:-NONE}"
@@ -536,7 +627,7 @@ while :; do
 	fi
 
 	# 4. Tunnel & session milestones (/run/iap2bt/state) + TBT guidance transitions (/run/om_hud_own)
-	cur_state=$(grep -v '^tap_event' "$R/state" 2>/dev/null | tail -n 1)
+	cur_state=$(awk '!/^tap_event/ { l = $0 } END { print l }' "$R/state" 2>/dev/null)
 	if [ "$cur_state" != "$prev_state" ] && [ -n "$cur_state" ]; then
 		case "$cur_state" in
 			*tunnel_start*)
@@ -562,13 +653,12 @@ while :; do
 	fi
 
 	# 5. AirPlay (:7000) and Wireless AA (:5288) TCP socket counts from /proc (zero radio ioctls)
-	cur_tcp=$(count_est_tcp 1B58)
-	cur_aa_tcp=$(count_est_tcp 14A8)
+	count_tcp
 
 	# 6. Wi-Fi AP, autonomous channel switch, IPv6 link-local, and station RF link
 	# While audio/video projection is actively streaming and wlan0 operstate is UP, skip periodic
 	# wpa_cli / iw / ip subprocesses so we never stall bcmdhd's PCIe control ring mid-stream (#61).
-	wlan_oper=$(cat /sys/class/net/wlan0/operstate 2>/dev/null || echo down)
+	rd wlan_oper /sys/class/net/wlan0/operstate
 	sdump=""
 	if is_proj_streaming && [ "$wlan_oper" = "up" ] && [ $((ticks % 20)) -ne 0 ]; then
 		wpa_state=${prev_wpa_state:-COMPLETED}
@@ -635,8 +725,9 @@ while :; do
 	fi
 
 	if [ "${prev_tcp:-0}" -gt 0 ] && [ "${cur_tcp:-0}" -eq 0 ]; then
+		note_radio
 		save_session_logs
-		record_event "AIRPLAY_TCP_CLOSED" "All established TCP :7000 AirPlay connections closed (was $prev_tcp)"
+		record_event "AIRPLAY_TCP_CLOSED" "All established TCP :7000 AirPlay connections closed (was $prev_tcp)${radio:+ | $radio}"
 	elif [ "${prev_tcp:-0}" -eq 0 ] && [ "${cur_tcp:-0}" -gt 0 ]; then
 		record_event "AIRPLAY_TCP_OPEN" "AirPlay TCP :7000 connection established ($cur_tcp active)"
 	fi
@@ -646,10 +737,8 @@ while :; do
 	if [ $((ticks % 3)) -eq 0 ]; then
 		start_dbus_tap
 		append_telemetry_row
-		[ $((ticks % 21)) -eq 0 ] && cpu_sample
-		trim_ram_logs
+		[ $((ticks % 21)) -eq 0 ] && { cpu_sample; trim_ram_logs; }
 
-		cur_glitch=$(grep 'glitches +' "$R/cpaac.log" 2>/dev/null | grep -v 'glitches +0 ' | grep -v ', 0 below zero,' | tail -n 1)
 		if [ -n "$cur_glitch" ] && [ "$cur_glitch" != "$prev_glitch" ]; then
 			save_session_logs
 			record_event "AUDIO_GLITCH" "$cur_glitch"
@@ -666,20 +755,19 @@ while :; do
 			fi
 		fi
 
-		bt_cnt=$(ls -1 /log_data/backtrace 2>/dev/null | wc -l | tr -d ' ')
+		count_backtraces
 		if [ "$bt_cnt" != "$prev_bt_cnt" ] && [ "${bt_cnt:-0}" -gt "${prev_bt_cnt:-0}" ]; then
 			save_session_logs
 			record_event "NEW_CRASH_BACKTRACE" "New crash dump appeared in /log_data/backtrace ($prev_bt_cnt -> $bt_cnt)"
 		fi
 		prev_bt_cnt=$bt_cnt
 
-		kline=$(dmesg 2>/dev/null | grep -iE 'WLC_E_|ch_switch|segfault|oom-killer|Out of memory|Killed process|gpuHang' | tail -n 1)
+		read_kernel
 		if [ -n "$kline" ] && [ "$kline" != "$prev_kline" ]; then
 			record_event "KERNEL_ALERT" "$kline"
 			prev_kline=$kline
 		fi
 
-		smline=$(dmesg 2>/dev/null | grep -E 'lsm=SMACK.*action=denied' | tail -n 1)
 		if [ -n "$smline" ] && [ "$smline" != "$prev_smack" ]; then
 			record_event "SMACK_DENIAL" "$smline"
 			prev_smack=$smline
