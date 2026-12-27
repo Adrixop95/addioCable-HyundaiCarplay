@@ -69,6 +69,32 @@ has '- 09:00  addioCable stayed off, because the boots before did not come up'
 has 'drive 12:00  no session  logs reach 5 min'
 has 'drive 11:00  Android Auto for 10 min, no interruption, still on at the end of the log  logs reach 12 min'
 
+# Android Auto only with an iPhone; a start that stalled; CarPlay Ultra not offered, late, and refused.
+new
+boot_log 12:00 43 > "$om/iap2-bridge-boot.log"
+echo '[12:00:21 up 21.00] wireless mode: aa (/run/iap2bt/mode)' >> "$om/iap2-bridge-boot.log"
+bt_log 43 95 'x' > "$om/iap2bt.log"
+boot_log 11:00 44 > "$h/prev-1/iap2-bridge-boot.log"
+bt_log 44 53.3 'iAP2 session #1 stalled (45.0 s, start_sent=false) without Wi-Fi tunnel - closing to allow retry' 60 'x' > "$h/prev-1/iap2bt.log"
+boot_log 10:00 45 > "$h/prev-2/iap2-bridge-boot.log"
+bt_log 45 13 "$ON" 109 "$OFF" > "$h/prev-2/iap2bt.log"
+cp "$h/prev-2/"*.log "$h/prev-2/last-session/"
+printf '%s\n' '[   20.000] ultra: phone SETUP did not offer uiSync (existing Classic pairing) - using Classic vehicleStateProtocol' \
+    '[   23.000] session command "startSession" (via PlatformControl)' \
+    '[  118.400] uiSync: SETUP offered but CarPlay Ultra is off - left to the SDK' > "$h/prev-2/last-session/cpaac.log"
+overview; problems 5
+has '- 12:00  the phone was on Bluetooth, but no CarPlay or Android Auto session started in 90.0 s: the wireless mode was Android Auto only, an iPhone gets no CarPlay in it'
+has '- 11:00  the start of CarPlay stalled at 63 s: the phone never asked to start CarPlay'
+has '- 10:00  CarPlay Ultra was chosen, but the iPhone did not offer it: on the iPhone use Forget This Car, then pair again with mobile data on'
+has '- 10:00  the iPhone asked for the CarPlay Ultra stream only 95 s after the session started'
+has '- 10:00  the CarPlay Ultra stream was refused at 118 s, because Ultra was off by then: the phone may end the session'
+# A quick start of Ultra is no problem.
+new
+boot_log 10:00 45 > "$om/iap2-bridge-boot.log"; bt_log 45 13 "$ON" 109 "$OFF" > "$om/iap2bt.log"
+printf '%s\n' '[   23.000] enabledFeatures: [iAPChannel, altScreen, uiSync] added to the session SETUP reply' \
+    '[   24.000] uiSync: SETUP answered - listening on port 1 (seed 2)' > "$run/cpaac.log"
+overview; problems 0
+
 # Crashes: in both the kernel log and the flight recorder, but listed once; nothing else of the line is shown.
 new
 boot_log 13:00 46 > "$om/iap2-bridge-boot.log"
