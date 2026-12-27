@@ -587,6 +587,18 @@ if has_marker aa-precond-on || has_marker aa-precond-off; then
 	has_marker deploy || has_marker deploy-all || exit 0
 fi
 
+if has_marker swrc-swap-on || has_marker swrc-swap-off; then
+	if has_marker swrc-swap-on; then
+		mkdir -p /rw_data/om/iap2; : > /rw_data/om/iap2/swrc_swap; open_smack /rw_data/om/iap2/swrc_swap
+		log "swrc-swap: on (live in <500 ms, no reboot)"
+	else
+		rm -f /rw_data/om/iap2/swrc_swap /rw_data/ioniqapp/swrc_swap
+		log "swrc-swap: off (live in <500 ms, no reboot)"
+	fi
+	consume_marker swrc-swap-on; consume_marker swrc-swap-off
+	has_marker deploy || has_marker deploy-all || exit 0
+fi
+
 # Vehicle state and CarPlay dock, standalone (with deploy it is handled in the deploy block): kept in
 # /rw_data/om/iap2/vs_listen for the next boots and applied live for the next phone connection
 # (/run/iap2bt/cpaac.vspi = on for the shim; enabledFeatures in cpaac.ids for the SETUP reply; iap2vs

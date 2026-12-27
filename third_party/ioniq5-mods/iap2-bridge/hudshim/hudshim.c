@@ -48,24 +48,58 @@
 #ifndef PRECOND_FLAG
 #define PRECOND_FLAG "/run/om_precond_own"
 #endif
+#ifndef SWRC_SWAP_A
+#define SWRC_SWAP_A "/rw_data/ioniqapp/swrc_swap"
+#endif
+#ifndef SWRC_SWAP_B
+#define SWRC_SWAP_B "/rw_data/om/iap2/swrc_swap"
+#endif
+#ifndef MAPKEY_MODE
+#define MAPKEY_MODE "/rw_data/ioniqapp/mapkey_mode"
+#endif
+#ifndef MODEKEY_MODE
+#define MODEKEY_MODE "/rw_data/ioniqapp/modekey_mode"
+#endif
+#ifndef HWKEY_FIFO
+#define HWKEY_FIFO "/run/iap2bt/hwkey.fifo"
+#endif
 #define FRESH_S 3      /* the flag counts while touched within this many seconds */
 #define FRESH_PRECOND_S 10 /* precond flag counts while touched within this many seconds */
 #define SHOW_WRITES 40 /* UART writes logged in hex after loading */
 #define LOG_MAX (256u * 1024u)
 #define MAX_BUF 4096
 
+#define RX_SWRC_SWAP 1
+#define RX_MAP_INT   2
+#define RX_MODE_INT  4
+
 #define EXPORT __attribute__((visibility("default")))
 
 typedef ssize_t (*write_fn)(int, const void *, size_t);
+typedef ssize_t (*read_fn)(int, void *, size_t);
 static write_fn real_write;
+static read_fn real_read;
 static int active;
 static dev_t tty_rdev;
 static int logfd = -1;
 static unsigned shown, unparsed, owned_now, precond_owned_now;
 static unsigned long dropped, passed, precond_dropped;
+static unsigned long swrc_swapped, map_dropped, mode_dropped;
 static time_t last_summary;
 static int last_tz_min = -99999;
+static const char *shim_off_path = SHIM_OFF;
 static const char *precond_flag_path = PRECOND_FLAG;
+static const char *swrc_swap_a_path = SWRC_SWAP_A;
+static const char *swrc_swap_b_path = SWRC_SWAP_B;
+static const char *mapkey_mode_path = MAPKEY_MODE;
+static const char *modekey_mode_path = MODEKEY_MODE;
+static const char *hwkey_fifo_path = HWKEY_FIFO;
+static uint64_t rx_cfg_cache_ms = 500ull;
+static volatile int rx_lock;
+static uint8_t rx_in[MAX_BUF];
+static size_t rx_in_len;
+static uint8_t rx_out[MAX_BUF];
+static size_t rx_out_pos, rx_out_len;
 
 /* Capture the head unit's displayed local clock from HU_TIME_01 (CAN 0x012F:
  * AA 04 00 0B 01 2F 08 <b0> <HH> <MM> <SS> <b4> <YY> <DD> <b7> <xor>) so iap2bt can compute local
@@ -136,6 +170,18 @@ static ssize_t raw_write(int fd, const void *b, size_t n) {
     return syscall(SYS_write, fd, b, n);
 }
 
+static ssize_t raw_read(int fd, void *b, size_t n) {
+    read_fn fn = __atomic_load_n(&real_read, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (read_fn)dlsym(RTLD_NEXT, "read");
+        if (fn)
+            __atomic_store_n(&real_read, fn, __ATOMIC_RELEASE);
+    }
+    if (fn)
+        return fn(fd, b, n);
+    return syscall(SYS_read, fd, b, n);
+}
+
 static void lg(const char *fmt, ...) {
     if (logfd < 0)
         return;
@@ -167,11 +213,14 @@ static void hexlog(const char *what, const uint8_t *b, size_t n) {
 }
 
 __attribute__((constructor)) static void init(void) {
-    /* Resolve libc write() eagerly in the constructor so raw_write() never triggers lazy dlsym
-     * from arbitrary signal/thread contexts (AAW-17). */
+    /* Resolve libc write()/read() eagerly in the constructor so raw_write()/raw_read() never
+     * trigger lazy dlsym from arbitrary signal/thread contexts (AAW-17). */
     write_fn fn = (write_fn)dlsym(RTLD_NEXT, "write");
     if (fn)
         __atomic_store_n(&real_write, fn, __ATOMIC_RELEASE);
+    read_fn rfn = (read_fn)dlsym(RTLD_NEXT, "read");
+    if (rfn)
+        __atomic_store_n(&real_read, rfn, __ATOMIC_RELEASE);
 
     char exe[256];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
@@ -182,9 +231,28 @@ __attribute__((constructor)) static void init(void) {
     if (!base || strcmp(base + 1, "micommanager_userspace") != 0)
         return;
     if (getenv("OM_HUDSHIM_TEST")) {
-        const char *pf = getenv("OM_PRECOND_FLAG");
-        if (pf && pf[0])
-            precond_flag_path = pf;
+        const char *v;
+        if ((v = getenv("OM_PRECOND_FLAG")) && v[0])
+            precond_flag_path = v;
+        if ((v = getenv("OM_SHIM_OFF")) && v[0])
+            shim_off_path = v;
+        if ((v = getenv("OM_SWRC_SWAP")) && v[0]) {
+            swrc_swap_a_path = v;
+            swrc_swap_b_path = NULL;
+        }
+        if ((v = getenv("OM_SWRC_SWAP_B")) && v[0])
+            swrc_swap_b_path = v;
+        if ((v = getenv("OM_MAPKEY_MODE")) && v[0])
+            mapkey_mode_path = v;
+        if ((v = getenv("OM_MODEKEY_MODE")) && v[0])
+            modekey_mode_path = v;
+        if ((v = getenv("OM_HWKEY_FIFO")) && v[0])
+            hwkey_fifo_path = v;
+        if ((v = getenv("OM_HUDSHIM_CACHE_MS")) && v[0]) {
+            long ms = strtol(v, NULL, 10);
+            if (ms >= 0 && ms <= 5000)
+                rx_cfg_cache_ms = (uint64_t)ms;
+        }
     }
     struct stat st;
     logfd = open(SHIM_LOG, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
@@ -200,7 +268,7 @@ __attribute__((constructor)) static void init(void) {
 
 static int shim_off(void) {
     struct stat st;
-    return st_path(SHIM_OFF, &st) == 0;
+    return st_path(shim_off_path, &st) == 0;
 }
 
 static uint64_t mono_ms_now(void) {
@@ -433,4 +501,264 @@ EXPORT ssize_t write(int fd, const void *buf, size_t n) {
             return w;
     }
     return (ssize_t)n;
+}
+
+static int mode_file_active(const char *path) {
+    if (!path)
+        return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return 0;
+    char buf[64];
+    ssize_t n = syscall(SYS_read, fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    size_t s = 0, e = (size_t)n;
+    while (s < e && (buf[s] == ' ' || buf[s] == '\t' || buf[s] == '\r' || buf[s] == '\n'))
+        s++;
+    while (e > s && (buf[e - 1] == ' ' || buf[e - 1] == '\t' || buf[e - 1] == '\r' || buf[e - 1] == '\n'))
+        e--;
+    size_t len = e - s;
+    if (len == 0)
+        return 0;
+    if (len == 3 && memcmp(buf + s, "off", 3) == 0)
+        return 0;
+    return 1;
+}
+
+/* RX key-hook flags (Issues #80 / #81), cached 500 ms monotonically; disabled by hudshim.off */
+static int rx_cfg_get(void) {
+    static uint64_t cache_ms;
+    static int cache_val;
+    static int logged_mask = -1;
+    uint64_t now_m = mono_ms_now();
+    uint64_t prev_m = __atomic_load_n(&cache_ms, __ATOMIC_ACQUIRE);
+    if (prev_m != 0 && rx_cfg_cache_ms > 0 && now_m >= prev_m && (now_m - prev_m) < rx_cfg_cache_ms)
+        return __atomic_load_n(&cache_val, __ATOMIC_ACQUIRE);
+    int mask = 0;
+    if (!shim_off()) {
+        struct stat st;
+        if ((swrc_swap_a_path && st_path(swrc_swap_a_path, &st) == 0) ||
+            (swrc_swap_b_path && st_path(swrc_swap_b_path, &st) == 0))
+            mask |= RX_SWRC_SWAP;
+        if (mode_file_active(mapkey_mode_path))
+            mask |= RX_MAP_INT;
+        if (mode_file_active(modekey_mode_path))
+            mask |= RX_MODE_INT;
+    }
+    __atomic_store_n(&cache_val, mask, __ATOMIC_RELEASE);
+    __atomic_store_n(&cache_ms, now_m ? now_m : 1ull, __ATOMIC_RELEASE);
+    int prev_log = __atomic_exchange_n(&logged_mask, mask, __ATOMIC_ACQ_REL);
+    if (prev_log != mask && (prev_log != -1 || mask != 0)) {
+        lg("rx key hooks: swrc_swap=%d map_intercept=%d mode_intercept=%d",
+           (mask & RX_SWRC_SWAP) != 0, (mask & RX_MAP_INT) != 0, (mask & RX_MODE_INT) != 0);
+    }
+    return mask;
+}
+
+static void notify_hwkeys(const char *evs, size_t ev_n) {
+    for (size_t i = 0; i < ev_n; i++) {
+        const char *msg = evs[i] == 'M' ? "map\n" : "mode\n";
+        size_t mlen = evs[i] == 'M' ? 4 : 5;
+        int ffd = open(hwkey_fifo_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (ffd >= 0) {
+            (void)syscall(SYS_write, ffd, msg, mlen);
+            close(ffd);
+        }
+    }
+}
+
+static void rx_spin_lock(void) {
+    while (__atomic_test_and_set(&rx_lock, __ATOMIC_ACQUIRE))
+        ;
+}
+
+static void rx_spin_unlock(void) {
+    __atomic_clear(&rx_lock, __ATOMIC_RELEASE);
+}
+
+static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
+    size_t pos = 0;
+    while (pos < rx_in_len) {
+        if (rx_in[pos] != 0xAA) {
+            size_t start = pos;
+            while (pos < rx_in_len && rx_in[pos] != 0xAA)
+                pos++;
+            size_t run = pos - start;
+            size_t avail = sizeof rx_out - rx_out_len;
+            if (avail == 0) {
+                pos = start;
+                break;
+            }
+            if (run > avail) {
+                run = avail;
+                pos = start + run;
+            }
+            memcpy(rx_out + rx_out_len, rx_in + start, run);
+            rx_out_len += run;
+            if (run == avail)
+                break;
+            continue;
+        }
+        size_t rem = rx_in_len - pos;
+        if (rem < 4)
+            break;
+        size_t plen = (size_t)rx_in[pos + 3];
+        size_t flen = plen + 5;
+        if (rem < flen) {
+            /* A valid MICOM frame is at most 260 bytes; guard against an impossible full buffer */
+            if (pos == 0 && rx_in_len >= sizeof rx_in) {
+                if (rx_out_len < sizeof rx_out) {
+                    rx_out[rx_out_len++] = rx_in[pos++];
+                    continue;
+                }
+            }
+            break;
+        }
+        uint8_t x = 0;
+        for (size_t j = 0; j < flen; j++)
+            x ^= rx_in[pos + j];
+        if (x != 0) {
+            if (rx_out_len >= sizeof rx_out)
+                break;
+            rx_out[rx_out_len++] = rx_in[pos++];
+            continue;
+        }
+        const uint8_t *f = rx_in + pos;
+        /* SWRC frame: AA 83 73 <len>=2 <key_id> <status> [<extra>...] <xor> */
+        if (f[1] == 0x83 && f[2] == 0x73 && plen >= 2) {
+            uint8_t key = f[4], status = f[5];
+            if ((cfg & RX_MODE_INT) && key == 0x01) {
+                if (status == 0x01 && *ev_n < ev_max)
+                    evs[(*ev_n)++] = 'O';
+                if (__atomic_fetch_add(&mode_dropped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: intercepted SWRC MODE (0x01 status=0x%02x)", status);
+                pos += flen;
+                continue;
+            }
+            if ((cfg & RX_SWRC_SWAP) && (key == 0x08 || key == 0x09)) {
+                if (sizeof rx_out - rx_out_len < flen)
+                    break;
+                uint8_t *dst = rx_out + rx_out_len;
+                memcpy(dst, f, flen);
+                dst[4] ^= 0x01;
+                dst[flen - 1] ^= 0x01;
+                rx_out_len += flen;
+                if (__atomic_fetch_add(&swrc_swapped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: swapped SWRC track 0x%02x -> 0x%02x (status=0x%02x)", key, dst[4], status);
+                pos += flen;
+                continue;
+            }
+        }
+        /* FrontPannel frame: AA 83 70 <len>=2 <key_id> <status> [<extra>...] <xor> */
+        if (f[1] == 0x83 && f[2] == 0x70 && plen >= 2) {
+            uint8_t key = f[4], status = f[5];
+            if ((cfg & RX_MAP_INT) && (key == 0x12 || key == 0x15)) {
+                if (status == 0x01 && *ev_n < ev_max)
+                    evs[(*ev_n)++] = 'M';
+                if (__atomic_fetch_add(&map_dropped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: intercepted FrontPannel 0x%02x (status=0x%02x)", key, status);
+                pos += flen;
+                continue;
+            }
+        }
+        if (sizeof rx_out - rx_out_len < flen)
+            break;
+        memcpy(rx_out + rx_out_len, f, flen);
+        rx_out_len += flen;
+        pos += flen;
+    }
+    if (pos > 0) {
+        size_t left = rx_in_len - pos;
+        if (left > 0)
+            memmove(rx_in, rx_in + pos, left);
+        rx_in_len = left;
+    }
+}
+
+EXPORT ssize_t read(int fd, void *buf, size_t count) {
+    if (!active || count == 0)
+        return raw_read(fd, buf, count);
+    struct stat st;
+    if (st_fd(fd, &st) != 0 || !S_ISCHR(st.st_mode) || st.st_rdev != tty_rdev)
+        return raw_read(fd, buf, count);
+
+    int cfg = rx_cfg_get();
+    rx_spin_lock();
+    if (cfg == 0) {
+        if (rx_out_pos < rx_out_len) {
+            size_t avail = rx_out_len - rx_out_pos;
+            size_t take = avail < count ? avail : count;
+            memcpy(buf, rx_out + rx_out_pos, take);
+            rx_out_pos += take;
+            if (rx_out_pos == rx_out_len)
+                rx_out_pos = rx_out_len = 0;
+            rx_spin_unlock();
+            return (ssize_t)take;
+        }
+        if (rx_in_len > 0) {
+            size_t take = rx_in_len < count ? rx_in_len : count;
+            memcpy(buf, rx_in, take);
+            if (take < rx_in_len)
+                memmove(rx_in, rx_in + take, rx_in_len - take);
+            rx_in_len -= take;
+            rx_spin_unlock();
+            return (ssize_t)take;
+        }
+        rx_spin_unlock();
+        return raw_read(fd, buf, count);
+    }
+
+    char evs[32];
+    size_t ev_n = 0;
+    for (;;) {
+        if (rx_out_pos < rx_out_len) {
+            size_t avail = rx_out_len - rx_out_pos;
+            size_t take = avail < count ? avail : count;
+            memcpy(buf, rx_out + rx_out_pos, take);
+            rx_out_pos += take;
+            if (rx_out_pos == rx_out_len)
+                rx_out_pos = rx_out_len = 0;
+            rx_spin_unlock();
+            if (ev_n > 0)
+                notify_hwkeys(evs, ev_n);
+            return (ssize_t)take;
+        }
+        rx_out_pos = rx_out_len = 0;
+        if (rx_in_len > 0) {
+            rx_process_locked(cfg, evs, &ev_n, sizeof evs);
+            if (rx_out_len > 0)
+                continue;
+        }
+        size_t space = sizeof rx_in - rx_in_len;
+        size_t want = space < 1024 ? space : 1024;
+        rx_spin_unlock();
+        /* Deliver any intercepted button presses BEFORE blocking on the next UART read */
+        if (ev_n > 0) {
+            notify_hwkeys(evs, ev_n);
+            ev_n = 0;
+        }
+        uint8_t tmp[1024];
+        ssize_t r = raw_read(fd, tmp, want);
+        if (r < 0)
+            return -1;
+        rx_spin_lock();
+        if (r == 0) {
+            if (rx_in_len > 0) {
+                size_t take = rx_in_len < count ? rx_in_len : count;
+                memcpy(buf, rx_in, take);
+                if (take < rx_in_len)
+                    memmove(rx_in, rx_in + take, rx_in_len - take);
+                rx_in_len -= take;
+                rx_spin_unlock();
+                return (ssize_t)take;
+            }
+            rx_spin_unlock();
+            return 0;
+        }
+        memcpy(rx_in + rx_in_len, tmp, (size_t)r);
+        rx_in_len += (size_t)r;
+        cfg = rx_cfg_get();
+    }
 }

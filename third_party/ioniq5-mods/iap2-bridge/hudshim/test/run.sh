@@ -165,3 +165,132 @@ if not (ok and has_ed_log and has_c7_log):
     print(log)
     sys.exit(1)
 PY
+
+# Issues #80 / #81: RX read() interposer (SWRC 0x08<->0x09 swap, MAP/NAV & MODE intercept + FIFO, split reads, non-blocking never-EOF)
+mkdir -p "$W/rx"
+cat > "$W/rx/rx_mm.c" <<'EOF'
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    int fd = open(argv[1], O_RDONLY | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) { perror("open tty"); return 1; }
+    struct termios tio;
+    if (tcgetattr(fd, &tio) == 0) { cfmakeraw(&tio); tcsetattr(fd, TCSANOW, &tio); }
+    int out = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { perror("open out"); return 1; }
+    uint8_t buf[1024];
+    int eof_zero = 0;
+    for (int spins = 0; spins < 80; spins++) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n > 0) {
+            (void)!write(out, buf, (size_t)n);
+            spins = 0;
+        } else if (n == 0) {
+            eof_zero++;
+            break;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            usleep(10000);
+        } else {
+            perror("read");
+            return 1;
+        }
+    }
+    close(out);
+    close(fd);
+    /* Return 3 if a suppressed frame ever falsely returned 0 EOF on O_NONBLOCK */
+    return eof_zero ? 3 : 0;
+}
+EOF
+gcc -O2 -Wall -o "$W/rx/micommanager_userspace" "$W/rx/rx_mm.c" -L"$W" -Wl,--no-as-needed -lhudshim_host -Wl,-rpath,"$W"
+python3 -I - "$W" <<'PY'
+import os, sys, subprocess, tty, time, errno
+
+w = sys.argv[1]
+def frame(cat, op, payload):
+    b = bytes([0xAA, cat, op, len(payload)]) + bytes(payload)
+    x = 0
+    for c in b: x ^= c
+    return b + bytes([x])
+
+fifo_path = w + "/rx/hwkey.fifo"
+if os.path.exists(fifo_path): os.unlink(fifo_path)
+os.mkfifo(fifo_path, 0o644)
+fifo_rd = os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK)
+
+m, s = os.openpty(); tty.setraw(m); tty.setraw(s)
+os.unlink(w + "/tty")
+os.symlink(os.ttyname(s), w + "/tty")
+
+swap_f = w + "/rx/swrc_swap"
+map_f = w + "/rx/mapkey_mode"
+mode_f = w + "/rx/modekey_mode"
+off_f = w + "/rx/hudshim.off"
+out_f = w + "/rx/out.bin"
+
+with open(swap_f, "w") as f: f.write("1\n")
+with open(map_f, "w") as f: f.write("carplay_maps\n")
+with open(mode_f, "w") as f: f.write("climate\n")
+
+env = os.environ.copy()
+env["OM_HUDSHIM_TEST"] = "1"
+env["OM_SWRC_SWAP"] = swap_f
+env["OM_MAPKEY_MODE"] = map_f
+env["OM_MODEKEY_MODE"] = mode_f
+env["OM_HWKEY_FIFO"] = fifo_path
+env["OM_SHIM_OFF"] = off_f
+env["OM_HUDSHIM_CACHE_MS"] = "0"
+
+p = subprocess.Popen([w + "/rx/micommanager_userspace", w + "/tty", out_f], env=env)
+time.sleep(0.05)
+
+# 1) Split SWRC 0x08 press (3 + 5 bytes) -> must reassemble and swap to 0x09!
+f_sw08_p = frame(0x83, 0x73, [0x08, 0x01, 0x00])
+f_sw09_p = frame(0x83, 0x73, [0x09, 0x01, 0x00])
+f_sw09_l = frame(0x83, 0x73, [0x09, 0x03, 0x00])
+f_sw08_l = frame(0x83, 0x73, [0x08, 0x03, 0x00])
+os.write(m, f_sw08_p[:3]); time.sleep(0.03); os.write(m, f_sw08_p[3:])
+os.write(m, f_sw09_l)
+# 2) Suppressed MAP (0x12, 2B & 3B), NAV (0x15), MODE (0x01) press + release
+os.write(m, frame(0x83, 0x70, [0x12, 0x01]))        # -> "map\n"
+os.write(m, frame(0x83, 0x70, [0x12, 0x02]))        # release dropped, no fifo
+os.write(m, frame(0x83, 0x70, [0x15, 0x01, 0x00]))  # -> "map\n"
+os.write(m, frame(0x83, 0x73, [0x01, 0x01, 0x00]))  # -> "mode\n"
+os.write(m, frame(0x83, 0x73, [0x01, 0x02, 0x00]))  # release dropped, no fifo
+# 3) Non-key CAN frame containing fake AA 83 73 03 08 01 00 inside payload -> must pass untouched!
+f_can = frame(0x84, 0x01, [0x01, 0x23, 0xAA, 0x83, 0x73, 0x03, 0x08, 0x01])
+f_star = frame(0x83, 0x70, [0x17, 0x01, 0x00])
+os.write(m, f_can + f_star)
+
+rc = p.wait(timeout=5)
+got = open(out_f, "rb").read()
+fifo_got = b""
+while True:
+    try:
+        chunk = os.read(fifo_rd, 256)
+        if not chunk: break
+        fifo_got += chunk
+    except OSError as e:
+        if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK): break
+        raise
+os.close(fifo_rd); os.close(m); os.close(s)
+
+exp_out = f_sw09_p + f_sw08_l + f_can + f_star
+exp_fifo = b"map\nmap\nmode\n"
+ok = (rc == 0 and got == exp_out and fifo_got == exp_fifo)
+print("PASS" if ok else "FAIL", "RX pty read(): split swap 0x08<->0x09, MAP/NAV/MODE drop+FIFO, never-EOF, CAN payload safe")
+if not ok:
+    print("rc=", rc)
+    print("exp_out ", exp_out.hex())
+    print("got_out ", got.hex())
+    print("exp_fifo", exp_fifo)
+    print("got_fifo", fifo_got)
+    sys.exit(1)
+PY

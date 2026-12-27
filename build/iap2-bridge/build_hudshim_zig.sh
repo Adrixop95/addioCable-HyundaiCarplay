@@ -3,7 +3,7 @@
 #
 # Works with zero proprietary car files using Zig's built-in glibc 2.25 stubs
 # (-target x86_64-linux-gnu.2.25) + a 1-line SONAME stub for /rw_data/om/mm/libdlt.real.so.
-# Exports ONLY `hudshim_filter` and `write`.
+# Exports ONLY `hudshim_filter`, `read`, and `write`.
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 SRC=${SRC:-$D/../../third_party/ioniq5-mods/iap2-bridge/hudshim/hudshim.c}
@@ -67,7 +67,7 @@ bad=$("$OBJDUMP" -T "$OUT/libhudshim.so" | grep -oE 'GLIBC_[0-9.]+' | sort -u | 
 [ -z "$bad" ] || { echo "symbol versions newer than glibc 2.25: $bad" >&2; exit 1; }
 
 exp=$("$NM" -D --defined-only "$OUT/libhudshim.so" | awk '{print $NF}' | sort | tr '\n' ' ')
-[ "$exp" = "hudshim_filter write " ] || { echo "unexpected exports: [$exp]" >&2; exit 1; }
+[ "$exp" = "hudshim_filter read write " ] || { echo "unexpected exports: [$exp]" >&2; exit 1; }
 
 "$READELF" -dW "$OUT/libhudshim.so" | grep -E 'NEEDED|SONAME'
 

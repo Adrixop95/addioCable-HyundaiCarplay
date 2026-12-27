@@ -124,7 +124,9 @@ jobs:
           version: 0.14.0
 
       - name: Run hudshim C unit tests
-        run: sh third_party/ioniq5-mods/iap2-bridge/hudshim/test/run.sh
+        run: |
+          sh third_party/ioniq5-mods/iap2-bridge/hudshim/test/run.sh
+          sh tests/hudshim-keys.sh
 
       - name: Run prompt audio conversion test
         run: |
