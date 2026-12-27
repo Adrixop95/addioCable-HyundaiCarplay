@@ -4,6 +4,31 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.73 — 2026-12-27 — Apple Maps EV Routing Automatic Battery Preconditioning, AIO `ioniqapp.service` Safeguard, Session-Isolated Focus Tracking & Bundled `IONIQ Tools v2.8.39` (`#140`, `#144`)
+
+- **Automatic EV Battery Preconditioning via Apple Maps EV Routing (`#140`):**
+  - When routing to a DC fast charger in **Apple Maps EV Routing** on Wireless CarPlay (with preconditioning enabled via `IONIQ Tools` or `aa-precond-on`), `addioCable` now automatically triggers Hyundai/Kia battery preconditioning at the right temperature- and SoC-aware lead time — just like Google Maps on Android Auto — and stops cleanly on arrival, route cancel, or disconnect.
+- **Rock-solid All-in-One `ioniqapp.service` persistence (`698582f`):**
+  - Verifies and repairs `/etc/systemd/system/ioniqapp.service` inside `addioCable`'s `deploy` rootfs pass so `IONIQ Tools` never misses activation after an AIO reboot if an earlier `remount,rw` hit a transient `EBUSY`.
+- **Session-isolated CarPlay screen focus tracking (`#144`, contributed by `@Adrixop95`):**
+  - Assigns each Wireless CarPlay session a monotonic sequence number so focus/leave state from one session can never leak into a quick replacement session (even if the heap address is reused).
+- **GitHub Feature Request template (`50b616f`) & bundled [`IONIQ Tools v2.8.39`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.39) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Includes blinking Status Bar CarPlay icon while opening (`ioniqApp#79`), subtle non-blocking bottom Home pill with early-tap memory & mid-drive drop recovery (`ioniqApp#77`), scrollable **App Preferences** pane, and 5-attempt `ioniqapp.service` install verification.
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniq5-mods/iap2-bridge/src/{ev,hud,main,precond}.rs`, `NOTICE.md` (`#140`, `b5d3dc6`):
+  - `EvChannel::with_precond(c.ev)` appends void parameter `5` (`supportsPreconditioning`) to outgoing `0x5200` `StartRouteGuidanceUpdates` when EV routing is active (non-EV cars remain byte-identical).
+  - `hud.rs` parses `0x5201` `RouteGuidanceUpdate` parameters `22` (`StopType`), `23` (`ChargingStationInfoList` connector type & power W), and `24` (`ArrivalBatteryLevel` Wh) and feeds qualifying DC fast chargers (`state == 1`, `stop_type >= 2`, DC connector or `>= 50 kW`) into `precond::Precond`, clearing on `state 0/2`, `0x5203`, session end, stale timeout, or AA handoff. Adds GPL-3.0-or-later attribution for `xwtk/projection.ev-routing` in `NOTICE.md`.
+- `usb-control/payload.sh`, `.github/ISSUE_TEMPLATE/feature_request.yml` (`698582f`, `50b616f`):
+  - Repairs missing/differing `ioniqapp.service` + `multi-user.target.wants` symlink (`chmod 644`, `chsmack -a '_'`) inside `deploy`'s `remount,rw` pass when AIO `ioniqapp` files are present; adds Feature Request issue form.
+- `vendor/cpaac.c`, `tests/screen-wanted.sh`, `third_party/ioniqapp.env` (`#144`, `f5df231`):
+  - Tracks monotonic `unsigned g_session_no` under `g_sess_mu` in `lost_poll()` so `g_front.had`/`g_front.left` reset across session transitions (including address reuse), and pins `IONIQAPP_VERSION=v2.8.39` (`8278c2e428d5e0b1ff355a445615ae77fc11c8fc`).
+</details>
+
+---
+
 ## v1.2.72 — 2026-12-27 — Accurate Mid-Drive Disconnect Detection & Inode-Aware Log Rotation Tracking (`#142`, `#143`)
 
 - **Prevents false "CarPlay disconnected" alerts when the driver just left CarPlay (`#142`, contributed by `@Adrixop95`):**
