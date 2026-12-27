@@ -2953,6 +2953,16 @@ static long want_time(const char *s)
 	return ((h * 60L + m) * 60 + sec) * 1000 + ms;
 }
 
+/* the same with the date, only good for comparing two lines */
+static long long want_stamp(const char *s)
+{
+	int y, m, d;
+	const char *p = strstr(s, "| (20");
+	long at = want_time(s);
+	if (at < 0 || sscanf(p + 3, "%4d-%2d-%2d", &y, &m, &d) != 3) return -1;
+	return ((y * 12LL + m) * 31 + d) * 86400000LL + at;
+}
+
 static void want_event(int e, double now, long at, int with_phone)
 {
 	if (e == WANT_ROLLBACK) {
@@ -2980,7 +2990,7 @@ static void want_read(double now, int with_phone)
 {
 	static off_t pos = -1;
 	static int logged;
-	static long seen = -1;	/* time of the last line that was read */
+	static long long seen = -1;	/* time of the last line that was read */
 	int restarted = 0;
 	char buf[8192];
 	int fd = open(APPMGR_LOG, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -3002,14 +3012,15 @@ static void want_read(double now, int with_phone)
 		ssize_t n = pread(fd, buf, (size_t)(end - pos), pos);
 		buf[n > 0 ? n : 0] = 0;
 		for (ssize_t i = 0; i < n; i++) if (!buf[i]) buf[i] = ' ';
+		long long from = seen;
 		for (char *s = buf, *nl; (nl = strchr(s, '\n')); s = nl + 1) {
 			*nl = 0;
 			long at = want_time(s);
-			long later = at >= 0 && seen >= 0 ? (at - seen + 86400000L) % 86400000L : 0;
+			long long stamp = want_stamp(s);
 			/* of a new file only lines later than the last one read, not a copy of old ones */
-			if (!restarted || seen < 0 || (later > 0 && later < 43200000L)) {
+			if (!restarted || from < 0 || stamp > from) {
 				want_event(want_line(s), now, at, with_phone);
-				if (at >= 0) seen = at;
+				if (stamp >= 0) seen = stamp;
 			}
 			pos += nl + 1 - s;
 		}

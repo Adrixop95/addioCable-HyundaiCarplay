@@ -213,6 +213,14 @@ int main(void)
 	CHECK(cms == 1, "a request that is the first line of a new log file");
 	fresh(); fclose(fopen("am.log", "w")); clk -= 80000; add(CP); clk += 80000; run(3);
 	CHECK(cms == 0, "an old request copied to a new log file");
+	fresh(); fclose(fopen("am.log", "w")); add(CP); add(HOME); run(3);
+	CHECK(cms == 0, "a request and Home in the same millisecond, in a new log file");
+#define OLD "LWP[4388]: requestShow AppId[APP_CARPLAY][110] reason[316] display[1] | (2026-12-26)"
+	fresh(); fclose(fopen("am.log", "w"));
+	{ long ms = ((long)clk + 3600000L) % 86400000L; char l[200];
+	  snprintf(l, sizeof l, OLD "%02ld:%02ld:%02ld.000 \n", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60); add(l); }
+	run(3);
+	CHECK(cms == 0, "a request of yesterday, later in the day, copied to a new log file");
 	puts("PASS");
 	return 0;
 }
