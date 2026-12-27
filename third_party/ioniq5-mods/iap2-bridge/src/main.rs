@@ -4029,6 +4029,18 @@ async fn run(mut c: conf::Conf) {
                         resyncs = 0;
                         dropped_idle = 0;
                         bt_watch.on_bringup_failed(Instant::now());
+                        let known = active_bt_mac.is_some();
+                        let armed = !redial_disabled() && bt_watch.arm_stall_redial(active_bt_mac.clone());
+                        log!(
+                            "after the stall: {}",
+                            if armed {
+                                "dialing this phone again in 5 s, also when its Bluetooth link is down"
+                            } else if !known {
+                                "the phone's address is unknown - waiting for it to connect"
+                            } else {
+                                "no redial (used up or switched off) - waiting for the phone to connect"
+                            }
+                        );
                     }
                 }
             }
@@ -4136,7 +4148,7 @@ async fn run(mut c: conf::Conf) {
                 let now = Instant::now();
                 if let Some((fire_at, d)) = bt_watch.observe(now, bt_idle, sid + aid, tun_n, &states) {
                     if bt_watch.redialing(&d.path) {
-                        log!("redial: {} is not back on Bluetooth after the CarPlay session - ConnectSPP now, once", d.path);
+                        log!("redial: {} is not on Bluetooth after its last session - ConnectSPP now, once", d.path);
                         state("redial");
                     } else {
                         let n = fire_at.saturating_duration_since(now).as_secs();
@@ -4346,6 +4358,9 @@ const EARLY_MAX_WINDOW_SECS: u64 = 45;
 /// while still accepting phone-initiated inbound iAP2/WPP immediately (#98).
 const PAIRING_SETTLE_SECS: u64 = 12;
 
+/// Redials after stalled bring-ups until CarPlay runs again.
+const BT_STALL_REDIALS: u8 = 2;
+
 /// Tracks Bluetooth device connection transitions so the bridge issues bounded car-side
 /// `ConnectSPP` attempts (up to `BT_RETRY_MAX` per BT connection episode, spaced by
 /// `BT_RETRY_INTERVAL_SECS`) whenever no SPP session or Wi-Fi CarPlay tunnel is active.
@@ -4364,6 +4379,8 @@ struct BtReconnectWatch {
     /// The only device last seen connected over Bluetooth. The bridge's session MAC can be an
     /// earlier phone's, so a redial needs both to agree.
     last_seen: Option<String>,
+    /// Redials after a stalled bring-up since the last CarPlay session.
+    stall_redials: u8,
 }
 
 impl BtReconnectWatch {
@@ -4378,6 +4395,7 @@ impl BtReconnectWatch {
             redial_mac: None,
             redial_path: None,
             last_seen: None,
+            stall_redials: 0,
         }
     }
 
@@ -4417,6 +4435,18 @@ impl BtReconnectWatch {
         self.redial_path = None;
     }
 
+    /// The same after a bring-up that stalled: the phone can drop its Bluetooth link while we wait, and
+    /// then nothing dials it again. At most BT_STALL_REDIALS times until CarPlay runs, so that a phone
+    /// that never starts CarPlay is left alone. Call after on_bringup_failed.
+    fn arm_stall_redial(&mut self, mac: Option<String>) -> bool {
+        if mac.is_none() || self.stall_redials >= BT_STALL_REDIALS {
+            return false;
+        }
+        self.stall_redials += 1;
+        self.arm_redial(mac);
+        true
+    }
+
     fn redialing(&self, path: &str) -> bool {
         self.redial_path.as_deref() == Some(path)
     }
@@ -4436,6 +4466,7 @@ impl BtReconnectWatch {
     }
 
     fn on_tunnel_start(&mut self) {
+        self.stall_redials = 0;
         self.clear_redial();
         self.pending = None;
         self.cooldown_until = None;
@@ -4951,6 +4982,32 @@ mod tests {
             assert!(watch.observe(t0 + Duration::from_secs(dt), true, 0, 0, &[(&phone, Some(true))]).is_none());
             assert!(watch.pending_at().is_none());
         }
+    }
+
+    #[test]
+    fn stalled_bringup_redials_the_phone_a_limited_number_of_times() {
+        let phone = dev("/dev_02_00_00_00_00_0A");
+        let mac = || Some("02:00:00:00:00:0A".to_string());
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let gone = [(&phone, Some(false))];
+        let mut w = BtReconnectWatch::new(Some(1));
+        w.observe(t0, true, 0, 0, &[(&phone, Some(true))]);
+        assert!(!w.arm_stall_redial(None), "unknown phone");
+        for n in 0..BT_STALL_REDIALS as u64 {
+            let t = t0 + s(60 * (n + 1));
+            w.on_bringup_failed(t);
+            assert!(w.arm_stall_redial(mac()));
+            assert!(w.observe(t + s(2), true, 1, 0, &gone).is_none(), "not during the cooldown");
+            assert!(w.observe(t + s(5), true, 1, 0, &gone).is_some(), "redial with Bluetooth down");
+            assert!(w.take_due(t + s(5), true).is_some());
+            assert!(w.observe(t + s(6), true, 1, 0, &gone).is_none(), "once per stall");
+        }
+        w.on_bringup_failed(t0 + s(600));
+        assert!(!w.arm_stall_redial(mac()), "used up");
+        assert!(w.observe(t0 + s(606), true, 1, 0, &gone).is_none());
+        w.on_tunnel_start();
+        assert!(w.arm_stall_redial(mac()), "CarPlay ran: counted anew");
     }
 
     #[test]
