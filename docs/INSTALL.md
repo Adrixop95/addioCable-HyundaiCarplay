@@ -38,11 +38,11 @@ This guide walks you through installing, updating, or removing **addioCable** (W
      ```
 3. Safely **eject** the USB stick.
 
-### Step B — Plug Into Your Car (~20 Seconds)
+### Step B — Plug Into Your Car (2–4 Minutes)
 
 1. Turn your car **ON (READY)** and wait until the infotainment home screen is completely loaded.
 2. Plug the USB stick into the **front USB data port** (the same port you use for wired CarPlay).
-3. Wait **15–30 seconds** without touching anything:
+3. Wait **2–4 minutes** without touching anything. A message on the screen says that the installation is running:
    - First, the installer runs a **safety preflight check** (`scripts/preflight.sh`) and verifies `SHA256SUMS`. If your car's firmware or Wi-Fi hardware doesn't match, it stops immediately without changing a single file and explains why in `INSTALL.log` on the stick.
    - If your car matches, it generates a unique private 5 GHz Wi-Fi password for your car (`/rw_data/om/iap2/ap.psk`), installs addioCable, enables autostart, and **reboots the screen automatically**.
 4. **Unplug the USB stick** while the screen is restarting (Hyundai logo). You do **not** leave the USB stick in the car!

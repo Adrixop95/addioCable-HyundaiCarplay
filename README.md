@@ -153,14 +153,14 @@ Go to [**Releases (Latest)**](https://github.com/LocalPaperAI/addioCable-Hyundai
    - Make sure `payload.sh`, `iap2`, `scripts`, and `deploy` sit directly on the USB drive (for example `E:\payload.sh`), **not** inside a subfolder!
 3. Safely **eject** the USB stick.
 
-### Step 3 — Plug Into Your Car (~20 Seconds)
+### Step 3 — Plug Into Your Car (2–4 Minutes)
 
 > [!NOTE]
 > Always do this **parked** with the car in **READY** mode (not just Accessory, so your 12 V battery doesn't drain).
 
 1. Turn the car **ON** and wait until the home screen finishes loading.
 2. Plug the USB stick into the car's **front USB data port**.
-3. Wait **15–30 seconds** — the installer checks your car, generates a unique private 5 GHz Wi-Fi password for your car, installs addioCable, and **reboots the screen automatically**.
+3. Wait **2–4 minutes** (a message on the screen says that the installation is running) — the installer checks your car, generates a unique private 5 GHz Wi-Fi password for your car, installs addioCable, and **reboots the screen automatically**.
 4. **Unplug the USB stick** while the screen is restarting (Hyundai logo).
 
 ### Step 4 — Pair Your Phone Once

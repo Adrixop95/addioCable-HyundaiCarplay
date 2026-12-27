@@ -645,9 +645,14 @@ if [ "${1:-}" = "--overview" ]; then
 	exit 0
 fi
 # Collecting keeps both cores busy for minutes, often while CarPlay is running: let audio and video go first.
-renice -n 15 -p $$ > /dev/null 2>&1 || true
+[ "${1:-}" = "--install-popup" ] || renice -n 15 -p $$ > /dev/null 2>&1 || true
 
 POPUP_ONLY=0
+INSTALL_STAGE=""
+if [ "${1:-}" = "--install-popup" ]; then	# start|done|failed <version> <usb_root>
+	INSTALL_STAGE=${2:-}; INSTALL_VER=${3:-}
+	[ $# -ge 3 ] && shift 3
+fi
 if [ "${1:-}" = "--popup-only" ]; then
 	POPUP_ONLY=1
 	shift
@@ -692,9 +697,9 @@ usb_fsync() {
 	sync 2>/dev/null || true
 }
 
-show_popup() {
-	[ "${COLLECT_NO_POPUP:-0}" = "1" ] && return 0
-	command -v dbus-send >/dev/null 2>&1 || return 0
+popup_bus() {	# fails when there is no bus to show a pop-up on
+	[ "${COLLECT_NO_POPUP:-0}" = "1" ] && return 1
+	command -v dbus-send >/dev/null 2>&1 || return 1
 	[ -f /tmp/session_appmgr.env ] && . /tmp/session_appmgr.env 2>/dev/null || true
 	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/session_appmgr 2>/dev/null)
 	if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
@@ -704,9 +709,11 @@ show_popup() {
 			[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && break
 		done
 	fi
-	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 0
+	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 1
 	export DBUS_SESSION_BUS_ADDRESS
+}
 
+popup_lang() {	# -> _lang
 	_lang="en"
 	if [ -f "$RW_OM/iap2/lang.conf" ]; then
 		_l=$(sed -n 's/^[[:space:]]*\(LANG=\)*\([a-zA-Z]*\).*/\2/p' "$RW_OM/iap2/lang.conf" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
@@ -715,7 +722,28 @@ show_popup() {
 		_l=$(sed -n 's/^LANG=\([a-zA-Z]*\).*/\1/p' /rw_data/ioniqapp/settings.conf 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
 		[ -n "$_l" ] && _lang="$_l"
 	fi
+}
 
+popup_send() {	# <title> <body> <ms>
+	_T=$1; _B=$2; _MS=$3
+	_le() { echo "$(($1 & 255)),$(($1 >> 8 & 255)),$(($1 >> 16 & 255)),$(($1 >> 24 & 255))"; }
+	_bytes() { printf %s "$1" | od -An -v -tu1 | tr -s ' \n' ',' | sed 's/^,//; s/,$//'; }
+
+	_p="$(_le 1),$(_le 1),$(_le 0),$(_le 2001),$(_le "$_MS"),$(_le "$(printf %s "$_T" | wc -c)"),$(_le "$(printf %s "$_B" | wc -c)"),$(_le 1),$(_le 0),$(_le 0)"
+	_tb=$(_bytes "$_T"); _bb=$(_bytes "$_B")
+	[ -n "$_tb" ] && _p="$_p,$_tb"
+	[ -n "$_bb" ] && _p="$_p,$_bb"
+
+	dbus-send --session --print-reply --reply-timeout=2000 \
+		--dest=com.lge.hkmc.avn.appfunc.NotificationManager \
+		/com/lge/hkmc/avn/appfunc/notification \
+		com.lge.hkmc.avn.appfunc.appInterface.NotifySystemPopupRequest \
+		int32:250 "array:byte:$_p" >/dev/null 2>&1 || true
+}
+
+show_popup() {
+	popup_bus || return 0
+	popup_lang
 	if [ -s "$USB/ioniqApp-bugreport.txt" ]; then
 		case "$_lang" in
 			de*)
@@ -795,22 +823,50 @@ show_popup() {
 				;;
 		esac
 	fi
-	_MS=10000
-	_le() { echo "$(($1 & 255)),$(($1 >> 8 & 255)),$(($1 >> 16 & 255)),$(($1 >> 24 & 255))"; }
-	_bytes() { printf %s "$1" | od -An -v -tu1 | tr -s ' \n' ',' | sed 's/^,//; s/,$//'; }
-
-	_p="$(_le 1),$(_le 1),$(_le 0),$(_le 2001),$(_le "$_MS"),$(_le "$(printf %s "$_T" | wc -c)"),$(_le "$(printf %s "$_B" | wc -c)"),$(_le 1),$(_le 0),$(_le 0)"
-	_tb=$(_bytes "$_T"); _bb=$(_bytes "$_B")
-	[ -n "$_tb" ] && _p="$_p,$_tb"
-	[ -n "$_bb" ] && _p="$_p,$_bb"
-
-	dbus-send --session --print-reply --reply-timeout=2000 \
-		--dest=com.lge.hkmc.avn.appfunc.NotificationManager \
-		/com/lge/hkmc/avn/appfunc/notification \
-		com.lge.hkmc.avn.appfunc.appInterface.NotifySystemPopupRequest \
-		int32:250 "array:byte:$_p" >/dev/null 2>&1 || true
+	popup_send "$_T" "$_B" 10000
 }
 
+# What the USB install is doing: the checks and copying take minutes, with nothing else on the screen.
+install_popup() {
+	popup_bus || return 0
+	popup_lang
+	_v=addioCable${INSTALL_VER:+ $INSTALL_VER}
+	case "$_lang:$INSTALL_STAGE" in
+		de*:start) _T="$_v wird installiert"; _B="Bitte nichts berühren, den USB-Stick nicht abziehen und das Auto nicht ausschalten. Es dauert 2-4 Minuten, danach startet der Bildschirm von selbst neu." ;;
+		de*:done) _T="$_v installiert"; _B="Der Bildschirm startet jetzt von selbst neu. Danach kann der USB-Stick abgezogen werden." ;;
+		de*:*) _T="$_v wurde nicht installiert"; _B="Die Installation wurde abgebrochen. Der Grund steht in INSTALL.log und CONTROL.log auf dem USB-Stick." ;;
+		fr*:start) _T="Installation de $_v"; _B="Ne touchez à rien, ne retirez pas la clé USB et ne coupez pas la voiture. Cela prend 2 à 4 minutes, puis l'écran redémarre tout seul." ;;
+		fr*:done) _T="$_v installé"; _B="L'écran redémarre maintenant tout seul. Vous pourrez ensuite retirer la clé USB." ;;
+		fr*:*) _T="$_v n'a pas été installé"; _B="L'installation s'est arrêtée. La raison est dans INSTALL.log et CONTROL.log sur la clé USB." ;;
+		it*:start) _T="Installazione di $_v"; _B="Non toccare nulla, non rimuovere la chiavetta USB e non spegnere l'auto. Ci vogliono 2-4 minuti, poi lo schermo si riavvia da solo." ;;
+		it*:done) _T="$_v installato"; _B="Lo schermo ora si riavvia da solo. Dopo puoi rimuovere la chiavetta USB." ;;
+		it*:*) _T="$_v non è stato installato"; _B="L'installazione si è interrotta. Il motivo è in INSTALL.log e CONTROL.log sulla chiavetta USB." ;;
+		sv*:start) _T="Installerar $_v"; _B="Rör ingenting, ta inte ut USB-minnet och stäng inte av bilen. Det tar 2-4 minuter, sedan startar skärmen om av sig själv." ;;
+		sv*:done) _T="$_v installerat"; _B="Skärmen startar nu om av sig själv. Därefter kan du ta ut USB-minnet." ;;
+		sv*:*) _T="$_v installerades inte"; _B="Installationen avbröts. Orsaken finns i INSTALL.log och CONTROL.log på USB-minnet." ;;
+		tr*:start) _T="$_v yükleniyor"; _B="Lütfen hiçbir şeye dokunmayın, USB belleği çıkarmayın ve aracı kapatmayın. 2-4 dakika sürer, sonra ekran kendiliğinden yeniden başlar." ;;
+		tr*:done) _T="$_v yüklendi"; _B="Ekran şimdi kendiliğinden yeniden başlıyor. Sonra USB belleği çıkarabilirsiniz." ;;
+		tr*:*) _T="$_v yüklenmedi"; _B="Yükleme durdu. Nedeni USB bellekteki INSTALL.log ve CONTROL.log dosyalarında yazıyor." ;;
+		pl*:start) _T="Trwa instalacja $_v"; _B="Niczego nie dotykaj, nie wyjmuj pendrive'a i nie wyłączaj auta. Potrwa to 2-4 minuty, potem ekran sam uruchomi się ponownie." ;;
+		pl*:done) _T="Zainstalowano $_v"; _B="Ekran zaraz sam uruchomi się ponownie. Potem możesz wyjąć pendrive." ;;
+		pl*:*) _T="Nie zainstalowano $_v"; _B="Instalacja została przerwana. Powód jest w plikach INSTALL.log i CONTROL.log na pendrivie." ;;
+		sk*:start) _T="Inštaluje sa $_v"; _B="Ničoho sa nedotýkajte, nevyťahujte USB kľúč a nevypínajte auto. Potrvá to 2-4 minúty, potom sa obrazovka sama reštartuje." ;;
+		sk*:done) _T="$_v nainštalované"; _B="Obrazovka sa teraz sama reštartuje. Potom môžete USB kľúč vytiahnuť." ;;
+		sk*:*) _T="$_v sa nenainštalovalo"; _B="Inštalácia sa zastavila. Dôvod je v súboroch INSTALL.log a CONTROL.log na USB kľúči." ;;
+		es*:start) _T="Instalando $_v"; _B="No toque nada, no retire la memoria USB ni apague el coche. Tarda de 2 a 4 minutos y después la pantalla se reinicia sola." ;;
+		es*:done) _T="$_v instalado"; _B="La pantalla se reinicia ahora sola. Después puede retirar la memoria USB." ;;
+		es*:*) _T="$_v no se ha instalado"; _B="La instalación se ha detenido. El motivo está en INSTALL.log y CONTROL.log en la memoria USB." ;;
+		*:start) _T="Installing $_v"; _B="Please do not touch anything, unplug the USB stick or switch the car off. It takes 2-4 minutes, then the screen restarts by itself." ;;
+		*:done) _T="$_v installed"; _B="The screen now restarts by itself. You can unplug the USB stick after that." ;;
+		*) _T="$_v was not installed"; _B="The installation stopped. The reason is in INSTALL.log and CONTROL.log on the USB stick." ;;
+	esac
+	case "$INSTALL_STAGE" in start) popup_send "$_T" "$_B" 60000 ;; *) popup_send "$_T" "$_B" 10000 ;; esac
+}
+
+if [ -n "$INSTALL_STAGE" ]; then
+	install_popup
+	exit 0
+fi
 if [ "$POPUP_ONLY" = "1" ]; then
 	show_popup
 	exit 0

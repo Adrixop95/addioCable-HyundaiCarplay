@@ -164,6 +164,21 @@ set_wireless_mode() {	# <mode> <by>
 	open_smack "$_sw_d/mode-changes.log"
 }
 
+# A message on the car's screen about the install: start, done or failed (texts in collect_logs.sh)
+install_popup() {
+	[ "$1" = start ] || wait	# for the first message, which is sent in the background
+	for _ip in "$usb_root/iap2/collect_logs.sh" "$usb_root/scripts/collect_logs.sh"; do
+		[ -f "$_ip" ] || continue
+		sh "$_ip" --install-popup "$1" "$_dep_ver" "$usb_root" < /dev/null > /dev/null 2>&1
+		return 0
+	done
+}
+# IONIQ Tools has its own messages for the start and for a refusal when it runs this script.
+install_end() {	# <exit status>
+	[ "$1" -eq 0 ] || [ "${IONIQAIO_FROM_IQ:-0}" = "1" ] || install_popup failed
+	usb_export_unlock
+}
+
 consume_marker() {
 	_cm_want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
 	for _cm_f in "$usb_root"/*; do
@@ -894,6 +909,9 @@ fi
 
 # ---- Deploy (preflight-gated, integrity-checked) -------------------------------------------
 if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; then
+	_dep_ver=$(sed -n 's/^ADDIO_VERSION=\([A-Za-z0-9._-]*\).*/\1/p' "$usb_root/iap2/iap2_bridge.sh" 2>/dev/null | head -n 1)
+	trap 'install_end $?' EXIT
+	[ "${IONIQAIO_FROM_IQ:-0}" = "1" ] || install_popup start &
 	if [ ! -f "$usb_root/scripts/preflight.sh" ]; then
 		log "deploy: REFUSED - missing scripts/preflight.sh on the stick (fail-closed)"
 		exit 1
@@ -908,6 +926,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 		exit 1
 	fi
 	log "deploy: preflight OK (INSTALL.log)"
+	install_popup start &	# again: the check took up to a minute
 	# The unit can restart in the middle of a deploy (seen in a car log): the marker is still on the
 	# stick then, and the deploy runs again from the start. Say so instead of leaving a gap in the log.
 	_dep_run=/rw_data/om/deploy.running
@@ -1113,6 +1132,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	printf '1\n' > "$usb_root/collect"
 	rm -f "$_dep_run"
 	log "deploy done - rebooting (collect armed for next insert)"
+	[ "${MARKER_RO:-0}" = "1" ] || install_popup done
 	reboot_hu
 	exit 0
 fi

@@ -74,6 +74,7 @@ jobs:
           sh tests/start-times.sh
           sh tests/log-overview.sh
           sh tests/wireless-mode.sh
+          sh tests/install-popup.sh
           if [ -d dist/usb-wifi-drivers/drivers ] && [ -f dist/usb-wifi-drivers/firmware/rt2870.bin ]; then
             ./tests/usb-wifi.sh
           fi
@@ -103,7 +104,7 @@ jobs:
           sh scripts/test-busybox.sh tests/redact.sh tests/collect-logs.sh tests/start-times.sh tests/log-overview.sh tests/cpu-sample.sh tests/flight-watch.sh tests/usb-startup.sh \
             tests/usb-workers.sh tests/usb-failed.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh \
             tests/boot-wifi.sh tests/boot-trial.sh tests/ap-conf.sh tests/carplay-ie.sh tests/split-coldboot.sh \
-            tests/ultra-keepalive.sh
+            tests/ultra-keepalive.sh tests/install-popup.sh
 
   c-and-rust-tests:
     runs-on: ubuntu-latest
