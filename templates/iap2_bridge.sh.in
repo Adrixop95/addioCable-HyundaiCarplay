@@ -1382,13 +1382,16 @@ ap_finish(){
   # while slower radio tuning runs (#2).
   { echo 0 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6; } 2>/dev/null
   { echo 4194304 > /proc/sys/net/core/rmem_max; echo 4194304 > /proc/sys/net/core/wmem_max; } 2>/dev/null
-  ap_fw_up
-  ensure_ll6
-  dhcp_up
+  # The network side and the radio side do not need each other: about 1 s and 1.3 s on a booting unit, so
+  # they run at the same time. The network side is the one in the background, because radio_report needs
+  # the variables chanim_apply sets.
+  { ap_fw_up; ensure_ll6 || true; dhcp_up; } < /dev/null &
+  _net_bg=$!
   # Apply fast write-only radio tuning (PM 0, ba_wsize 16, AssocResp 00:A0:40 CarPlay IE) BEFORE ap.ready
   # opens so the phone associates with final BlockAck & CarPlay IEs; readbacks run after in wl_ap_report.
   power_save_off
   chanim_apply
+  wait "$_net_bg" || true
   # iap2bt dials the phone once ap.ready exists. ap_creds + write_aa_env take 1-2 s and write_ids 4-5 s
   # on a booting unit, so when the early boot part has already staged the same values, open the gate
   # first and only refresh them after (each file is replaced with a rename).
