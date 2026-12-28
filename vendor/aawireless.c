@@ -52,6 +52,23 @@
 #define AAW_EV_DISABLED_FILE CPAAC_RUNDIR "/aa.ev_disabled"
 #define AAW_EV_FORCE_FILE    CPAAC_RUNDIR "/aa.ev_force"
 #define AAW_EV_BIN_FILE      CPAAC_RUNDIR "/aa_ev.bin"
+#ifndef AAW_DPI_RUN_FILE
+#define AAW_DPI_RUN_FILE      CPAAC_RUNDIR "/aa.dpi"
+#endif
+#ifndef AAW_DPI_IONIQAPP_FILE
+#define AAW_DPI_IONIQAPP_FILE "/rw_data/ioniqapp/aa_dpi"
+#endif
+#ifndef AAW_DPI_OM_FILE
+#define AAW_DPI_OM_FILE       "/rw_data/om/iap2/aa_dpi"
+#endif
+#ifndef AAW_DISPLAY_CONF_FILE
+#define AAW_DISPLAY_CONF_FILE "/rw_data/om/iap2/display.conf"
+#endif
+#ifndef AAW_RECONN_FILE
+#define AAW_RECONN_FILE       CPAAC_RUNDIR "/aa.reconn"
+#endif
+#define AAW_DPI_MIN 80
+#define AAW_DPI_MAX 400
 
 #define AA_EV_MAGIC            0x41414556u
 #define AA_EV_VERSION          1u
@@ -3190,11 +3207,147 @@ static int aa_parse_sensor_entry_type(const uint8_t *buf, size_t len, uint32_t *
 	return -1;
 }
 
-static int aa_ev_rewrite_sdr(const uint8_t *in_proto, size_t in_len,
-			     const uint8_t *conns, size_t n_conns,
-			     int *out_sensor_ch, uint8_t **out_frame, size_t *out_frame_len)
+/* ---- Issue #148: Android Auto display DPI / density override ----
+ * Valid custom DPI: 80..400 (0 or absent = stock 240 DPI untouched).
+ * Precedence (bypassed ONLY by cpaac.off, so it works on Wireless :5288 AA and Wired USB AA
+ * across mode=both, mode=aa, and mode=carplay):
+ *   1. /run/iap2bt/aa.dpi
+ *   2. /rw_data/ioniqapp/aa_dpi
+ *   3. /rw_data/om/iap2/aa_dpi
+ *   4. aa_dpi=<80..400> inside /rw_data/om/iap2/display.conf
+ * Note: an explicit 0 in a higher-priority file overrides lower-priority files back to stock. */
+static pthread_mutex_t g_aaw_dpi_mu = PTHREAD_MUTEX_INITIALIZER;
+static double g_aaw_dpi_ms = 0.0;
+static int g_aaw_dpi_val = 0;
+static int g_aaw_dpi_init = 0;
+
+static int aaw_parse_dpi_str(const char *s, int *out_dpi)
+{
+	if (!s || !out_dpi) return 0;
+	while (*s == ' ' || *s == '\t') s++;
+	if (*s < '0' || *s > '9') return 0;
+	char *endp = NULL;
+	errno = 0;
+	long v = strtol(s, &endp, 10);
+	if (endp == s || errno == ERANGE) return 0;
+	while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') endp++;
+	if (*endp != '\0' && *endp != '#') return 0;
+	if (v == 0) {
+		*out_dpi = 0;
+		return 1;
+	}
+	if (v >= AAW_DPI_MIN && v <= AAW_DPI_MAX) {
+		*out_dpi = (int)v;
+		return 1;
+	}
+	return 0;
+}
+
+static int aaw_read_dpi_file(const char *path, int *out_dpi)
+{
+	char buf[64];
+	if (read_small_file(path, buf, sizeof(buf)) != 0) return 0;
+	return aaw_parse_dpi_str(buf, out_dpi);
+}
+
+static int aaw_read_display_conf_dpi(const char *path, int *out_dpi)
+{
+	FILE *f = fopen(path, "r");
+	if (!f) return 0;
+	char line[256];
+	int found = 0;
+	while (fgets(line, sizeof(line), f)) {
+		char *hash = strchr(line, '#');
+		if (hash) *hash = '\0';
+		char *eq = strchr(line, '=');
+		if (!eq) continue;
+		*eq = '\0';
+		char *k = line;
+		while (*k == ' ' || *k == '\t') k++;
+		char *ke = k + strlen(k);
+		while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t' || ke[-1] == '\r' || ke[-1] == '\n')) *--ke = '\0';
+		if (strcmp(k, "aa_dpi") != 0) continue;
+		if (aaw_parse_dpi_str(eq + 1, out_dpi)) {
+			found = 1;
+			break;
+		}
+	}
+	fclose(f);
+	return found;
+}
+
+static int aaw_get_custom_dpi_ex(int force)
+{
+	double now = aaw_mono_ms();
+	pthread_mutex_lock(&g_aaw_dpi_mu);
+	if (!force && g_aaw_dpi_init && (now - g_aaw_dpi_ms) < 1000.0) {
+		int cached = g_aaw_dpi_val;
+		pthread_mutex_unlock(&g_aaw_dpi_mu);
+		return cached;
+	}
+	pthread_mutex_unlock(&g_aaw_dpi_mu);
+
+	int dpi = 0;
+	if (access(AAW_CPAAC_OFF_FLAG, F_OK) != 0) {
+		if (aaw_read_dpi_file(AAW_DPI_RUN_FILE, &dpi)) {
+			/* resolved from /run/iap2bt/aa.dpi */
+		} else if (aaw_read_dpi_file(AAW_DPI_IONIQAPP_FILE, &dpi)) {
+			/* resolved from /rw_data/ioniqapp/aa_dpi */
+		} else if (aaw_read_dpi_file(AAW_DPI_OM_FILE, &dpi)) {
+			/* resolved from /rw_data/om/iap2/aa_dpi */
+		} else if (aaw_read_display_conf_dpi(AAW_DISPLAY_CONF_FILE, &dpi)) {
+			/* resolved from /rw_data/om/iap2/display.conf */
+		} else {
+			dpi = 0;
+		}
+	}
+
+	pthread_mutex_lock(&g_aaw_dpi_mu);
+	g_aaw_dpi_val = dpi;
+	g_aaw_dpi_ms = now;
+	g_aaw_dpi_init = 1;
+	pthread_mutex_unlock(&g_aaw_dpi_mu);
+	return dpi;
+}
+
+static int aaw_get_custom_dpi(void)
+{
+	return aaw_get_custom_dpi_ex(0);
+}
+
+static int aaw_rewrite_video_config_dpi(const uint8_t *in_vc, size_t in_len, int custom_dpi, PbBuf *vc_out)
+{
+	size_t pos = 0;
+	PbField f;
+	int rc;
+	int had_density = 0;
+	while ((rc = pb_next(in_vc, in_len, &pos, &f)) > 0) {
+		if (f.field == 5 && f.wt == 0) {
+			/* VideoConfiguration.density (field 5, varint) */
+			pb_buf_tag(vc_out, 5, 0);
+			pb_buf_varint(vc_out, (uint64_t)custom_dpi);
+			had_density = 1;
+		} else {
+			/* Preserve field 9 (real_density) and all other fields bit-for-bit */
+			pb_buf_put(vc_out, in_vc + f.raw_off, f.raw_len);
+		}
+	}
+	if (rc < 0) return -1;
+	if (!had_density) {
+		pb_buf_tag(vc_out, 5, 0);
+		pb_buf_varint(vc_out, (uint64_t)custom_dpi);
+	}
+	return vc_out->oom ? -1 : 0;
+}
+
+static int aaw_rewrite_sdr(const uint8_t *in_proto, size_t in_len,
+			   int do_ev, const uint8_t *conns, size_t n_conns,
+			   int custom_dpi,
+			   int *out_sensor_ch, int *out_video_cfgs,
+			   uint8_t **out_frame, size_t *out_frame_len)
 {
 	*out_sensor_ch = -1;
+	*out_video_cfgs = 0;
 	*out_frame = NULL;
 	*out_frame_len = 0;
 
@@ -3207,6 +3360,7 @@ static int aa_ev_rewrite_sdr(const uint8_t *in_proto, size_t in_len,
 	PbField f;
 	int rc;
 	int found_sss = 0;
+	int video_cfgs = 0;
 
 	while ((rc = pb_next(in_proto, in_len, &pos, &f)) > 0) {
 		if (f.field != 1 || f.wt != 2) {
@@ -3214,95 +3368,142 @@ static int aa_ev_rewrite_sdr(const uint8_t *in_proto, size_t in_len,
 			continue;
 		}
 
-		/* Inspect Service submessage for field 1 (id) and field 2 (SensorSourceService) */
+		/* Inspect Service submessage for field 1 (id), field 2 (SensorSourceService),
+		 * and field 3 (MediaSinkService). */
 		size_t spos = 0;
 		PbField sf;
 		int src;
 		int svc_id = -1;
 		int has_sss = 0;
+		int has_mss = 0;
 		while ((src = pb_next(f.bytes, f.blen, &spos, &sf)) > 0) {
 			if (sf.field == 1 && sf.wt == 0) svc_id = (int)sf.varint;
 			else if (sf.field == 2 && sf.wt == 2) has_sss = 1;
+			else if (sf.field == 3 && sf.wt == 2) has_mss = 1;
 		}
 		if (src < 0) {
 			pb_buf_free(&top);
 			return -1;
 		}
-		if (!has_sss || svc_id <= 0 || svc_id > 255) {
+		int rewrite_sss = (do_ev && has_sss && svc_id > 0 && svc_id <= 255);
+		int rewrite_mss = (custom_dpi > 0 && has_mss);
+		if (!rewrite_sss && !rewrite_mss) {
 			pb_buf_put(&top, in_proto + f.raw_off, f.raw_len);
 			continue;
 		}
 
-		found_sss = 1;
-		*out_sensor_ch = svc_id;
+		if (rewrite_sss) {
+			found_sss = 1;
+			*out_sensor_ch = svc_id;
+		}
 
 		PbBuf svc_out;
 		pb_buf_init(&svc_out);
 		spos = 0;
 		while ((src = pb_next(f.bytes, f.blen, &spos, &sf)) > 0) {
-			if (sf.field != 2 || sf.wt != 2) {
-				pb_buf_put(&svc_out, f.bytes + sf.raw_off, sf.raw_len);
+			if (sf.field == 2 && sf.wt == 2 && rewrite_sss) {
+				PbBuf sss_out;
+				pb_buf_init(&sss_out);
+				int had_6 = 0, had_23 = 0, had_25 = 0;
+				size_t ppos = 0;
+				PbField pf;
+				int prc;
+				while ((prc = pb_next(sf.bytes, sf.blen, &ppos, &pf)) > 0) {
+					if (pf.field == 3 || pf.field == 4) {
+						/* Replace existing fuel/connector lists cleanly below */
+						continue;
+					}
+					if (pf.field == 1 && pf.wt == 2) {
+						uint32_t st = 0;
+						if (aa_parse_sensor_entry_type(pf.bytes, pf.blen, &st) == 0) {
+							if (st == 6) had_6 = 1;
+							else if (st == 23) had_23 = 1;
+							else if (st == 25) had_25 = 1;
+						}
+					}
+					pb_buf_put(&sss_out, sf.bytes + pf.raw_off, pf.raw_len);
+				}
+				if (prc < 0) {
+					pb_buf_free(&sss_out);
+					pb_buf_free(&svc_out);
+					pb_buf_free(&top);
+					return -1;
+				}
+
+				if (!had_6) {
+					static const uint8_t s6[4] = { 0x0A, 0x02, 0x08, 0x06 };
+					pb_buf_put(&sss_out, s6, sizeof(s6));
+				}
+				if (!had_23) {
+					static const uint8_t s23[4] = { 0x0A, 0x02, 0x08, 0x17 };
+					pb_buf_put(&sss_out, s23, sizeof(s23));
+				}
+				if (!had_25) {
+					static const uint8_t s25[4] = { 0x0A, 0x02, 0x08, 0x19 };
+					pb_buf_put(&sss_out, s25, sizeof(s25));
+				}
+
+				/* Unpacked supported_fuel_types = FUEL_TYPE_ELECTRIC (10) */
+				static const uint8_t fuel_ev[2] = { 0x18, 0x0A };
+				pb_buf_put(&sss_out, fuel_ev, sizeof(fuel_ev));
+
+				/* Unpacked supported_ev_connector_types */
+				for (size_t i = 0; i < n_conns; i++) {
+					if (conns[i] == 0) continue;
+					uint8_t cev[2] = { 0x20, conns[i] };
+					pb_buf_put(&sss_out, cev, sizeof(cev));
+				}
+
+				if (sss_out.oom) {
+					svc_out.oom = 1;
+				} else {
+					pb_buf_bytes(&svc_out, 2, sss_out.data, sss_out.len);
+				}
+				pb_buf_free(&sss_out);
 				continue;
 			}
 
-			PbBuf sss_out;
-			pb_buf_init(&sss_out);
-			int had_6 = 0, had_23 = 0, had_25 = 0;
-			size_t ppos = 0;
-			PbField pf;
-			int prc;
-			while ((prc = pb_next(sf.bytes, sf.blen, &ppos, &pf)) > 0) {
-				if (pf.field == 3 || pf.field == 4) {
-					/* Replace existing fuel/connector lists cleanly below */
-					continue;
-				}
-				if (pf.field == 1 && pf.wt == 2) {
-					uint32_t st = 0;
-					if (aa_parse_sensor_entry_type(pf.bytes, pf.blen, &st) == 0) {
-						if (st == 6) had_6 = 1;
-						else if (st == 23) had_23 = 1;
-						else if (st == 25) had_25 = 1;
+			if (sf.field == 3 && sf.wt == 2 && rewrite_mss) {
+				PbBuf mss_out;
+				pb_buf_init(&mss_out);
+				size_t mpos = 0;
+				PbField mf;
+				int mrc;
+				while ((mrc = pb_next(sf.bytes, sf.blen, &mpos, &mf)) > 0) {
+					if (mf.field == 4 && mf.wt == 2) {
+						/* MediaSinkService.video_configs (field 4, repeated VideoConfiguration) */
+						PbBuf vc_out;
+						pb_buf_init(&vc_out);
+						if (aaw_rewrite_video_config_dpi(mf.bytes, mf.blen, custom_dpi, &vc_out) != 0) {
+							pb_buf_free(&vc_out);
+							pb_buf_free(&mss_out);
+							pb_buf_free(&svc_out);
+							pb_buf_free(&top);
+							return -1;
+						}
+						pb_buf_bytes(&mss_out, 4, vc_out.data, vc_out.len);
+						pb_buf_free(&vc_out);
+						video_cfgs++;
+					} else {
+						pb_buf_put(&mss_out, sf.bytes + mf.raw_off, mf.raw_len);
 					}
 				}
-				pb_buf_put(&sss_out, sf.bytes + pf.raw_off, pf.raw_len);
-			}
-			if (prc < 0) {
-				pb_buf_free(&sss_out);
-				pb_buf_free(&svc_out);
-				pb_buf_free(&top);
-				return -1;
-			}
-
-			if (!had_6) {
-				static const uint8_t s6[4] = { 0x0A, 0x02, 0x08, 0x06 };
-				pb_buf_put(&sss_out, s6, sizeof(s6));
-			}
-			if (!had_23) {
-				static const uint8_t s23[4] = { 0x0A, 0x02, 0x08, 0x17 };
-				pb_buf_put(&sss_out, s23, sizeof(s23));
-			}
-			if (!had_25) {
-				static const uint8_t s25[4] = { 0x0A, 0x02, 0x08, 0x19 };
-				pb_buf_put(&sss_out, s25, sizeof(s25));
+				if (mrc < 0) {
+					pb_buf_free(&mss_out);
+					pb_buf_free(&svc_out);
+					pb_buf_free(&top);
+					return -1;
+				}
+				if (mss_out.oom) {
+					svc_out.oom = 1;
+				} else {
+					pb_buf_bytes(&svc_out, 3, mss_out.data, mss_out.len);
+				}
+				pb_buf_free(&mss_out);
+				continue;
 			}
 
-			/* Unpacked supported_fuel_types = FUEL_TYPE_ELECTRIC (10) */
-			static const uint8_t fuel_ev[2] = { 0x18, 0x0A };
-			pb_buf_put(&sss_out, fuel_ev, sizeof(fuel_ev));
-
-			/* Unpacked supported_ev_connector_types */
-			for (size_t i = 0; i < n_conns; i++) {
-				if (conns[i] == 0) continue;
-				uint8_t cev[2] = { 0x20, conns[i] };
-				pb_buf_put(&sss_out, cev, sizeof(cev));
-			}
-
-			if (sss_out.oom) {
-				svc_out.oom = 1;
-			} else {
-				pb_buf_bytes(&svc_out, 2, sss_out.data, sss_out.len);
-			}
-			pb_buf_free(&sss_out);
+			pb_buf_put(&svc_out, f.bytes + sf.raw_off, sf.raw_len);
 		}
 		if (svc_out.oom) {
 			top.oom = 1;
@@ -3312,15 +3513,17 @@ static int aa_ev_rewrite_sdr(const uint8_t *in_proto, size_t in_len,
 		pb_buf_free(&svc_out);
 	}
 
-	if (rc < 0 || !found_sss || top.oom) {
+	if (rc < 0 || (!found_sss && video_cfgs == 0) || top.oom) {
 		pb_buf_free(&top);
 		return -1;
 	}
 
+	*out_video_cfgs = video_cfgs;
 	*out_frame = top.data;
 	*out_frame_len = top.len;
 	return 0;
 }
+/* ---- end of Issue #148 DPI + unified SDR rewriter ---- */
 
 static uint8_t *aa_ev_build_batch_locked(size_t *out_len)
 {
@@ -3393,8 +3596,12 @@ void _ZN13MessageRouter13queueOutgoingEhPvm(void *router, uint8_t ch, void *buf,
 	if (ch == 0 && buf != NULL && len >= 4) {
 		const uint8_t *u8 = (const uint8_t *)buf;
 		if (u8[0] == 0x00 && u8[1] == 0x06) {
-			if (!aa_ev_enabled()) {
+			int do_ev = aa_ev_enabled();
+			int custom_dpi = aaw_get_custom_dpi();
+			if (!do_ev) {
 				__atomic_store_n(&g_aa_ev_active_fast, 0, __ATOMIC_RELEASE);
+			}
+			if (!do_ev && custom_dpi <= 0) {
 				fn(router, ch, buf, len);
 				return;
 			}
@@ -3403,39 +3610,56 @@ void _ZN13MessageRouter13queueOutgoingEhPvm(void *router, uint8_t ch, void *buf,
 			uint8_t conns[8] = { 5, 2, 0, 0, 0, 0, 0, 0 }; /* CCS2 + Type 2 fallback */
 			size_t n_conns = 2;
 			int sensor_ch = -1;
+			int video_cfgs = 0;
 			uint8_t *rewritten = NULL;
 			size_t rewritten_len = 0;
 
-			pthread_mutex_lock(&g_aa_ev_mu);
-			aa_ev_refresh_locked(now_ms, 1);
-			if (g_aa_ev.have_hdr && g_aa_ev.hdr.n_connectors > 0 && g_aa_ev.hdr.n_connectors <= 8) {
-				n_conns = g_aa_ev.hdr.n_connectors;
-				memcpy(conns, g_aa_ev.hdr.connectors, n_conns);
-			}
-			if (aa_ev_rewrite_sdr(u8 + 2, len - 2, conns, n_conns,
-					      &sensor_ch, &rewritten, &rewritten_len) == 0 &&
-			    rewritten != NULL && sensor_ch > 0) {
-				g_aa_ev.router = router;
-				g_aa_ev.sensor_self = NULL;
-				g_aa_ev.sensor_ch = (uint8_t)sensor_ch;
-				g_aa_ev.active = 1;
-				g_aa_ev.sub_6 = 0;
-				g_aa_ev.sub_23 = 0;
-				g_aa_ev.sub_25 = 0;
-				g_aa_ev.period_ms = 5000;
-				g_aa_ev.last_push_ms = 0.0;
-				g_aa_ev.last_pushed_seq = 0;
-				g_aa_ev.sent_batches = 0;
-				__atomic_store_n(&g_aa_ev_active_fast, 1, __ATOMIC_RELEASE);
+			if (do_ev) {
+				pthread_mutex_lock(&g_aa_ev_mu);
+				aa_ev_refresh_locked(now_ms, 1);
+				if (g_aa_ev.have_hdr && g_aa_ev.hdr.n_connectors > 0 && g_aa_ev.hdr.n_connectors <= 8) {
+					n_conns = g_aa_ev.hdr.n_connectors;
+					memcpy(conns, g_aa_ev.hdr.connectors, n_conns);
+				}
+				if (aaw_rewrite_sdr(u8 + 2, len - 2, 1, conns, n_conns, custom_dpi,
+						    &sensor_ch, &video_cfgs, &rewritten, &rewritten_len) == 0 &&
+				    rewritten != NULL) {
+					if (sensor_ch > 0) {
+						g_aa_ev.router = router;
+						g_aa_ev.sensor_self = NULL;
+						g_aa_ev.sensor_ch = (uint8_t)sensor_ch;
+						g_aa_ev.active = 1;
+						g_aa_ev.sub_6 = 0;
+						g_aa_ev.sub_23 = 0;
+						g_aa_ev.sub_25 = 0;
+						g_aa_ev.period_ms = 5000;
+						g_aa_ev.last_push_ms = 0.0;
+						g_aa_ev.last_pushed_seq = 0;
+						g_aa_ev.sent_batches = 0;
+						__atomic_store_n(&g_aa_ev_active_fast, 1, __ATOMIC_RELEASE);
+					}
+				} else {
+					free(rewritten);
+					rewritten = NULL;
+				}
+				pthread_mutex_unlock(&g_aa_ev_mu);
 			} else {
-				free(rewritten);
-				rewritten = NULL;
+				if (aaw_rewrite_sdr(u8 + 2, len - 2, 0, conns, 0, custom_dpi,
+						    &sensor_ch, &video_cfgs, &rewritten, &rewritten_len) != 0) {
+					free(rewritten);
+					rewritten = NULL;
+				}
 			}
-			pthread_mutex_unlock(&g_aa_ev_mu);
 
 			if (rewritten != NULL) {
-				cpaac_log_ext("aaw-ev: advertised EV SensorSource in ServiceDiscoveryResponse (ch=%d, fuel=ELECTRIC, connectors=%zu, %zu->%zu B)",
-					      sensor_ch, n_conns, len, rewritten_len);
+				if (sensor_ch > 0) {
+					cpaac_log_ext("aaw-ev: advertised EV SensorSource in ServiceDiscoveryResponse (ch=%d, fuel=ELECTRIC, connectors=%zu, %zu->%zu B)",
+						      sensor_ch, n_conns, len, rewritten_len);
+				}
+				if (video_cfgs > 0 && custom_dpi > 0) {
+					cpaac_log_ext("aaw-dpi: overrode VideoConfiguration density -> %d DPI (%d video_configs, %zu->%zu B)",
+						      custom_dpi, video_cfgs, len, rewritten_len);
+				}
 				g_ev_reentry++;
 				fn(router, 0, rewritten, rewritten_len);
 				g_ev_reentry--;
@@ -4000,6 +4224,9 @@ static void *aaw_thread(void *arg)
 	double established_at_ms = 0.0;
 	double handover_deadline_ms = 0.0;
 	double session_start_ms = 0.0;
+	double reconn_first_ms = 0.0;
+	int reconn_seen_dpi = -1;
+	char reconn_seen_tok[64] = "";
 	uint64_t session_accept_gen = 0;
 	FwdBuf pty_to_bt = { {0}, 0, 0 };
 	FwdBuf bt_to_pty = { {0}, 0, 0 };
@@ -4037,8 +4264,43 @@ static void *aaw_thread(void *arg)
 			pfds[idx_pty].revents = 0;
 		}
 
-		int pr = poll(pfds, (nfds_t)nfds, pty_m >= 0 ? 100 : 500);
+		int pr = poll(pfds, (nfds_t)nfds, (pty_m >= 0 || reconn_first_ms > 0.0) ? 100 : 500);
 		if (pr < 0 && errno == EINTR) continue;
+
+		/* 0a. Debounced live Wireless AA reconnect trigger (/run/iap2bt/aa.reconn, Issue #148):
+		 * wait ~1.2 s after the last DPI change/write so rapid +/- taps coalesce into one bounce. */
+		if (access(AAW_RECONN_FILE, F_OK) == 0) {
+			double now_rc = aaw_mono_ms();
+			int cur_dpi = aaw_get_custom_dpi_ex(1);
+			char tok[64] = "";
+			(void)read_small_file(AAW_RECONN_FILE, tok, sizeof(tok));
+			if (reconn_first_ms == 0.0 || cur_dpi != reconn_seen_dpi || strcmp(tok, reconn_seen_tok) != 0) {
+				reconn_first_ms = now_rc;
+				reconn_seen_dpi = cur_dpi;
+				snprintf(reconn_seen_tok, sizeof(reconn_seen_tok), "%s", tok);
+			} else if ((now_rc - reconn_first_ms) >= 1200.0) {
+				unlink(AAW_RECONN_FILE);
+				reconn_first_ms = 0.0;
+				reconn_seen_dpi = -1;
+				reconn_seen_tok[0] = '\0';
+				(void)aaw_flags_get();
+				int eff_dpi = aaw_get_custom_dpi_ex(1);
+				int est_now = (syms.is_aap_est && syms.is_aap_est(aa_main) != 0);
+				int tcp_now = (__atomic_load_n(&g_aa_tcp_fd, __ATOMIC_ACQUIRE) >= 0);
+				if (est_now || was_established || pty_m >= 0 || tcp_now) {
+					cpaac_log_ext("aaw-dpi: applying live DPI=%d via clean wireless AA reconnect", eff_dpi);
+					(void)force_teardown_aa(&syms, aa_main, &rfcomm_fd, &pty_m, pty_path, sizeof(pty_path),
+								&was_established, &handover_deadline_ms, &pty_to_bt, &bt_to_pty);
+					pty_hup = 0;
+				} else {
+					cpaac_log_ext("aaw-dpi: DPI=%d staged (no active wireless AA session; applies on next connect)", eff_dpi);
+				}
+			}
+		} else if (reconn_first_ms > 0.0) {
+			reconn_first_ms = 0.0;
+			reconn_seen_dpi = -1;
+			reconn_seen_tok[0] = '\0';
+		}
 
 		/* 0. Handle control socket (AAW_CTRL_SOCK) commands */
 		if (pr > 0 && idx_ctrl >= 0 && (pfds[idx_ctrl].revents & POLLIN)) {

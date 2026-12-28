@@ -1950,7 +1950,7 @@ audio_bind(){
   # Without an explicit display.conf or display_stock opt-out, default 12.3" panels (IONIQ 6/5)
   # to the wired physical dimensions (292x110 mm) so UI scale and iOS Smart Display Zoom match
   # wired CarPlay; Hyundai Inster (10.25" panel) keeps the framework's 243x91 default.
-  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa" "$R/cpaac.smooth" "$R/cpaac.delay" "$R/cpaac.corners" "$R/cpaac.theme" "$R/cpaac.alertpcm" "$R/cpaac.altopusall" "$R/cpaac.dual_nav" "$R/tbt_onboard" "$R/aa.audio" "$R/aa.ping_log_ms"
+  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa" "$R/cpaac.smooth" "$R/cpaac.delay" "$R/cpaac.corners" "$R/cpaac.theme" "$R/cpaac.alertpcm" "$R/cpaac.altopusall" "$R/cpaac.dual_nav" "$R/tbt_onboard" "$R/aa.dpi" "$R/aa.reconn" "$R/aa.audio" "$R/aa.ping_log_ms"
   if [ -f "$OM/iap2/dual_nav" ] || [ -f /rw_data/ioniqapp/dual_nav ]; then
     : > "$R/cpaac.dual_nav"; chmod 644 "$R/cpaac.dual_nav"; chsmack -a '*' "$R/cpaac.dual_nav" 2>/dev/null
     L "dual navigation: ON (cpaac.dual_nav)"
@@ -1958,6 +1958,26 @@ audio_bind(){
   if [ -f "$OM/iap2/tbt_onboard" ] || [ -f /rw_data/ioniqapp/tbt_onboard ]; then
     : > "$R/tbt_onboard"; chmod 644 "$R/tbt_onboard"; chsmack -a '*' "$R/tbt_onboard" 2>/dev/null
     L "cluster/HUD TBT source: onboard nav (tbt_onboard)"
+  fi
+  _aadpi=""; _aadpi_src=""
+  for _dpf in /rw_data/ioniqapp/aa_dpi "$OM/iap2/aa_dpi"; do
+    [ -s "$_dpf" ] || continue
+    _dpv=$(tr -d '\r' < "$_dpf" | sed 's/#.*//; s/^[ 	]*//; s/[ 	]*$//' | head -n 1)
+    case "$_dpv" in ''|*[!0-9]*) continue ;; esac
+    if [ "$_dpv" = "0" ]; then _aadpi="0"; _aadpi_src="$_dpf"; break; fi
+    if [ "$_dpv" -ge 80 ] 2>/dev/null && [ "$_dpv" -le 400 ] 2>/dev/null; then
+      _aadpi="$_dpv"; _aadpi_src="$_dpf"; break
+    fi
+  done
+  if [ -z "$_aadpi" ] && [ -s "$OM/iap2/display.conf" ]; then
+    _dpv=$(tr -d '\r' < "$OM/iap2/display.conf" | sed -n 's/#.*//; s/^[ 	]*aa_dpi[ 	]*=[ 	]*\([0-9][0-9]*\)[ 	]*$/\1/p' | head -n 1)
+    if [ -n "$_dpv" ] && [ "$_dpv" -ge 80 ] 2>/dev/null && [ "$_dpv" -le 400 ] 2>/dev/null; then
+      _aadpi="$_dpv"; _aadpi_src="$OM/iap2/display.conf"
+    fi
+  fi
+  if [ -n "$_aadpi" ] && [ "$_aadpi" != "0" ]; then
+    printf '%s\n' "$_aadpi" > "$R/aa.dpi"; chmod 644 "$R/aa.dpi"; chsmack -a '*' "$R/aa.dpi" 2>/dev/null
+    L "AA display DPI override: $_aadpi DPI ($_aadpi_src -> $R/aa.dpi)"
   fi
   aasrc=""; [ -s "$OM/iap2/aa_audio.conf" ] && aasrc="$OM/iap2/aa_audio.conf"
   [ -n "$aasrc" ] || for m in $(usb_mounts); do [ -s "$m/iap2_aa_audio.conf" ] && { aasrc="$m/iap2_aa_audio.conf"; break; }; done

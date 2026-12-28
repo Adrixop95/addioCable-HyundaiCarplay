@@ -37,6 +37,8 @@
 #   set-display    install custom iap2_display.conf -> reboot
 #   clear-display  remove display.conf/display_stock (restore panel default) -> reboot
 #   display-stock  opt into framework 243x91 default on 12.3" panels -> reboot
+#   aa-dpi-<80..400> / aa-dpi (file with N)  live Android Auto display DPI override (e.g. aa-dpi-160)
+#   aa-dpi-stock / aa-dpi-default / aa-dpi-off  restore stock Android Auto DPI (240) -> live reconnect
 #   corners-on     live: ask the phone for a square CarPlay picture, no black rounded corners (cornerMasks)
 #   corners-viewarea / corners-mask  live: the same plus a view area / plus the phone's mask feature
 #   corners-off    live: back to the phone's own rounded corners (default)
@@ -342,7 +344,7 @@ if [ -f "$usb_root/flight-box" ]; then
 		log "flight-box: snapshot saved -> ${snap:-flight-logs} (stays armed, no reboot)"
 	fi
 	_more=0
-	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light; do
+	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light; do
 		has_marker "$_m" && { _more=1; break; }
 	done
 	[ "$_more" -eq 1 ] || exit 0
@@ -504,6 +506,7 @@ if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has
 			echo "-- boot time --"; uptime 2>&1; cat /proc/uptime 2>&1; dmesg 2>/dev/null | grep -iE 'watchdog|soft lockup|oom|killed process|reboot' | tail -10
 			echo "== display override =="; ls -l /rw_data/om/iap2/display.conf /rw_data/om/iap2/display_stock 2>&1; cat /rw_data/om/iap2/display.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.display 2>&1
 			echo "== display corners =="; cat /rw_data/om/iap2/corners.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.corners 2>&1; grep -a 'corners:' /run/iap2bt/cpaac.log 2>/dev/null | tail -3
+			echo "== aa dpi =="; ls -l /rw_data/ioniqapp/aa_dpi /rw_data/om/iap2/aa_dpi /run/iap2bt/aa.dpi 2>&1; cat /rw_data/ioniqapp/aa_dpi /rw_data/om/iap2/aa_dpi /run/iap2bt/aa.dpi 2>&1; grep -a 'aaw-dpi:' /run/iap2bt/cpaac.log 2>/dev/null | tail -3
 			echo "-- descriptor --"; grep -a 'screenDisplay' /run/iap2bt/cpaac.log 2>/dev/null | tail -3; grep -a 'display override' /rw_data/om/iap2-bridge-boot.log 2>/dev/null | tail -2
 			echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
 			echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
@@ -624,6 +627,75 @@ if has_marker tbt-onboard || has_marker tbt-phone; then
 		log "tbt-source: phone CarPlay/AA (live in <=500 ms, no reboot)"
 	fi
 	consume_marker tbt-onboard; consume_marker tbt-phone
+	has_marker deploy || has_marker deploy-all || exit 0
+fi
+
+# Android Auto display DPI override (#148): aa-dpi-stock / aa-dpi-default / aa-dpi-off,
+# aa-dpi-<80..400> (e.g. aa-dpi-160), or aa-dpi / aa-dpi.txt containing an integer 80..400.
+_aadpi_action=""; _aadpi_val=""; _aadpi_dyn=""
+if has_marker aa-dpi-stock || has_marker aa-dpi-default || has_marker aa-dpi-off; then
+	_aadpi_action="stock"
+fi
+if [ -z "$_aadpi_action" ]; then
+	for _dir in "$usb_root/usb" "$usb_root"; do
+		[ -d "$_dir" ] || continue
+		for _p in "$_dir"/*; do
+			[ -f "$_p" ] || continue
+			_bn=$(basename "$_p" | tr 'A-Z' 'a-z')
+			case "$_bn" in
+				*.done|aa-dpi-stock|aa-dpi-stock.txt|aa-dpi-default|aa-dpi-default.txt|aa-dpi-off|aa-dpi-off.txt) continue ;;
+				aa-dpi-*.txt) _num=${_bn#aa-dpi-}; _num=${_num%.txt} ;;
+				aa-dpi-*)     _num=${_bn#aa-dpi-} ;;
+				*) continue ;;
+			esac
+			case "$_num" in
+				''|*[!0-9]*) continue ;;
+			esac
+			if [ "$_num" -ge 80 ] 2>/dev/null && [ "$_num" -le 400 ] 2>/dev/null; then
+				_aadpi_action="set"; _aadpi_val="$_num"; _aadpi_dyn="$_p"
+				break 2
+			else
+				log "aa-dpi: ignored out-of-range marker $_bn (valid: 80..400)"
+			fi
+		done
+	done
+fi
+if [ -z "$_aadpi_action" ] && has_marker aa-dpi; then
+	_mf=$(find_marker aa-dpi)
+	_num=$(tr -d '\r' < "$_mf" | sed 's/#.*//; s/^[ 	]*//; s/[ 	]*$//' | head -n 1)
+	case "$_num" in ''|*[!0-9]*) _num="" ;; esac
+	if [ "$_num" = "0" ]; then
+		_aadpi_action="stock"
+	elif [ -n "$_num" ] && [ "$_num" -ge 80 ] 2>/dev/null && [ "$_num" -le 400 ] 2>/dev/null; then
+		_aadpi_action="set"; _aadpi_val="$_num"
+	else
+		log "aa-dpi: ignored invalid value in $_mf (expected 0 or 80..400)"
+		consume_marker aa-dpi
+	fi
+fi
+if [ -n "$_aadpi_action" ]; then
+	if [ "$_aadpi_action" = "stock" ]; then
+		rm -f /rw_data/om/iap2/aa_dpi /rw_data/ioniqapp/aa_dpi /run/iap2bt/aa.dpi
+		if [ -d /run/iap2bt ]; then
+			printf '0\n' > /run/iap2bt/aa.reconn; open_smack /run/iap2bt/aa.reconn
+		fi
+		log "aa-dpi: restored stock (240 DPI; live wireless AA reconnect triggered)"
+	else
+		mkdir -p /rw_data/om/iap2
+		printf '%s\n' "$_aadpi_val" > /rw_data/om/iap2/aa_dpi; open_smack /rw_data/om/iap2/aa_dpi
+		if [ -d /rw_data/ioniqapp ]; then
+			printf '%s\n' "$_aadpi_val" > /rw_data/ioniqapp/aa_dpi; open_smack /rw_data/ioniqapp/aa_dpi
+		fi
+		if [ -d /run/iap2bt ]; then
+			printf '%s\n' "$_aadpi_val" > /run/iap2bt/aa.dpi; open_smack /run/iap2bt/aa.dpi
+			printf '%s\n' "$_aadpi_val" > /run/iap2bt/aa.reconn; open_smack /run/iap2bt/aa.reconn
+		fi
+		log "aa-dpi: set to $_aadpi_val DPI (live wireless AA reconnect triggered)"
+	fi
+	consume_marker aa-dpi-stock; consume_marker aa-dpi-default; consume_marker aa-dpi-off; consume_marker aa-dpi
+	if [ -n "$_aadpi_dyn" ] && [ -f "$_aadpi_dyn" ]; then
+		mv "$_aadpi_dyn" "${_aadpi_dyn}.done" 2>/dev/null || rm -f "$_aadpi_dyn" 2>/dev/null || true
+	fi
 	has_marker deploy || has_marker deploy-all || exit 0
 fi
 
