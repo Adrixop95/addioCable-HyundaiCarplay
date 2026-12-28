@@ -105,7 +105,7 @@ gaps and RTP timestamps, and the playout log's jumps/margins/underruns).
 
 ## Docs and skills
 
-`docs/INSTALL.md`, `AGENTS.md`, `REPRODUCE.md`, `RUNBOOK.md`, `TESTING.md`,
+`docs/INSTALL.md`, `CONTRIBUTING.md`, `REPRODUCE.md`, `RUNBOOK.md`, `TESTING.md`,
 `FINDINGS-2026-12-02.md`, `FINDINGS-2026-12-03.md`, `diagnostics/`; skills
 `gen5w-carplay-audio-stutter-sniff`, `gen5w-carplay-cluster-hud-capture`,
 `gen5w-carplay-usb-release-install`.

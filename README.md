@@ -2,7 +2,7 @@
 
 # addioCable
 
-### Wireless Apple CarPlay & Wireless Android Auto for Hyundai/Kia Gen5W_L — No Dongle Required
+### Wireless Apple CarPlay & Wireless Android Auto for Hyundai/Kia Gen5W_L (No Dongle Required)
 
 [![Status](https://img.shields.io/badge/status-stable-2ea44f?style=flat-square)](docs/SUPPORTED.md)
 [![Firmware](https://img.shields.io/badge/software-260128%20%7C%20260820-0969da?style=flat-square)](docs/SUPPORTED.md)
@@ -11,12 +11,22 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Development-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/iannedev)
 
-*Get in your car and drive — CarPlay & Android Auto start automatically over 5 GHz Wi-Fi.*
-*No external adapter box. No cable. No permanent firmware changes. 100% reversible in 20 seconds.*
+*Get in your car and drive: CarPlay and Android Auto start automatically over 5 GHz Wi-Fi.*
+*No external adapter box. No cable. No permanent firmware changes. Reversible in 20 seconds.*
 
-[Will It Work on My Car?](#will-it-work-on-my-car) · [**Settings Guide (Plain English)**](docs/SETTINGS-GUIDE.md) · [IONIQ Tools App](#optional-on-screen-companion-app-ioniq-tools) · [Install Guide](#how-to-install-no-building--no-terminal-needed) · [How to Update](#how-to-update-later) · [How to Uninstall](#how-to-uninstall-back-to-100-factory) · [Get Help & Logs](#troubleshooting--reporting-an-issue) · [FAQ](#frequently-asked-questions) · [For Developers](#for-developers--advanced-users) · [Support](#support-the-project)
+[Safety & Architecture](#safety--architecture) · [Will It Work on My Car?](#will-it-work-on-my-car) · [**Settings Guide (Plain English)**](docs/SETTINGS-GUIDE.md) · [IONIQ Tools App](#optional-on-screen-companion-app-ioniq-tools) · [Install Guide](#how-to-install-no-building--no-terminal-needed) · [How to Update](#how-to-update-later) · [How to Uninstall](#how-to-uninstall-back-to-100-factory) · [Get Help & Logs](#troubleshooting--reporting-an-issue) · [FAQ](#frequently-asked-questions) · [For Developers](#for-developers--advanced-users) · [Support](#support-the-project)
 
 </div>
+
+---
+
+## Safety & Architecture
+
+- Stock read-only `/app` and system partitions are never modified on disk; runtime shims and patched `vbtd` run via `/tmp` and `/run` RAM bind mounts, with persistent state isolated under `/rw_data/om`.
+- `scripts/preflight.sh` checks exact firmware build (`260128` / `260820`), stock binary SHA-256 digests, and `SHA256SUMS` before deploying, failing closed without altering the unit if anything differs.
+- A boot-trial counter (`boot.trial`) automatically skips early boot binds after repeated incomplete starts so a bad build cannot trap `AppProjection` in a restart loop.
+- Verbose diagnostics and packet captures are off by default and run in tmpfs when enabled to avoid eMMC flash wear.
+- One-step USB uninstall (`addioCable-USB-Uninstall.zip` / `IONIQ-AIO-USB-Uninstall.zip` or `disable-ap` marker) removes hooks and restores stock boot cleanly.
 
 ---
 
@@ -24,13 +34,13 @@
 
 Check **3 things** before you start (takes 30 seconds in your car):
 
-1. **Supported car model (Linux Gen5W_L infotainment — *not* ccNC):**
-   - **Hyundai IONIQ 6** — Verified
-   - **Hyundai IONIQ 5** *(`NE`, incl. EU MY21–MY22 `260820` — Wireless CarPlay, Wireless Android Auto, CarPlay Ultra, Windscreen HUD + Cluster TBT & Apple Maps EV routing)* — Verified
-   - **Hyundai Inster** — Verified
-   - **Kia EV6** *(Wi-Fi-equipped trims, plus non-Wi-Fi `260128` `vbtd-63` trims via [USB Wi-Fi fallback](docs/USB-WIFI.md) + USB hub)* — Verified
-   - **Hyundai i30 Sedan / i30 Sedan N / Elantra (`CN7_PE` / `CN7N_PE`)** — Verified
-   - **Hyundai Tucson (`NX4` HEV, 2023 EU, `260820`)** — Verified
+1. **Supported car model (Linux Gen5W_L infotainment - *not* ccNC):**
+   - **Hyundai IONIQ 6**: Verified
+   - **Hyundai IONIQ 5** *(`NE`, incl. EU MY21–MY22 `260820` - Wireless CarPlay, Wireless Android Auto, CarPlay Ultra, Windscreen HUD + Cluster TBT & Apple Maps EV routing)* - Verified
+   - **Hyundai Inster**: Verified
+   - **Kia EV6** *(Wi-Fi-equipped trims, plus non-Wi-Fi `260128` `vbtd-63` trims via [USB Wi-Fi fallback](docs/USB-WIFI.md) + USB hub)* - Verified
+   - **Hyundai i30 Sedan / i30 Sedan N / Elantra (`CN7_PE` / `CN7N_PE`)**: Verified
+   - **Hyundai Tucson (`NX4` HEV, 2023 EU, `260820`)**: Verified
    - [Experimental USB Wi-Fi fallback](docs/USB-WIFI.md) for units without built-in Wi-Fi (`vbtd-51` or `260128` `vbtd-63` + supported USB Wi-Fi adapter; test with `addioCable-USB-WiFi-Probe.zip` first).
    - *Not supported:* Android-based Gen5W and ccNC screens.
 2. **Software version ends in `260128` or `260820`:**
@@ -54,80 +64,80 @@ See [docs/SUPPORTED.md](docs/SUPPORTED.md) for the full compatibility table.
 | **Music & audio quality** | **Working** | Glitch-free AAC-LC 48 kHz media, 48 kHz stereo Siri / Nav TTS / AltAudio prompts, and phone calls |
 | **Dashboard & HUD turn-by-turn directions** | **Working** | **CarPlay** (Apple Maps & Google Maps; iOS Waze does not send TBT) and **Android Auto** (Google Maps & Waze), in **km/m** or **miles/yards** |
 | **Apple Maps & Google Maps EV Routing** | **Working** | **CarPlay (Apple Maps)** & **Android Auto (Google Maps)**: automatic charging-stop planning, arrival battery %, live BMS `Wh` / SoC / outside & battery temp / HVAC load / charging state straight from SocketCAN (`can0`/`can1`; auto CCS2/CCS1 by region; custom `ev_battery_kwh` / `ev_plugs` supported) |
-| **CarPlay Climate Bar, Car Page, Volume & Notices** | **Opt-in** | Bottom climate bar in Full-Screen (`1920×720`) + automatic Side dock in Split-Screen (`1280×720`), live **Vehicle / Car Page** (`English`, `Deutsch`, `Français`, `Italiano`, `Svenska`, `Türkçe`, `Polski`, `Español`, `Slovenčina` — Battery/Range/Temps/12 V/Odometer, Rear Defogger, Heated Steering Wheel, Pre-conditioning, SLI Mute, Car Home & IONIQ Tools shortcuts), **Car Volume** sliders, and live Car Notices (`vs-on`, `cmd-temp`, `cmd-all`, or 1-tap in **IONIQ Control**; optional Full CarPlay Ultra `Climate` & `Vehicle` apps via `vs-ultra` after a one-time *Forget This Car* + re-pair with mobile data on; see [docs/VEHICLE-STATE.md](docs/VEHICLE-STATE.md)) |
+| **CarPlay Climate Bar, Car Page, Volume & Notices** | **Opt-in** | Bottom climate bar in Full-Screen (`1920×720`) + automatic Side dock in Split-Screen (`1280×720`), live **Vehicle / Car Page** (`English`, `Deutsch`, `Français`, `Italiano`, `Svenska`, `Türkçe`, `Polski`, `Español`, `Slovenčina` - Battery/Range/Temps/12 V/Odometer, Rear Defogger, Heated Steering Wheel, Pre-conditioning, SLI Mute, Car Home & IONIQ Tools shortcuts), **Car Volume** sliders, and live Car Notices (`vs-on`, `cmd-temp`, `cmd-all`, or 1-tap in **IONIQ Control**; optional Full CarPlay Ultra `Climate` & `Vehicle` apps via `vs-ultra` after a one-time *Forget This Car* + re-pair with mobile data on; see [docs/VEHICLE-STATE.md](docs/VEHICLE-STATE.md)) |
 | **Vehicle Light / Dark Theme Sync & Square Corners** | **Working** | Live CarPlay Day/Night appearance synced with the car's own GUI theme (`theme-vehicle` default), plus optional edge-to-edge square display corners (`corners-on` or 1-tap in **IONIQ Control**) |
 | **Now Playing & album art** | **Working** | Shows track info and album cover on the head unit and dashboard across **CarPlay & Wireless Android Auto** |
 | **Screen sharpness / layout** | **Working** | Matches wired CarPlay scaling (including iPhone Smart Display Zoom) |
 | **Wired USB CarPlay / Android Auto** | **Working** | Still works normally whenever you plug in a cable |
-| **Bluelink / Kia Connect** | **Untouched** | Uses the car's cellular modem — addioCable never touches Bluelink |
+| **Bluelink / Kia Connect** | **Untouched** | Uses the car's cellular modem - addioCable never touches Bluelink |
 
 ---
 
 ## Optional On-Screen Companion App: IONIQ Tools
 
-Every release also publishes **`IONIQ-AIO-USB-Install.zip`**, an All-in-One USB package that installs **addioCable** together with [**IONIQ Tools (`ioniqApp`)**](https://github.com/LocalPaperAI/ioniqApp) — a native `1920×720` control suite integrated straight into your car's Home screen (Hyundai `eco3.0` & `new2.0`, Kia `new2.0`, and Genesis `qml_genesis`, automatic Day/Night theme, **8 languages**: English, Italiano, Français, Deutsch, Svenska, Türkçe, Polski, Español).
+Every release also publishes **`IONIQ-AIO-USB-Install.zip`**, an All-in-One USB package that installs **addioCable** together with [**IONIQ Tools (`ioniqApp`)**](https://github.com/LocalPaperAI/ioniqApp): a native `1920×720` control suite integrated straight into your car's Home screen (Hyundai `eco3.0` & `new2.0`, Kia `new2.0`, and Genesis `qml_genesis`, automatic Day/Night theme, **8 languages**: English, Italiano, Français, Deutsch, Svenska, Türkçe, Polski, Español).
 
 <p align="center">
-  <img src="docs/screenshots/ioniq-tools/00-control-dark.jpg" alt="IONIQ Control — Night Theme on Hyundai Gen5W" width="100%">
+  <img src="docs/screenshots/ioniq-tools/00-control-dark.jpg" alt="IONIQ Control - Night Theme on Hyundai Gen5W" width="100%">
 </p>
 
 ### What IONIQ Tools Adds on Your Car Screen
 
-- **1-Tap Wireless CarPlay & Android Auto Settings** — Pause/resume the 5 GHz hotspot live without rebooting, switch modes (`Both` / `CarPlay` / `Android Auto`), configure **CarPlay Climate & Car Page** (`Off` | `View` | `Temp` | `Full`) and **Climate Style** (`Classic` bottom bar | `Apps` | `Ultra`), **Dock Position**, **Square Display Corners**, **EV Routing Battery (`42`–`84 kWh`) & Charging Plugs (`CCS2` / `CCS1` / `NACS` / `CHAdeMO`)**, and **Auto-open CarPlay / Android Auto** on startup.
-- **Live EV Power & Efficiency Split-Screen Dashboard** — Upgrades one of the right-hand Split-Screen cards (**Energy**, **Compass**, **Clock**, or **EV**) alongside CarPlay, Android Auto, Navigation, Radio, or Media with a live **`kW` Power & Regenerative Braking 5-minute graph**, a **30-km per-km Efficiency graph** (`kWh/100 km`, `km/kWh`, `Wh/km`, `mi/kWh`), and **6 customizable tiles** across **15 live EV metrics** (SoC, Range, Battery min/max `°C`, 12 V battery, Climate kW, Regen kWh, Fast-charge time, and more).
-- **Boot & Safety Quality-of-Life** — **Auto-confirm** the startup safety disclaimer with zero flash, **Fast Boot** (*Navigation later*, making the Home screen responsive ~10–18 s sooner on cold start), and **Block Hyundai OTA Updates** while keeping Bluelink & eCall/SOS working normally.
-- **Automatic Cabin Comfort (`Ignition & °C` + `Bluelink Climate`)** — Automatically turn on **heated or ventilated seats & heated steering wheel** at ignition based on outside `°C` and passenger/rear door boarding; add **`Smart` Summer Vent-Only** (fresh-air cabin flush with A/C & heater off), **Fresh Air / Recirculate** intake control, **`Auto °C`** seat comfort, and **15 min – 24 h** runtime to Bluelink remote climate.
-- **Vehicle Shortcuts & Diagnostics** — **EU Speed Limit Info (`SLI`)** chime mute on ignition (`OEM` | `Mute 2s` | `CAN`), **Manual Battery Pre-conditioning** without setting a nav charger, independent **Console `★` & Steering-Wheel `★` Button Mappers**, persistent **Top Status Bar** CarPlay & Battery icons, **Custom Boot Logo** (`.mp4` presets or USB `.mp4`), **1-Tap Privacy-Redacted USB Log Export**, Wi-Fi Manager, Dropbear SSH (`:2222`), and a standalone **Linux PTY Terminal**.
+- **1-Tap Wireless CarPlay & Android Auto Settings**: Pause/resume the 5 GHz hotspot live without rebooting, switch modes (`Both` / `CarPlay` / `Android Auto`), configure **CarPlay Climate & Car Page** (`Off` | `View` | `Temp` | `Full`) and **Climate Style** (`Classic` bottom bar | `Apps` | `Ultra`), **Dock Position**, **Square Display Corners**, **EV Routing Battery (`42`–`84 kWh`) & Charging Plugs (`CCS2` / `CCS1` / `NACS` / `CHAdeMO`)**, and **Auto-open CarPlay / Android Auto** on startup.
+- **Live EV Power & Efficiency Split-Screen Dashboard**: Upgrades one of the right-hand Split-Screen cards (**Energy**, **Compass**, **Clock**, or **EV**) alongside CarPlay, Android Auto, Navigation, Radio, or Media with a live **`kW` Power & Regenerative Braking 5-minute graph**, a **30-km per-km Efficiency graph** (`kWh/100 km`, `km/kWh`, `Wh/km`, `mi/kWh`), and **6 customizable tiles** across **15 live EV metrics** (SoC, Range, Battery min/max `°C`, 12 V battery, Climate kW, Regen kWh, Fast-charge time, and more).
+- **Boot & Safety Quality-of-Life**: **Auto-confirm** the startup safety disclaimer with zero flash, **Fast Boot** (*Navigation later*, making the Home screen responsive ~10–18 s sooner on cold start), and **Block Hyundai OTA Updates** while keeping Bluelink & eCall/SOS working normally.
+- **Automatic Cabin Comfort (`Ignition & °C` + `Bluelink Climate`)**: Automatically turn on **heated or ventilated seats & heated steering wheel** at ignition based on outside `°C` and passenger/rear door boarding; add **`Smart` Summer Vent-Only** (fresh-air cabin flush with A/C & heater off), **Fresh Air / Recirculate** intake control, **`Auto °C`** seat comfort, and **15 min – 24 h** runtime to Bluelink remote climate.
+- **Vehicle Shortcuts & Diagnostics**: **EU Speed Limit Info (`SLI`)** chime mute on ignition (`OEM` | `Mute 2s` | `CAN`), **Manual Battery Pre-conditioning** without setting a nav charger, independent **Console `★` & Steering-Wheel `★` Button Mappers**, persistent **Top Status Bar** CarPlay & Battery icons, **Custom Boot Logo** (`.mp4` presets or USB `.mp4`), **1-Tap Privacy-Redacted USB Log Export**, Wi-Fi Manager, Dropbear SSH (`:2222`), and a standalone **Linux PTY Terminal**.
 
 <table>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/01-home-grid.jpg" alt="Home Grid & Status Bar Shortcuts" width="100%">
-      <p align="center"><sub><b>Home Screen & Status Bar</b> — Native Home tiles + persistent top-bar CarPlay & Battery Pre-conditioning shortcuts</sub></p>
+      <p align="center"><sub><b>Home Screen & Status Bar</b>: Native Home tiles + persistent top-bar CarPlay & Battery Pre-conditioning shortcuts</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/04-split-ev-power.jpg" alt="Live EV Split-Screen Dashboard (Power)" width="100%">
-      <p align="center"><sub><b>Live EV Split-Screen (Power)</b> — Real-time kW draw & green regen 5-min bar graph + 6 customizable EV tiles</sub></p>
+      <p align="center"><sub><b>Live EV Split-Screen (Power)</b>: Real-time kW draw & green regen 5-min bar graph + 6 customizable EV tiles</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/05-split-ev-efficiency.jpg" alt="Live EV Split-Screen Dashboard (Efficiency)" width="100%">
-      <p align="center"><sub><b>Live EV Split-Screen (Efficiency)</b> — Tap the graph to switch to 30-km per-km consumption & Night theme</sub></p>
+      <p align="center"><sub><b>Live EV Split-Screen (Efficiency)</b>: Tap the graph to switch to 30-km per-km consumption & Night theme</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/02-carplay-climate-ev.jpg" alt="CarPlay Climate Style & EV Routing" width="100%">
-      <p align="center"><sub><b>CarPlay Climate Style & EV Routing</b> — 1-tap EV battery/plug presets & Classic / Apps / Ultra CarPlay styles</sub></p>
+      <p align="center"><sub><b>CarPlay Climate Style & EV Routing</b>: 1-tap EV battery/plug presets & Classic / Apps / Ultra CarPlay styles</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/03-boot-autoproj-ota.jpg" alt="Auto-Confirm, Auto-Open CarPlay, Fast Boot & OTA Blocker" width="100%">
-      <p align="center"><sub><b>Boot, Auto-Open & OTA Guard</b> — Dock, Square Corners, Auto-Confirm, Auto-Open CarPlay, Fast Boot & OTA Blocker</sub></p>
+      <p align="center"><sub><b>Boot, Auto-Open & OTA Guard</b>: Dock, Square Corners, Auto-Confirm, Auto-Open CarPlay, Fast Boot & OTA Blocker</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/06-climate-ignition.jpg" alt="Ignition Auto-Heated & Ventilated Seats" width="100%">
-      <p align="center"><sub><b>Ignition Auto-Heat & Seat Cool</b> — Per-seat & wheel auto-heat, door detection, summer seat cooling & °C thresholds</sub></p>
+      <p align="center"><sub><b>Ignition Auto-Heat & Seat Cool</b>: Per-seat & wheel auto-heat, door detection, summer seat cooling & °C thresholds</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/07-climate-bluelink.jpg" alt="Bluelink Smart Vent-Only & 24h Climate" width="100%">
-      <p align="center"><sub><b>Bluelink Remote Climate</b> — Smart Summer Vent-Only, Fresh Air intake, Auto °C front seats & 15m–24h runtime</sub></p>
+      <p align="center"><sub><b>Bluelink Remote Climate</b>: Smart Summer Vent-Only, Fresh Air intake, Auto °C front seats & 15m–24h runtime</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/ioniq-tools/08-vehicle-controls.jpg" alt="Vehicle & Controls — Pre-conditioning, Star Buttons & EU SLI" width="100%">
-      <p align="center"><sub><b>Vehicle & Controls</b> — Manual Battery Pre-conditioning, Console & Wheel ★ Mapper, EU SLI Mute & Split-Screen slot</sub></p>
+      <img src="docs/screenshots/ioniq-tools/08-vehicle-controls.jpg" alt="Vehicle & Controls - Pre-conditioning, Star Buttons & EU SLI" width="100%">
+      <p align="center"><sub><b>Vehicle & Controls</b>: Manual Battery Pre-conditioning, Console & Wheel ★ Mapper, EU SLI Mute & Split-Screen slot</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/09-boot-logo.jpg" alt="Custom Boot Logo & Splash Animation" width="100%">
-      <p align="center"><sub><b>Tools, Logs & Custom Boot Logo</b> — Built-in Hyundai / N / Genesis / Kia `.mp4` presets, USB `.mp4` & 1-tap log export</sub></p>
+      <p align="center"><sub><b>Tools, Logs & Custom Boot Logo</b>: Built-in Hyundai / N / Genesis / Kia `.mp4` presets, USB `.mp4` & 1-tap log export</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/ioniq-tools/11-settings-languages.jpg" alt="6-Language Settings & Vehicle Type" width="100%">
-      <p align="center"><sub><b>6 Languages & Powertrain Detection</b> — Instant EN / IT / FR / DE / SV / TR switch & Electric / Hybrid / Petrol filter</sub></p>
+      <p align="center"><sub><b>6 Languages & Powertrain Detection</b>: Instant EN / IT / FR / DE / SV / TR switch & Electric / Hybrid / Petrol filter</sub></p>
     </td>
   </tr>
 </table>
@@ -136,9 +146,9 @@ Every release also publishes **`IONIQ-AIO-USB-Install.zip`**, an All-in-One USB 
 
 ## How to Install (No Building · No Terminal Needed)
 
-Works on **Windows, Mac, Linux, Chromebook, Android, or iPhone**. You do **not** leave the USB stick plugged into your car — you only plug it in once (~20 seconds) to install, then unplug it and put it in your glovebox.
+Works on **Windows, Mac, Linux, Chromebook, Android, or iPhone**. You do **not** leave the USB stick plugged into your car - you only plug it in once (~20 seconds) to install, then unplug it and put it in your glovebox.
 
-### Step 1 — Download the Ready-to-Use USB Zip
+### Step 1: Download the Ready-to-Use USB Zip
 
 Go to [**Releases (Latest)**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/releases/latest) and download **one** file:
 
@@ -146,7 +156,7 @@ Go to [**Releases (Latest)**](https://github.com/LocalPaperAI/addioCable-Hyundai
 - **`addioCable-USB-Install.zip`** *(Wireless CarPlay & Android Auto bridge standalone, without the IONIQ Tools app)*
 - *Or pick `*-CarPlay-Only.zip` / `*-AndroidAuto-Only.zip` if you only want one wireless protocol.*
 
-### Step 2 — Copy Onto Your Jailbreak USB Stick
+### Step 2: Copy Onto Your Jailbreak USB Stick
 
 1. Plug your FAT32/exFAT jailbreak USB stick into your computer (or phone).
 2. Unzip the `.zip` file and **copy all files inside directly onto the main (top) folder of your USB stick**:
@@ -154,17 +164,17 @@ Go to [**Releases (Latest)**](https://github.com/LocalPaperAI/addioCable-Hyundai
    - Make sure `payload.sh`, `iap2`, `scripts`, and `deploy` sit directly on the USB drive (for example `E:\payload.sh`), **not** inside a subfolder!
 3. Safely **eject** the USB stick.
 
-### Step 3 — Plug Into Your Car (2–4 Minutes)
+### Step 3: Plug Into Your Car (2–4 Minutes)
 
 > [!NOTE]
 > Always do this **parked** with the car in **READY** mode (not just Accessory, so your 12 V battery doesn't drain).
 
 1. Turn the car **ON** and wait until the home screen finishes loading.
 2. Plug the USB stick into the car's **front USB data port**.
-3. Wait **2–4 minutes** (a message on the screen says that the installation is running) — the installer checks your car, generates a unique private 5 GHz Wi-Fi password for your car, installs addioCable, and **reboots the screen automatically**.
+3. Wait **2–4 minutes** (a message on the screen says that the installation is running): the installer checks your car, generates a unique private 5 GHz Wi-Fi password for your car, installs addioCable, and **reboots the screen automatically**.
 4. **Unplug the USB stick** while the screen is restarting (Hyundai logo).
 
-### Step 4 — Pair Your Phone Once
+### Step 4: Pair Your Phone Once
 
 1. On your car screen, open **Settings -> Device Connections -> Bluetooth -> Add New** and pair your phone as usual.
    - **iPhone:** Tap **"Use CarPlay"** when prompted on your phone. Done!
@@ -204,7 +214,7 @@ Your paired phones, chosen wireless mode, and per-car Wi-Fi password stay intact
 
 addioCable **never modifies your car's factory firmware partitions**. Pick **whichever method is easiest**:
 
-### Option A — Download the 1-Step Uninstall Zip *(Easiest — Windows, Mac, Linux, or Phone)*
+### Option A: Download the 1-Step Uninstall Zip *(Easiest: Windows, Mac, Linux, or Phone)*
 
 1. Download **`addioCable-USB-Uninstall.zip`** from [**Releases**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/releases/latest).
 2. Unzip and copy its files (`payload.sh` and `uninstall`) directly onto the top folder of your USB stick (click **Replace** if asked).
@@ -212,11 +222,11 @@ addioCable **never modifies your car's factory firmware partitions**. Pick **whi
 
 Your car reboots **100% back to factory stock** and writes `UNINSTALLED.txt` on the USB stick to confirm.
 
-### Option B — Create an Empty `uninstall.txt` File *(No Download Needed)*
+### Option B: Create an Empty `uninstall.txt` File *(No Download Needed)*
 
 If you already have your addioCable USB stick, just create a blank file named **`uninstall.txt`** on the top folder of the USB stick and plug it into the car.
 
-### Option C — Command Line or SSH
+### Option C: Command Line or SSH
 
 - **Mac / Linux script:** Run `./uninstall.sh` and plug the USB stick into the car.
 - **Over SSH (no USB stick needed):** Run `sh /rw_data/om/iap2/iap2_bridge.sh uninstall` on the head unit.
@@ -233,7 +243,7 @@ Whenever you want Wireless CarPlay/Android Auto back, create an empty file named
 <details>
 <summary><strong>Can I use addioCable together with IONIQ Tools (ioniqApp) on the same USB stick?</strong></summary>
 
-**Yes — zero file renaming required!** Both projects support bidirectional coexistence: unzip `addioCable-USB-Install.zip` and `IONIQ-Tools-USB-Install.zip` onto the same USB stick in **either order** (click **Replace** if asked), or use the combined **All-in-One (`IONIQ-AIO-USB-Install.zip`)** package (or `./install.sh --aio`).
+**Yes - zero file renaming required!** Both projects support bidirectional coexistence: unzip `addioCable-USB-Install.zip` and `IONIQ-Tools-USB-Install.zip` onto the same USB stick in **either order** (click **Replace** if asked), or use the combined **All-in-One (`IONIQ-AIO-USB-Install.zip`)** package (or `./install.sh --aio`).
 </details>
 
 <details>
@@ -267,7 +277,7 @@ Whenever you want Wireless CarPlay/Android Auto back, create an empty file named
 2. Once CarPlay is connected, open **Apple Maps** on your iPhone -> tap your **profile picture / initials -> Vehicles -> Connect** and choose your preferred charging networks *(if `Vehicles` doesn't appear right away after re-pairing, restart the car screen once using the tiny pinhole button)*.
 3. **Platform note:** On **iPhone (CarPlay)**, iOS restricts the iAP2 EV Routing protocol (`0xA101`) exclusively to **Apple Maps** (Google Maps and Waze on iOS cannot read CarPlay EV battery telemetry on any car). On **Android (Wireless or Wired Android Auto)**, **Google Maps EV Routing** (live battery %, arrival SoC forecast, and automatic DC fast-charging stop planning) works automatically out of the box!
 4. **Battery capacity & connector presets (Apple Maps + Google Maps):** Defaults are automatic (`77.4 kWh` / `235 kW` CCS2 + Type 2 on E-GMP IONIQ 6/5 & EV6; `49.0 kWh` / `85 kW` CCS2 + Type 2 on Inster). If your car has a different battery pack (e.g. **53 kWh** Standard Range, **58 kWh**, **64 kWh** Kona/Niro EV, **72.6 kWh**, **84 kWh**) or North American **CCS1 / NACS** plugs:
-   - **1-Tap on the car screen (recommended):** If you installed the **All-in-One (`IONIQ-AIO-USB-Install.zip`)** or **IONIQ Tools**, open **IONIQ Control -> CarPlay & SSH** and tap your battery size under **EV Routing Battery (kWh)** and connector under **EV Charging Plugs** — it updates `/rw_data/om/iap2/extra.conf` and reloads live without rebooting.
+   - **1-Tap on the car screen (recommended):** If you installed the **All-in-One (`IONIQ-AIO-USB-Install.zip`)** or **IONIQ Tools**, open **IONIQ Control -> CarPlay & SSH** and tap your battery size under **EV Routing Battery (kWh)** and connector under **EV Charging Plugs**: it updates `/rw_data/om/iap2/extra.conf` and reloads live without rebooting.
    - **Via USB stick (`iap2/extra.conf`):** Or edit/create `iap2/extra.conf` on your addioCable USB stick before installing *(stored at `/rw_data/om/iap2/extra.conf` on the car)* using one of the presets below (setting `ev_battery_kwh` automatically scales the DC fast-charging curve to match):
 
      | Vehicle / Pack | `iap2/extra.conf` battery line | Auto peak DC curve |
@@ -293,7 +303,7 @@ Whenever you want Wireless CarPlay/Android Auto back, create an empty file named
 <details>
 <summary><strong>Does the downloadable zip contain any proprietary Hyundai/LG files or shared Wi-Fi passwords?</strong></summary>
 
-**No — zero!** All pre-built binaries in the zip are compiled strictly from open-source code (`GPL-3.0-or-later`) against clean-room glibc 2.25 stubs, and patch your car's own stock files in memory/tmp at runtime. Each car also generates its own unique 96-bit random WPA2 Wi-Fi password from `/dev/urandom` on first boot (`/rw_data/om/iap2/ap.psk`), so no two cars ever share a Wi-Fi password.
+**No - zero!** All pre-built binaries in the zip are compiled strictly from open-source code (`GPL-3.0-or-later`) against clean-room glibc 2.25 stubs, and patch your car's own stock files in memory/tmp at runtime. Each car also generates its own unique 96-bit random WPA2 Wi-Fi password from `/dev/urandom` on first boot (`/rw_data/om/iap2/ap.psk`), so no two cars ever share a Wi-Fi password.
 </details>
 
 <details>
@@ -309,7 +319,7 @@ Whenever you want Wireless CarPlay/Android Auto back, create an empty file named
 
 Running into a connection snag, Android Auto hang, or missing Turn-by-Turn on a new car model? Please open a [**GitHub Issue**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/issues/new/choose) (rather than Discord chat, where logs get buried) and attach **`addioCable-bugreport.txt`**:
 
-1. **Prepare your USB stick:** Download **`addioCable-USB-Collect-Logs.zip`** from [**Releases**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/releases/latest) and unzip it onto your USB stick — **or** simply create an empty file named **`collect.txt`** *(or `collect`)* on your existing addioCable USB stick *(Mac/Linux CLI: `./install.sh --collect`)*.
+1. **Prepare your USB stick:** Download **`addioCable-USB-Collect-Logs.zip`** from [**Releases**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/releases/latest) and unzip it onto your USB stick - **or** simply create an empty file named **`collect.txt`** *(or `collect`)* on your existing addioCable USB stick *(Mac/Linux CLI: `./install.sh --collect`)*.
 2. **Plug into your car (~15 seconds, no reboot):** Right after the issue happens (car **ON** and parked), plug the USB stick in and wait **10–15 seconds** until **"addioCable - Logs Ready"** pops up on the car screen, then unplug it.
 3. **Open a GitHub Issue:** Go to [**New Issue**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/issues/new/choose) and drag **`addioCable-bugreport.txt`** from your USB stick directly into the issue box.
 
@@ -323,15 +333,16 @@ Running into a connection snag, Android Auto hang, or missing Turn-by-Turn on a 
 Everything under the hood is preserved and documented in full:
 
 - **Detailed Guides:**
-  - [docs/INSTALL.md](docs/INSTALL.md) — Full step-by-step install, update, mode switching, and troubleshooting guide
-  - [docs/REPORTING-ISSUES.md](docs/REPORTING-ISSUES.md) — How to grab auto-redacted logs (`addioCable-bugreport.txt`) and open a GitHub Issue
-  - [docs/SUPPORTED.md](docs/SUPPORTED.md) — Supported vehicles, firmware builds, and exact SHA-256 preflight hashes
-  - [docs/REPRODUCE.md](docs/REPRODUCE.md) — Manual from-scratch build commands & verification hashes
-  - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Data path, boot sequence, and OEM integration
-  - [docs/fixAudio.md](docs/fixAudio.md) — Root cause and fix for the wireless AirPlay audio stutter (`frames=1`, `ema_ms=500`)
-  - [docs/RUNBOOK.md](docs/RUNBOOK.md) & [docs/TESTING.md](docs/TESTING.md) — Operations runbook & car verification checklists
-  - [usb-control/README.md](usb-control/README.md) — Offline USB stick markers & log collection
-  - [CHANGELOG.md](CHANGELOG.md) — Full release history
+  - [docs/INSTALL.md](docs/INSTALL.md): Full step-by-step install, update, mode switching, and troubleshooting guide
+  - [docs/REPORTING-ISSUES.md](docs/REPORTING-ISSUES.md): How to grab auto-redacted logs (`addioCable-bugreport.txt`) and open a GitHub Issue
+  - [docs/SUPPORTED.md](docs/SUPPORTED.md): Supported vehicles, firmware builds, and exact SHA-256 preflight hashes
+  - [docs/REPRODUCE.md](docs/REPRODUCE.md): Manual from-scratch build commands & verification hashes
+  - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Data path, boot sequence, and OEM integration
+  - [docs/fixAudio.md](docs/fixAudio.md): Root cause and fix for the wireless AirPlay audio stutter (`frames=1`, `ema_ms=500`)
+  - [docs/RUNBOOK.md](docs/RUNBOOK.md) & [docs/TESTING.md](docs/TESTING.md): Operations runbook & car verification checklists
+  - [usb-control/README.md](usb-control/README.md): Offline USB stick markers & log collection
+  - [CONTRIBUTING.md](CONTRIBUTING.md): Build requirements, target constraints, and testing
+  - [CHANGELOG.md](CHANGELOG.md): Full release history
 
 <details>
 <summary><strong>How It Works (Architecture Diagram)</strong></summary>
@@ -433,7 +444,7 @@ scripts/make-release.sh
 
 | | |
 |---|---|
-| **Vehicles** | **Hyundai IONIQ 6** (verified), **Hyundai IONIQ 5** (verified), **Hyundai Inster** (verified), **Kia EV6** (verified), **Hyundai Elantra / i30 Sedan `CN7_PE` / `CN7N_PE`** (verified), **Hyundai Tucson `NX4` HEV** (verified) — Linux Gen5W_L |
+| **Vehicles** | **Hyundai IONIQ 6** (verified), **Hyundai IONIQ 5** (verified), **Hyundai Inster** (verified), **Kia EV6** (verified), **Hyundai Elantra / i30 Sedan `CN7_PE` / `CN7N_PE`** (verified), **Hyundai Tucson `NX4` HEV** (verified): Linux Gen5W_L |
 | **Firmware** | `S5W_L.001.001.260128` / `S5W_L.001.001.260820` (universal bundle) |
 | **SoC / OS** | Intel Atom A3930 · Linux 4.1 · glibc 2.25 |
 | **Wi-Fi / BT** | Broadcom BCM4359 (`bcmdhd` PCIe/SDIO, 5 GHz VHT80) · `vbtd-51` |
@@ -448,9 +459,9 @@ scripts/make-release.sh
 
 ### CarPlay Climate, Car Page, Display Corners & Theme Sync
 
-With **`IONIQ-AIO-USB-Install.zip`** (bundling **addioCable** + **IONIQ Tools**), you can toggle **CarPlay Climate & Car Page** (`Off` | `View` | `Temp` | `Full`), **CarPlay Dock Position** (`Auto` | `Bottom` | `Side`), **CarPlay Display Corners** (`Rounded` | `Square`), **EV Routing Battery / Plugs**, and **Display Language** (`English` | `Deutsch` | `Français` | `Italiano`) directly on the car's touchscreen in **IONIQ Control → CarPlay & SSH** — no USB markers or terminal needed.
+With **`IONIQ-AIO-USB-Install.zip`** (bundling **addioCable** + **IONIQ Tools**), you can toggle **CarPlay Climate & Car Page** (`Off` | `View` | `Temp` | `Full`), **CarPlay Dock Position** (`Auto` | `Bottom` | `Side`), **CarPlay Display Corners** (`Rounded` | `Square`), **EV Routing Battery / Plugs**, and **Display Language** (`English` | `Deutsch` | `Français` | `Italiano`) directly on the car's touchscreen in **IONIQ Control → CarPlay & SSH**: no USB markers or terminal needed.
 
-If you use **addioCable standalone**, you can configure the same options offline by placing empty marker files on your USB stick and plugging it into the car for ~5 seconds (no reboot required — just reconnect CarPlay):
+If you use **addioCable standalone**, you can configure the same options offline by placing empty marker files on your USB stick and plugging it into the car for ~5 seconds (no reboot required - just reconnect CarPlay):
 
 | Empty file on USB stick | What it configures |
 |---|---|
@@ -479,7 +490,7 @@ Full protocol and CAN/D-Bus documentation: [docs/VEHICLE-STATE.md](docs/VEHICLE-
 
 ## Credits & License
 
-Built on `ioniq5-mods` by **cloudpapi** — Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI) (**GPL-3.0-or-later**):
+Built on `ioniq5-mods` by **cloudpapi**: Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI) (**GPL-3.0-or-later**):
 - **Hyundai Inster `2D` cluster CAN layout:** informed by [cohaolain/ndg](https://github.com/cohaolain/ndg), road-tested on Inster by **Keevy**
 - **Early zero-restart `libhudshim.so` compass filter, Gen3 next-maneuver & `< 1 km` cluster TBT distance fixes, `Gen3`/`2d` profile diagnosis, and IONIQ 6 EV routing & CAN-FD captures:** **[Kelyaenn](https://github.com/kelyaenn)**
 - **Imperial miles/yards Gen3 cluster TBT support & per-model AP SSID auto-naming (verified on IONIQ 5):** **[Will Wilson (@thewillwilson)](https://github.com/thewillwilson)**
