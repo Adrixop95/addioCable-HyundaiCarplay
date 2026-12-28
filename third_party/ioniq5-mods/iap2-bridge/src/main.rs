@@ -4389,6 +4389,8 @@ const BT_DEFER_MS: u64 = 500;
 /// the shared Wi-Fi/Bluetooth radio away from the audio (#34), so the gap is kept to about 1 s.
 const BT_PAUSE_GUARD_TICKS: u8 = 5;
 const BT_PREFERRED_SECS: u64 = 30;
+/// With another phone on Bluetooth as well: how long after a session its own phone comes first.
+const BT_SESSION_PHONE_SECS: u64 = 15;
 const PENDING_PROTO_WAIT_MS: u64 = 400;
 const EARLY_MAX_WINDOW_SECS: u64 = 45;
 /// Hold-off window for car-side outbound `ConnectSPP` after `BluetoothHMI`'s `"Add new"` pairing
@@ -4597,7 +4599,15 @@ impl BtReconnectWatch {
         self.cooldown_until = None;
 
         if states.iter().any(|(_, connected)| *connected == Some(true)) {
-            // A phone is back by itself or answered the redial: the normal path takes over.
+            // A phone is back by itself or answered the redial: the normal path takes over. With two
+            // phones in the car the one that had the session comes first, not the first in the list.
+            if let Some(mac) = self.redial_mac.take()
+                && let Some((dev, _)) = states.iter().find(|(d, connected)| {
+                    connected.is_some() && aa::extract_mac(&d.path).is_some_and(|m| mac_eq(&m, &mac))
+                })
+            {
+                self.preferred_path = Some((dev.path.clone(), now + Duration::from_secs(BT_SESSION_PHONE_SECS)));
+            }
             self.clear_redial();
         } else if let Some(mac) = self.redial_mac.take() {
             let target = states.iter().find(|(d, connected)| {
@@ -5192,6 +5202,44 @@ mod tests {
         let mut w = ended(Some("02:00:00:00:00:0A"));
         w.on_tunnel_start();
         assert!(w.observe(t0 + s(3), true, 2, 2, &gone).is_none());
+    }
+
+    #[test]
+    fn after_a_drop_the_session_phone_comes_before_another_one() {
+        let mine = dev("/dev_02_00_00_00_00_0A");
+        let other = dev("/dev_02_00_00_00_00_0B");
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let ended = |mac: Option<&str>| {
+            let mut w = BtReconnectWatch::new(Some(1));
+            w.on_tunnel_start();
+            w.on_tunnel_end(t0);
+            w.arm_redial(mac.map(str::to_string));
+            w
+        };
+        let states = |o: bool, m: bool| [(&other, Some(o)), (&mine, Some(m))];
+        let me = Some("02:00:00:00:00:0A");
+
+        // both are on Bluetooth, the other one is first in the list
+        let mut w = ended(me);
+        assert_eq!(w.observe(t0 + s(3), true, 1, 1, &states(true, true)).unwrap().1.path, mine.path);
+        // mine is back a few seconds later
+        let mut w = ended(me);
+        assert!(w.observe(t0 + s(3), true, 1, 1, &states(true, false)).is_none());
+        assert_eq!(w.observe(t0 + s(7), true, 1, 1, &states(true, true)).unwrap().1.path, mine.path);
+        // mine has left: the other one gets its turn
+        let mut w = ended(me);
+        assert!(w.observe(t0 + s(3), true, 1, 1, &states(true, false)).is_none());
+        let at = t0 + s(3 + BT_SESSION_PHONE_SECS);
+        assert_eq!(w.observe(at, true, 1, 1, &states(true, false)).unwrap().1.path, other.path);
+        // nothing known, or not paired any more: as before
+        for mac in [None, Some("02:00:00:00:00:0C")] {
+            assert_eq!(ended(mac).observe(t0 + s(3), true, 1, 1, &states(true, false)).unwrap().1.path, other.path);
+        }
+        // the driver chose the other one
+        let mut w = ended(me);
+        w.set_preferred(other.path.clone(), t0 + s(1));
+        assert_eq!(w.observe(t0 + s(3), true, 1, 1, &states(true, true)).unwrap().1.path, other.path);
     }
 
     #[test]
