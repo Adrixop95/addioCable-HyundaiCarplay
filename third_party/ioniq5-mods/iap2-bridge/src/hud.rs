@@ -1982,6 +1982,7 @@ impl Hud {
             self.arrived_at.get_or_insert_with(Instant::now);
         } else if d_m > 0 {
             self.arrived_latched = false;
+            self.arrived_at = None; // 0 m was the turn before, or the phone moved on: not there yet
             if self.route.state.is_none() || matches!(self.route.state, Some(0) | Some(2) | Some(5)) {
                 self.route.state = Some(1);
             }
@@ -2149,6 +2150,7 @@ impl Hud {
             self.arrived_at.get_or_insert_with(Instant::now);
         } else if d_m > 0 {
             self.arrived_latched = false;
+            self.arrived_at = None; // 0 m was the turn before, or the phone moved on: not there yet
             if self.route.state.is_none() || matches!(self.route.state, Some(0) | Some(2)) {
                 self.route.state = Some(1);
             }
@@ -5502,5 +5504,53 @@ mod tests {
         assert_eq!(h.active_leg_eta(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0 m at the turn before the destination is not the arrival: the guidance goes on to the real one.
+    #[test]
+    fn aa_last_leg_is_not_ended_by_the_zero_of_the_turn_before() {
+        fn field(o: &mut Vec<u8>, f: u8, b: &[u8]) {
+            o.extend([f << 3 | 2, b.len() as u8]);
+            o.extend(b);
+        }
+        let step = |kind: u8| {
+            let (mut s, mut o) = (vec![], vec![]);
+            field(&mut s, 1, &[1 << 3, kind]);
+            field(&mut o, 1, &s);
+            o
+        };
+        let dist = |m: u32| {
+            let (mut s, mut o) = (vec![], vec![]);
+            field(&mut s, 1, &[1 << 3, m as u8 & 0x7F | 0x80, (m >> 7) as u8, 3 << 3, 1]);
+            field(&mut o, 1, &s);
+            o
+        };
+        let later = |h: &mut Hud| {
+            h.arrived_at = h.arrived_at.map(|t| t - ARRIVED_HOLD - Duration::from_secs(1));
+            h.tick();
+        };
+        for p in [Profile::Gen3, Profile::Classic2D] {
+            let mut h = Hud::new_with_profile("", p, "test");
+            h.onboard_tbt_paths.clear();
+            h.on_aa_status(1);
+            h.on_aa_notification(&step(8));
+            h.on_aa_distance_event(&dist(0));
+            h.on_aa_notification(&step(39)); // DESTINATION, still with the old 0 m
+            h.on_aa_distance_event(&dist(900));
+            later(&mut h);
+            assert!(h.active && !h.arrived_latched, "{}: ended 900 m before the destination", p.name());
+            h.on_aa_distance_event(&dist(300));
+            assert_eq!(h.frames().unwrap().can[0].1[0], 0x71, "{}: destination arrow", p.name());
+            h.on_aa_distance_event(&dist(0));
+            later(&mut h);
+            assert!(!h.active && h.arrived_latched, "{}: the real arrival ends it", p.name());
+
+            // the same with the older messages
+            let mut h = Hud::new_with_profile("", p, "test");
+            h.onboard_tbt_paths.clear();
+            h.on_aa_nav_packet("S\t1\nT\t2\t4\t0\t0\tA\nD\t0\t0\t0\t1\nT\t3\t19\t0\t0\tB\nD\t900\t60\t900000\t1\n");
+            later(&mut h);
+            assert!(h.active && !h.arrived_latched, "{}: older messages", p.name());
+        }
     }
 }

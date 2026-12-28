@@ -1,6 +1,7 @@
 //! `key=value` config (one per line, `#` comments). Every field has a default; the head unit's own
 //! Bluetooth address and name are read from vbtd's VBTConfig.json when the config leaves them out.
 
+use crate::log;
 use std::collections::HashMap;
 
 pub const IAP_SERVER_UUID: &str = "00000000-DECA-FADE-DECA-DEAFDECACAFF";
@@ -240,6 +241,17 @@ impl Conf {
             .filter_map(|p| p.trim().parse().ok())
             .collect();
 
+        // the same words as in IONIQ Tools
+        let ev = match get("ev", "").trim().to_ascii_lowercase().as_str() {
+            "" => None,
+            "0" | "off" | "false" | "no" => Some(false),
+            "1" | "on" | "true" | "yes" => Some(true),
+            s => {
+                log!("config: ignoring ev={s}");
+                None
+            }
+        };
+
         Ok(Conf {
             mode,
             ssid,
@@ -267,15 +279,10 @@ impl Conf {
             connect_early: get("connect_early", "")
                 .split(',')
                 .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().parse().map_err(|_| "bad connect_early"))
-                .collect::<Result<_, _>>()?,
-            connect_after_bt: match get("connect_after_bt", "").trim() {
-                "" => Some(1),
-                s => {
-                    let n: u64 = s.parse().map_err(|_| "bad connect_after_bt")?;
-                    (n > 0).then_some(n)
-                }
-            },
+                .filter_map(|s| tuning("connect_early", s, |_| true))
+                .collect(),
+            connect_after_bt: Some(tuning("connect_after_bt", &get("connect_after_bt", ""), |_| true).unwrap_or(1))
+                .filter(|n| *n > 0),
             state_file: get("state_file", "/run/iap2bt/state"),
             tunnel_up: get("tunnel_up", "/run/iap2bt/cptun.up"),
             tunnel_down: get("tunnel_down", "/run/iap2bt/cptun.down"),
@@ -284,31 +291,17 @@ impl Conf {
             hud_profile: get("hud_profile", "auto"),
             hud_units: get("hud_units", "auto"),
             hud_own: get("hud_own", "/run/om_hud_own"),
-            ev: get("ev", "1") != "0",
-            ev_pinned: kv.contains_key("ev"),
-            ev_soc: match get("ev_soc", "").trim() {
-                "" => None,
-                s => Some(s.parse().ok().filter(|p| (0.0..=100.0).contains(p)).ok_or("bad ev_soc")?),
-            },
-            ev_range: match get("ev_range", "").trim() {
-                "" => None,
-                s => Some(s.parse().map_err(|_| "bad ev_range")?),
-            },
+            ev: ev.unwrap_or(true),
+            ev_pinned: ev.is_some(),
+            ev_soc: tuning("ev_soc", &get("ev_soc", ""), |p| (0.0..=100.0).contains(p)),
+            ev_range: tuning("ev_range", &get("ev_range", ""), |_| true),
             ev_soc_file: get("ev_soc_file", "/rw_data/om/ev-soc"),
             ev_can_iface: get("ev_can_iface", "any"),
-            ev_battery_kwh: match get("ev_battery_kwh", "").trim() {
-                "" => None,
-                s => Some(
-                    s.parse()
-                        .ok()
-                        .filter(|k| (10.0..=250.0).contains(k))
-                        .ok_or("bad ev_battery_kwh")?,
-                ),
-            },
+            ev_battery_kwh: tuning("ev_battery_kwh", &get("ev_battery_kwh", ""), |k| (10.0..=250.0).contains(k)),
             ev_plugs: kv.get("ev_plugs").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-            link_max_packet: get("link_max_packet", "1024").parse().map_err(|_| "bad link_max_packet")?,
-            link_rto_ms: get("link_rto_ms", "3000").parse().map_err(|_| "bad link_rto_ms")?,
-            link_retries: get("link_retries", "10").parse().map_err(|_| "bad link_retries")?,
+            link_max_packet: tuning("link_max_packet", &get("link_max_packet", ""), |_| true).unwrap_or(1024),
+            link_rto_ms: tuning("link_rto_ms", &get("link_rto_ms", ""), |_| true).unwrap_or(3000),
+            link_retries: tuning("link_retries", &get("link_retries", ""), |_| true).unwrap_or(10),
             aa_phone_uuid: get("aa_phone_uuid", AA_PHONE_UUID),
             aa_sock: get("aa_sock", "/run/iap2bt/aa_spp.sock"),
             aa_ready_file: get("aa_ready_file", "/run/iap2bt/aa.ready"),
@@ -319,6 +312,17 @@ impl Conf {
             phone_cache_file: get("phone_cache_file", "/rw_data/om/iap2/phones.cache"),
         })
     }
+}
+
+/// An optional value, written by hand in extra.conf. A bad one is left out, with a line in the log: neither the
+/// projection nor the DHCP server (it reads the same file) may stay off because of `ev_battery_kwh=72,6`.
+fn tuning<T: std::str::FromStr>(key: &str, value: &str, valid: impl Fn(&T) -> bool) -> Option<T> {
+    let value = value.trim();
+    let parsed = value.parse().ok().filter(valid);
+    if parsed.is_none() && !value.is_empty() {
+        log!("config: ignoring {key}={value}");
+    }
+    parsed
 }
 
 /// `"key" : "value"` from VBTConfig.json without pulling in a JSON parser.
@@ -423,7 +427,7 @@ mod tests {
         assert_eq!(load("").unwrap().connect_early, Vec::<u64>::new());
         assert_eq!(load("connect_early=20\n").unwrap().connect_early, vec![20]);
         assert_eq!(load("connect_early= 20, 45 \n").unwrap().connect_early, vec![20, 45]);
-        assert!(load("connect_early=soon\n").is_err());
+        assert_eq!(load("connect_early=soon, 45\n").unwrap().connect_early, vec![45]);
     }
 
     #[test]
@@ -431,7 +435,7 @@ mod tests {
         assert_eq!(load("").unwrap().connect_after_bt, Some(1));
         assert_eq!(load("connect_after_bt=0\n").unwrap().connect_after_bt, None);
         assert_eq!(load("connect_after_bt=3\n").unwrap().connect_after_bt, Some(3));
-        assert!(load("connect_after_bt=x\n").is_err());
+        assert_eq!(load("connect_after_bt=x\n").unwrap().connect_after_bt, Some(1));
     }
 
     #[test]
@@ -454,10 +458,17 @@ mod tests {
         assert_eq!(c.ev_can_iface, "off");
         assert_eq!(c.ev_battery_kwh, Some(49.0));
         assert_eq!(c.ev_plugs.as_deref(), Some("Combo1:235000,J1772:10900"));
-        assert!(load("ev_soc=101\n").is_err());
-        assert!(load("ev_battery_kwh=9.9\n").is_err());
-        assert!(load("ev_battery_kwh=250.1\n").is_err());
-        assert!(load("ev_battery_kwh=abc\n").is_err());
+        assert_eq!(load("ev_soc=101\n").unwrap().ev_soc, None);
+        for bad in ["9.9", "250.1", "abc", "72,6", "77.4 kWh"] {
+            assert_eq!(load(&format!("ev_battery_kwh={bad}\n")).unwrap().ev_battery_kwh, None, "{bad}");
+        }
+        let c = load("link_max_packet=big\nlink_rto_ms=-1\nlink_retries=999\n").unwrap();
+        assert_eq!((c.link_max_packet, c.link_rto_ms, c.link_retries), (1024, 3000, 10));
+        for (word, ev, pinned) in [("0", false, true), ("off", false, true), ("No", false, true), ("false", false, true),
+            ("1", true, true), ("on", true, true), ("", true, false), ("maybe", true, false)] {
+            let c = load(&format!("ev={word}\n")).unwrap();
+            assert_eq!((c.ev, c.ev_pinned), (ev, pinned), "ev={word}");
+        }
         let c = load("ev_battery_kwh= \nev_plugs=  \n").unwrap();
         assert!(c.ev_battery_kwh.is_none() && c.ev_plugs.is_none());
     }

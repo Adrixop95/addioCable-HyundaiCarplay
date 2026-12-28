@@ -962,8 +962,11 @@ if has_marker lang-en || has_marker lang-de || has_marker lang-fr || has_marker 
 	printf '%s\n' "$LV" > /rw_data/om/iap2/lang.conf
 	open_smack /rw_data/om/iap2/lang.conf
 	if [ -d /rw_data/ioniqapp ]; then
-		printf 'LANG=%s\n' "$LV" > /rw_data/ioniqapp/settings.conf
-		open_smack /rw_data/ioniqapp/settings.conf
+		# the car type, brand, service reminder and drive history are in this file too
+		_sc=/rw_data/ioniqapp/settings.conf
+		{ printf 'LANG=%s\nLANG_MODE=%s\n' "$LV" "$LV" && { [ ! -f "$_sc" ] || sed '/^LANG=/d; /^LANG_MODE=/d' "$_sc"; }; } > "$_sc.new" &&
+			mv -f "$_sc.new" "$_sc" || { rm -f "$_sc.new"; log "lang: IONIQ Tools settings not changed (write failed)"; }
+		open_smack "$_sc"
 	fi
 	for m in lang-en lang-de lang-fr lang-it lang-sv lang-tr lang-pl lang-es lang-sk; do consume_marker "$m"; done
 	log "lang: CarPlay Car Page / pop-up language set to '$LV' (reconnect CarPlay to refresh Car Page)"

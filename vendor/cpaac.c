@@ -220,6 +220,12 @@ static int is_aa_only_mode(void)
 }
 
 static int disabled(void) { return access(OFF_FLAG, F_OK) == 0 || is_aa_only_mode(); }
+/* The audio of a session that runs. IONIQ Tools writes the mode for the next start at once: "Android Auto" there must not
+ * send the next Siri or call of this CarPlay session to the OEM stubs, which have no Opus encoder and no AAC decoder. */
+static int audio_disabled(void)
+{
+	return access(OFF_FLAG, F_OK) == 0 || (!cpaac_carplay_session_active() && is_aa_only_mode());
+}
 static int diag_enabled(void) { return access(DIAG_FLAG, F_OK) == 0; }
 
 /* Wired USB CarPlay isolation:
@@ -296,7 +302,7 @@ static HotCfg g_cfg = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, FRAMES_DEFAULT,
 
 static void hot_cfg_refresh(void)
 {
-	int off = (access(OFF_FLAG, F_OK) == 0) || is_aa_only_mode();
+	int off = audio_disabled();
 	int diag = (access(DIAG_FLAG, F_OK) == 0);
 	int noupmix = (access(NOUPMIX_FLAG, F_OK) == 0);
 	long fm = FRAMES_DEFAULT;
@@ -3776,21 +3782,25 @@ static uint32_t vs_tag(void) { return ((uint32_t)getpid() << 12) + __atomic_load
 
 static int ds_shutdown_session(void *session)
 {
-	int any_owned = 0, alt_owned = 0, ds_cfd = -1;
+	int owned[DS_KINDS] = {0}, alt_owned = 0, ds_cfd = -1, vs_gone;
 	pthread_mutex_lock(&g_ds_owner_mu);
 	for (int k = 0; k < DS_KINDS; k++) {
 		if (!session || g_ds_owner[k] == session) {
 			g_ds_owner[k] = NULL;
 			__atomic_add_fetch(&g_ds_gen[k], 1u, __ATOMIC_ACQ_REL);
-			any_owned = 1;
+			owned[k] = 1;
 		}
 	}
+	/* The phone may be back before its old session ends, and has then taken over some of the lanes: the end of the
+	 * old session must leave the iAP connection and the vehicle-state tag of the new one alone. */
+	vs_gone = owned[DS_VS0] || owned[DS_VS1] ||
+		  ((owned[DS_IAP] || owned[DS_UISYNC]) && !g_ds_owner[DS_VS0] && !g_ds_owner[DS_VS1]);
 	if (!session || g_alt_owner == session) {
 		g_alt_owner = NULL;
 		__atomic_add_fetch(&g_alt_gen, 1u, __ATOMIC_ACQ_REL);
 		alt_owned = 1;
 	}
-	if (!session || any_owned) {
+	if (!session || owned[DS_IAP]) {
 		ds_cfd = g_ds_cfd;
 		if (ds_cfd >= 0) {
 			(void)shutdown(ds_cfd, SHUT_RDWR);
@@ -3804,7 +3814,7 @@ static int ds_shutdown_session(void *session)
 		}
 	}
 	pthread_mutex_unlock(&g_ds_owner_mu);
-	if (any_owned) {
+	if (vs_gone) {
 		__atomic_add_fetch(&g_vs_session, 1u, __ATOMIC_ACQ_REL);
 	}
 	for (int lane = 0; lane < 3; lane++) {
@@ -5278,7 +5288,7 @@ EXPORT int32_t AudioConverterNew(const ASBD *src, const ASBD *dst, void **out)
 	static NewFn real;
 	if (!real) real = (NewFn)next("AudioConverterNew");
 	if (src && dst && out && src->fmt == FMT_LPCM && dst->fmt == FMT_OPUS && dst->rate &&
-	    (dst->channels == 1 || dst->channels == 2) && !disabled()) {
+	    (dst->channels == 1 || dst->channels == 2) && !audio_disabled()) {
 		Conv *c = calloc(1, sizeof *c);
 		if (c) {
 			c->magic = CONV_MAGIC;
@@ -5325,7 +5335,7 @@ EXPORT int32_t AudioConverterNew(const ASBD *src, const ASBD *dst, void **out)
 	int opus = src && src->fmt == FMT_OPUS && (src->rate == 16000 || src->rate == 24000 || src->rate == 48000);
 	if (src && dst && out && (src->fmt == FMT_AAC || opus) && dst->fmt == FMT_LPCM && dst->bits == 16 &&
 	    (dst->channels == 1 || dst->channels == 2) && dst->bytes_per_frame == 2 * dst->channels && dst->rate &&
-	    freq_index(src->rate) >= 0 && (src->channels == 1 || src->channels == 2) && !disabled()) {
+	    freq_index(src->rate) >= 0 && (src->channels == 1 || src->channels == 2) && !audio_disabled()) {
 		Conv *c = calloc(1, sizeof *c);
 		if (c) {
 			c->magic = CONV_MAGIC;
@@ -5527,7 +5537,7 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 	static StreamSetFn real;
 	if (!real) real = (StreamSetFn)next("_AudioStreamSetProperty");
 	if (!real) return ERR_FORMAT;
-	if (disabled() || !value || !is_type(prop, "streamType")) return real(stream, prop, value);
+	if (audio_disabled() || !value || !is_type(prop, "streamType")) return real(stream, prop, value);
 	int64_t (*get)(const void *, int32_t *) = (int64_t (*)(const void *, int32_t *))dlsym(RTLD_DEFAULT, "CFGetInt64");
 	void *(*mk)(int64_t) = (void *(*)(int64_t))dlsym(RTLD_DEFAULT, "CFNumberCreateInt64");
 	void (*rel)(const void *) = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
@@ -5589,12 +5599,15 @@ static void dly_slot_forget(void *pcm)
 
 static int pcm_rate_scale_for(void *pcm, unsigned int *s_rate_out, unsigned int *a_rate_out);
 
-EXPORT long snd_pcm_delay(void *pcm, long *delayp)
+/* int, as in alsa-lib: read as a long, an error is a large positive number, and what the caller's variable happened to
+ * hold went into the smoothed delay */
+EXPORT int snd_pcm_delay(void *pcm, long *delayp)
 {
-	static long (*real)(void *, long *);
-	if (!real) real = (long (*)(void *, long *))next("snd_pcm_delay");
+	static int (*real)(void *, long *);
+	if (!real) real = (int (*)(void *, long *))next("snd_pcm_delay");
 	if (!real) return -38;
-	long rc = real(pcm, delayp);
+	int rc = real(pcm, delayp);
+	if (rc < 0) dly_slot_forget(pcm);	/* an underrun: the delay starts anew */
 	if (rc >= 0 && delayp) {
 		long v = *delayp;
 		int off = 0;
@@ -6589,7 +6602,7 @@ EXPORT int32_t AudioStreamPrepare(void *stream)
 	if (!real) real = (PrepFn)next("AudioStreamPrepare");
 	if (!real) return ERR_PARAM;
 	int32_t st = real(stream);
-	if (st != 0 || !stream || disabled()) return st;
+	if (st != 0 || !stream || audio_disabled()) return st;
 	if (!get_ctx) get_ctx = (GetCtxFn)dlsym(RTLD_DEFAULT, "AudioStreamGetContext");
 	void *ctx = get_ctx ? get_ctx(stream) : NULL;
 	if (!ctx || ((uintptr_t)ctx & 7u) != 0 || (uintptr_t)ctx < 0x10000u) return st;
@@ -7020,7 +7033,8 @@ __attribute__((constructor)) static void hello(void)
 	L("cpaac loaded into pid %d (%s)%s", (int)getpid(), exe,
 	  access(OFF_FLAG, F_OK) == 0 ? " - DISABLED by " OFF_FLAG
 	                              : (is_aa_only_mode() ? " - CarPlay hooks off (mode=aa)" : ""));
-	if (!disabled()) {
+	int off = access(OFF_FLAG, F_OK) == 0;
+	if (!off && !is_aa_only_mode()) {
 		if (diag_enabled()) verbose_airplay_logs();
 		/* If AppProjection crashed and was relaunched mid-session while iap2bt is still running,
 		 * notify the bridge non-blockingly so it clears any zombie tunnel state and reconnects.
@@ -7032,15 +7046,16 @@ __attribute__((constructor)) static void hello(void)
 				L("tunnel: notified bridge of fresh AppProjection start (pid %d)", (int)getpid());
 			close(fd);
 		}
-		if (is_app_proj) {
-			pthread_t tid;
-			pthread_attr_t attr;
-			pthread_attr_init(&attr);
-			pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-			if (pthread_create(&tid, &attr, cp_ctrl_thread, NULL) != 0)
-				L("cp_ctrl: pthread_create failed (errno=%d)", errno);
-			pthread_attr_destroy(&attr);
-		}
+	}
+	/* also in mode=aa: IONIQ Tools can switch to CarPlay later without a new AppProjection */
+	if (!off && is_app_proj) {
+		pthread_t tid;
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&tid, &attr, cp_ctrl_thread, NULL) != 0)
+			L("cp_ctrl: pthread_create failed (errno=%d)", errno);
+		pthread_attr_destroy(&attr);
 	}
 	resolve_addf_real();
 	load_srcvers();

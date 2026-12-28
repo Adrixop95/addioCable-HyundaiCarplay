@@ -57,6 +57,7 @@ static void L(const char *fmt, ...)
 	strncat(logbuf, "\n", sizeof logbuf - strlen(logbuf) - 1);
 }
 static int disabled(void) { return 0; }
+static int audio_disabled(void) { return 0; }
 static void dly_slot_forget(void *pcm) { (void)pcm; }
 static void *next(const char *name);
 static void *next_alsa_rc4(const char *name, const char *alias) { (void)alias; return next(name); }

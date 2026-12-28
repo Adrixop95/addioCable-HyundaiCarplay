@@ -1287,6 +1287,13 @@ fn cp_vbtd_proj_tuple(raw_mac: &str, connected: bool) -> (&str, u32, u32, u32) {
     )
 }
 
+/// The phone of the session after a Bluetooth channel has opened. A second open of the same port brings no address
+/// (the port is known already): during a session that must not wipe the phone that has it, or the next dial goes to
+/// any other phone in the car.
+fn next_active_mac(active: Option<String>, incoming: Option<String>, session: bool) -> Option<String> {
+    if session { incoming.or(active) } else { incoming }
+}
+
 fn resolve_cp_projection_mac(
     active_bt_mac: Option<&str>,
     last_cp_bt_mac: Option<&str>,
@@ -2883,7 +2890,7 @@ async fn run(mut c: conf::Conf) {
                                 continue;
                             }
 
-                            active_bt_mac = incoming_mac;
+                            active_bt_mac = next_active_mac(active_bt_mac, incoming_mac, tun.is_some() || aa_was_active);
                             bt_watch.cancel_pending();
                             pending_uipc_ch = None;
 
@@ -6328,5 +6335,14 @@ mod tests {
         assert!(!path.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_nameless_open_does_not_wipe_the_phone_of_the_session() {
+        let (a, b) = (Some("02:00:00:00:00:0A".to_string()), Some("02:00:00:00:00:0B".to_string()));
+        assert_eq!(super::next_active_mac(a.clone(), None, true), a);
+        assert_eq!(super::next_active_mac(a.clone(), b.clone(), true), b);
+        assert_eq!(super::next_active_mac(a.clone(), None, false), None);
+        assert_eq!(super::next_active_mac(None, b.clone(), false), b);
     }
 }

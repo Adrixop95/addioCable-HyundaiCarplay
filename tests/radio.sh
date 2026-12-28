@@ -30,5 +30,20 @@ run() { sh "$tmp/usb/payload.sh" "$tmp/usb" > "$tmp/out" 2>&1 || fail "payload: 
 [ "$(cat "$tmp/rw/om/iap2/vs_radio")" = read ] && [ -f "$tmp/usb/vs-radio-read.done" ] || fail "vs-radio-read + lang-de: radio skipped"
 grep -q '^de$' "$tmp/rw/om/iap2/lang.conf" && [ -f "$tmp/usb/lang-de.done" ] || fail "vs-radio-read + lang-de: lang-de dropped"
 
+# a language marker changes the language of IONIQ Tools and nothing else in its settings
+mkdir -p "$tmp/rw/ioniqapp"; printf 'LANG_MODE=auto\nVEHICLE=other\nLANG=de\nDETECTED_LANG=de\nBRAND=kia\nSERVICE_KM=15000\nDRIVE_LOG=1\n' > "$tmp/rw/ioniqapp/settings.conf"
+: > "$tmp/usb/lang-pl"; run
+[ "$(LC_ALL=C sort "$tmp/rw/ioniqapp/settings.conf" | tr '\n' ' ')" = 'BRAND=kia DETECTED_LANG=de DRIVE_LOG=1 LANG=pl LANG_MODE=pl SERVICE_KM=15000 VEHICLE=other ' ] || fail "lang-pl: $(cat "$tmp/rw/ioniqapp/settings.conf")"
+rm "$tmp/rw/ioniqapp/settings.conf"; : > "$tmp/usb/lang-pl"; run
+[ "$(head -n 1 "$tmp/rw/ioniqapp/settings.conf")" = LANG=pl ] || fail "lang-pl without settings"
+
+# the uninstall stick: the payload of another tool does not know the marker, so it is replaced, with a copy
+if command -v bash >/dev/null 2>&1; then
+	mkdir "$tmp/stick"; echo '# other tool' > "$tmp/stick/payload.sh"
+	bash ./install.sh --uninstall --allow-dir "$tmp/stick" > "$tmp/out" 2>&1 || fail "uninstall stick: $(tail -3 "$tmp/out")"
+	grep -q uninstall-carplay "$tmp/stick/payload.sh" && [ -f "$tmp/stick/uninstall-carplay" ] || fail "the uninstall stick cannot uninstall"
+	grep -q 'other tool' "$tmp/stick/payload.sh.before-carplay" || fail "the other payload.sh is lost"
+fi
+
 [ ! -e "$tmp/reboots" ] || fail "restarted the unit"
 echo "radio: ok"
