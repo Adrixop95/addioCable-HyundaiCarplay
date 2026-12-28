@@ -26,6 +26,9 @@ const SKIP_C: f32 = 20.0;
 const TARGET_C: f32 = 21.0;
 /// Google Maps can leave the charger out for a moment, for example while it calculates a new route.
 const GONE: Duration = Duration::from_secs(30);
+/// Hold active preconditioning across brief CarPlay/AA wireless drops so a 10-20 s reconnect does
+/// not abort battery heating; explicit route cancels still stop immediately.
+const RECONNECT_GRACE: Duration = Duration::from_secs(120);
 /// The script stops by itself after 30 minutes. Earlier than this, the user stopped it.
 const FULL_RUN: Duration = Duration::from_secs(29 * 60);
 const START_WAIT: Duration = Duration::from_secs(20);
@@ -114,17 +117,36 @@ fn script_running_at(pid_path: &Path, proc_root: &Path) -> bool {
 
 impl Precond {
     /// Called every few seconds. `route_active` is whether the phone is still actively navigating;
-    /// `soc` and `temp_c` (coldest part) are `None` while unknown.
-    pub fn poll(&mut self, charger: Option<Charger>, route_active: bool, soc: Option<f64>, temp_c: Option<f32>) {
+    /// `explicit_cancel` is true when the phone explicitly ended/canceled navigation while connected
+    /// (false on a transient wireless session drop); `soc` and `temp_c` (coldest part) are `None`
+    /// while unknown.
+    pub fn poll(
+        &mut self,
+        charger: Option<Charger>,
+        route_active: bool,
+        explicit_cancel: bool,
+        soc: Option<f64>,
+        temp_c: Option<f32>,
+    ) {
         let enabled = Path::new(FLAG).exists() && Path::new(SCRIPT).is_file();
         let charger = charger.filter(|_| enabled);
         let route_active = route_active && enabled;
+        let explicit_cancel = explicit_cancel && enabled;
         let running = script_running_at(Path::new(RUNNING), Path::new("/proc"));
         let min_soc = min_soc_pct();
-        let Some(what) = self.step(Instant::now(), charger, route_active, soc, temp_c, running, min_soc) else {
+        let Some(what) = self.step(
+            Instant::now(),
+            charger,
+            route_active,
+            explicit_cancel,
+            soc,
+            temp_c,
+            running,
+            min_soc,
+        ) else {
             return;
         };
-        log!("precond: {what:?} ({charger:?}, route_active={route_active}, battery {soc:?} % / {temp_c:?} C, min_soc {min_soc:.0} %)");
+        log!("precond: {what:?} ({charger:?}, route_active={route_active}, explicit_cancel={explicit_cancel}, battery {soc:?} % / {temp_c:?} C, min_soc {min_soc:.0} %)");
         // `toggle` / `stop` with "maps" also shows the message on the screen; `toggle` only runs while not active
         let args: &[&str] = match what {
             Do::Start => &[SCRIPT, "toggle", "maps"],
@@ -141,6 +163,7 @@ impl Precond {
         now: Instant,
         charger: Option<Charger>,
         route_active: bool,
+        explicit_cancel: bool,
         soc: Option<f64>,
         temp_c: Option<f32>,
         running: bool,
@@ -150,14 +173,18 @@ impl Precond {
         if charger.is_some() {
             self.seen = Some(now);
         }
-        // Keep the 30 s grace window while the phone is still actively navigating (rerouting /
-        // switching legs), but stop immediately when navigation is explicitly canceled or ended.
+        // Stop immediately on an explicit route cancel while connected. Keep the 30 s reroute
+        // grace while actively navigating, and a 120 s reconnect grace across transient wireless
+        // CarPlay/AA drops so heating is not aborted mid-drive.
         let gone = if charger.is_some() {
             false
-        } else if !route_active {
+        } else if explicit_cancel {
             true
+        } else if route_active {
+            self.seen.is_none_or(|t| now.saturating_duration_since(t) >= GONE)
         } else {
-            self.seen.is_none_or(|t| now - t >= GONE)
+            self.seen
+                .is_none_or(|t| now.saturating_duration_since(t) >= RECONNECT_GRACE)
         };
         let due = charger.is_some_and(|c| due(c, soc, temp_c, min_soc));
         match self.state {
@@ -196,7 +223,11 @@ mod tests {
         let (t0, mut p) = (Instant::now(), Precond::default());
         for (i, &(min, c, temp, running, want)) in steps.iter().enumerate() {
             let now = t0 + Duration::from_secs_f64(min * 60.0);
-            assert_eq!(p.step(now, c, true, Some(60.0), Some(temp), running, DEFAULT_MIN_SOC), want, "step {i}");
+            assert_eq!(
+                p.step(now, c, true, false, Some(60.0), Some(temp), running, DEFAULT_MIN_SOC),
+                want,
+                "step {i}"
+            );
         }
     }
 
@@ -319,23 +350,105 @@ mod tests {
         let at = |secs: u64| t0 + Duration::from_secs(secs);
 
         // Start preconditioning for a DC fast charger
-        assert_eq!(p.step(at(0), NEAR, true, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC), Some(Do::Start));
-        assert_eq!(p.step(at(5), NEAR, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+        assert_eq!(
+            p.step(at(0), NEAR, true, false, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC),
+            Some(Do::Start)
+        );
+        assert_eq!(
+            p.step(at(5), NEAR, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
 
         // Active reroute (route_active=true, charger=None for 10 s): stays running within 30 s GONE window
-        assert_eq!(p.step(at(15), None, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+        assert_eq!(
+            p.step(at(15), None, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
         // Charger comes back after reroute
-        assert_eq!(p.step(at(20), NEAR, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+        assert_eq!(
+            p.step(at(20), NEAR, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
 
-        // Driver explicitly cancels navigation (route_active=false, charger=None) -> stops immediately (0 s wait!)
-        assert_eq!(p.step(at(22), None, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), Some(Do::Stop));
+        // Driver explicitly cancels navigation (explicit_cancel=true) -> stops immediately (0 s wait!)
+        assert_eq!(
+            p.step(at(22), None, false, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            Some(Do::Stop)
+        );
 
         // Immediately starting a brand-new charger route triggers Start again without needing an extra idle poll
-        assert_eq!(p.step(at(25), NEAR, true, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC), Some(Do::Start));
-        assert_eq!(p.step(at(30), NEAR, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+        assert_eq!(
+            p.step(at(25), NEAR, true, false, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC),
+            Some(Do::Start)
+        );
+        assert_eq!(
+            p.step(at(30), NEAR, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
 
         // Driver changes destination from charger to non-charger (route_active=true, charger=None > 30 s) -> stops
-        assert_eq!(p.step(at(55), None, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
-        assert_eq!(p.step(at(61), None, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), Some(Do::Stop));
+        assert_eq!(
+            p.step(at(55), None, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+        assert_eq!(
+            p.step(at(61), None, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            Some(Do::Stop)
+        );
+    }
+
+    #[test]
+    fn transient_wireless_drop_holds_preconditioning_for_reconnect_grace() {
+        let (t0, mut p) = (Instant::now(), Precond::default());
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+
+        // Start preconditioning on an active DC fast charger route
+        assert_eq!(
+            p.step(at(0), NEAR, true, false, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC),
+            Some(Do::Start)
+        );
+        assert_eq!(
+            p.step(at(10), NEAR, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+
+        // Wireless CarPlay/AA drops (route_active=false, explicit_cancel=false): stays heating for 10 s reconnect
+        assert_eq!(
+            p.step(at(15), None, false, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+        assert_eq!(
+            p.step(at(20), None, false, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+        // Phone reconnects at 22 s with the charger route active -> heating continues uninterrupted
+        assert_eq!(
+            p.step(at(22), NEAR, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+
+        // Second wireless drop without reconnect: stays heating up to 119 s, stops cleanly at 120 s
+        assert_eq!(
+            p.step(at(141), None, false, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+        assert_eq!(
+            p.step(at(142), None, false, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            Some(Do::Stop)
+        );
+
+        // Reaching target temperature during reconnect grace still stops heating immediately
+        assert_eq!(
+            p.step(at(200), NEAR, true, false, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC),
+            Some(Do::Start)
+        );
+        assert_eq!(
+            p.step(at(205), NEAR, true, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC),
+            None
+        );
+        assert_eq!(
+            p.step(at(215), None, false, false, Some(60.0), Some(21.0), true, DEFAULT_MIN_SOC),
+            Some(Do::Stop)
+        );
     }
 }

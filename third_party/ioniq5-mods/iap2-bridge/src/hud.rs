@@ -245,7 +245,7 @@ where
 pub fn detect_non_ev_powertrain() -> Option<&'static str> {
     detect_non_ev_powertrain_from_cmdlines(read_proc_cmdlines())
 }
-const STALE: Duration = Duration::from_secs(30); // no CarPlay guidance update for this long: blank
+const STALE: Duration = Duration::from_secs(600); // ABRP/CarPlay can be silent 45-60+ s on straightaways; state=0/2 and session end clear immediately
 const AA_STALE: Duration = Duration::from_secs(600); // AA omits distance events while stopped at red lights; status/disconnect end immediately
 const ARRIVED_HOLD: Duration = Duration::from_secs(10);
 const MAX_MANEUVERS: usize = 2048;
@@ -981,6 +981,8 @@ pub struct Hud {
     car_tz_checked: Option<Instant>,
     pub car_tz_file: String,
     last_rx: Option<Instant>,
+    eta_updated_at: Option<Instant>,
+    explicitly_canceled: bool,
     arrived_at: Option<Instant>,
     arrived_latched: bool,
     sent: Frames,
@@ -1240,6 +1242,8 @@ impl Hud {
             car_tz_checked: None,
             car_tz_file: "/run/iap2bt/car_tz".to_string(),
             last_rx: None,
+            eta_updated_at: None,
+            explicitly_canceled: false,
             arrived_at: None,
             arrived_latched: false,
             sent: Frames::default(),
@@ -1432,9 +1436,14 @@ impl Hud {
             self.last_rx = Some(Instant::now());
             return;
         }
+        let was_guiding = self.route.state == Some(1);
         let r = &mut self.route;
         if m.state == Some(0) {
             *r = Route::default();
+            self.eta_updated_at = None;
+            if was_guiding {
+                self.explicitly_canceled = true;
+            }
         } else if m.state == Some(3) && r.state != Some(3) {
             // Fresh route calculation (`state == 3`): clear stale maneuvers/lanes from any prior
             // route. Do NOT wipe `current` or `dist_to_maneuver` on transient `state == 5`
@@ -1492,7 +1501,10 @@ impl Hud {
             )
             .or(r.dist_remaining_units);
         }
-        r.time_remaining = m.time_remaining.or(r.time_remaining);
+        if let Some(tr) = m.time_remaining {
+            r.time_remaining = Some(tr);
+            self.eta_updated_at = Some(Instant::now());
+        }
         r.road = m.current_road_name.or(r.road.take());
         r.dest = m.destination_name.or(r.dest.take());
         r.lane_index = m.lane_guidance_index.or(r.lane_index);
@@ -1513,7 +1525,14 @@ impl Hud {
         }
         self.last_rx = Some(Instant::now());
         match r.state {
+            Some(1) => {
+                self.explicitly_canceled = false;
+                self.arrived_at = None;
+            }
             Some(2) => {
+                if was_guiding {
+                    self.explicitly_canceled = true;
+                }
                 self.arrived_at.get_or_insert_with(Instant::now);
             }
             _ => self.arrived_at = None,
@@ -1575,6 +1594,7 @@ impl Hud {
         if self.arrived_at.is_some_and(|t| t.elapsed() > ARRIVED_HOLD) {
             self.end("arrived");
             self.arrived_latched = true;
+            self.explicitly_canceled = true;
         } else if self.last_refresh.elapsed() >= REFRESH {
             self.refresh_car_tz();
             self.render(Refresh::All);
@@ -1680,6 +1700,7 @@ impl Hud {
         match status {
             1 => {
                 self.arrived_latched = false;
+                self.explicitly_canceled = false;
                 if !self.aa_guiding {
                     self.route = Route::default();
                     self.aa_guiding = true;
@@ -1691,6 +1712,7 @@ impl Hud {
             }
             3 => {
                 self.arrived_latched = false;
+                self.explicitly_canceled = false;
                 if !self.aa_guiding {
                     self.route = Route::default();
                     self.aa_guiding = true;
@@ -1701,9 +1723,13 @@ impl Hud {
                 self.render(Refresh::No);
             }
             _ => {
+                let was_guiding = self.aa_guiding;
                 self.aa_guiding = false;
                 self.aa_rich_nav = false;
                 self.end("Android Auto ended guidance");
+                if was_guiding {
+                    self.explicitly_canceled = true;
+                }
             }
         }
     }
@@ -1878,9 +1904,11 @@ impl Hud {
                 return;
             }
             self.route.state = Some(2);
+            self.explicitly_canceled = true;
             self.arrived_at.get_or_insert_with(Instant::now);
         } else if !matches!(self.route.state, Some(5)) {
             self.arrived_latched = false;
+            self.explicitly_canceled = false;
             self.route.state = Some(1);
             self.arrived_at = None;
         }
@@ -1920,9 +1948,13 @@ impl Hud {
             }
         }
 
+        let mut got_eta = false;
         if let Some(first) = ev.destination_distances.first() {
             if let Some(s) = first.time_to_arrival_seconds {
-                self.route.aa_next_stop_s = u64::try_from(s).ok();
+                if let Ok(u) = u64::try_from(s) {
+                    self.route.aa_next_stop_s = Some(u);
+                    got_eta = true;
+                }
             }
             if let Some(m) = aa_turn_distance_to_meters(&first.distance) {
                 self.route.aa_next_stop_m = Some(u64::from(m));
@@ -1940,6 +1972,7 @@ impl Hud {
             }
             if let Some(secs) = dd.time_to_arrival_seconds.filter(|&s| s >= 0) {
                 self.route.time_remaining = Some(secs as u64);
+                got_eta = true;
                 if dd.eta_text.as_deref().and_then(parse_eta_hhmm).is_none() {
                     self.route.eta_hhmm = None;
                 }
@@ -1963,7 +1996,11 @@ impl Hud {
                 .filter(|&s| s >= 0)
             {
                 self.route.time_remaining = Some(secs as u64);
+                got_eta = true;
             }
+        }
+        if got_eta {
+            self.eta_updated_at = Some(Instant::now());
         }
 
         let is_dest = self
@@ -1979,9 +2016,11 @@ impl Hud {
                 return;
             }
             self.route.state = Some(2);
+            self.explicitly_canceled = true;
             self.arrived_at.get_or_insert_with(Instant::now);
         } else if d_m > 0 {
             self.arrived_latched = false;
+            self.explicitly_canceled = false;
             self.arrived_at = None; // 0 m was the turn before, or the phone moved on: not there yet
             if self.route.state.is_none() || matches!(self.route.state, Some(0) | Some(2) | Some(5)) {
                 self.route.state = Some(1);
@@ -2147,40 +2186,71 @@ impl Hud {
                 return;
             }
             self.route.state = Some(2);
+            self.explicitly_canceled = true;
             self.arrived_at.get_or_insert_with(Instant::now);
         } else if d_m > 0 {
             self.arrived_latched = false;
+            self.explicitly_canceled = false;
             self.arrived_at = None; // 0 m was the turn before, or the phone moved on: not there yet
             if self.route.state.is_none() || matches!(self.route.state, Some(0) | Some(2)) {
                 self.route.state = Some(1);
             }
         } else if self.route.state.is_none() || self.route.state == Some(0) {
+            self.explicitly_canceled = false;
             self.route.state = Some(1);
         }
         self.last_rx = Some(Instant::now());
         self.render(Refresh::No);
     }
 
-    /// Whether the phone currently has an active (non-stopped, non-arrived, fresh) route.
-    pub fn is_guiding(&self) -> bool {
+    fn is_guiding_at(&self, now: Instant) -> bool {
         if self.aa_guiding {
             !matches!(self.route.state, Some(0) | Some(2))
-                && self.last_rx.is_some_and(|t| t.elapsed() <= AA_STALE)
+                && self
+                    .last_rx
+                    .is_some_and(|t| now.saturating_duration_since(t) <= AA_STALE)
         } else {
-            self.route.state == Some(1) && self.last_rx.is_some_and(|t| t.elapsed() <= STALE)
+            self.route.state == Some(1)
+                && self
+                    .last_rx
+                    .is_some_and(|t| now.saturating_duration_since(t) <= STALE)
         }
+    }
+
+    /// Whether the phone currently has an active (non-stopped, non-arrived, fresh) route.
+    pub fn is_guiding(&self) -> bool {
+        self.is_guiding_at(Instant::now())
+    }
+
+    /// True when the phone explicitly canceled or finished an active route while connected
+    /// (CarPlay `0x5201` `state=0/2`, AA `0x8003` `UNAVAILABLE/ENDED`, or arrival). False after
+    /// a session/link disconnect (`end()`), so `precond` can hold its reconnect grace window.
+    pub fn explicitly_canceled(&self) -> bool {
+        self.explicitly_canceled
+    }
+
+    fn eta_elapsed_secs(&self, now: Instant) -> u64 {
+        self.eta_updated_at
+            .or(self.last_rx)
+            .map(|t| now.saturating_duration_since(t).as_secs())
+            .unwrap_or(0)
     }
 
     /// The next stop of the active route (Android Auto Google Maps or CarPlay Apple Maps EV Routing),
     /// when it is a DC charging station eligible for automatic battery preconditioning (#140).
     pub fn next_charger(&self) -> Option<crate::precond::Charger> {
-        if !self.is_guiding() {
+        self.next_charger_at(Instant::now())
+    }
+
+    fn next_charger_at(&self, now: Instant) -> Option<crate::precond::Charger> {
+        if !self.is_guiding_at(now) {
             return None;
         }
+        let elapsed = self.eta_elapsed_secs(now);
         if self.aa_guiding {
             return Some(crate::precond::Charger {
                 kw: self.route.aa_charging_station?.max_power_kw?,
-                secs: self.route.aa_next_stop_s,
+                secs: self.route.aa_next_stop_s.map(|s| s.saturating_sub(elapsed)),
             });
         }
         let stop = self.route.cp_stop?;
@@ -2194,7 +2264,7 @@ impl Hud {
         };
         Some(crate::precond::Charger {
             kw,
-            secs: self.route.time_remaining,
+            secs: self.route.time_remaining.map(|s| s.saturating_sub(elapsed)),
         })
     }
 
@@ -2202,14 +2272,19 @@ impl Hud {
     /// recommendation (`/run/iap2bt/nav-eta`, ioniqApp#59). Gated only by `is_guiding()` so it
     /// works identically whether cluster TBT is handled by addioCable or onboard navigation.
     pub fn active_leg_eta(&self) -> Option<NavEta> {
-        if !self.is_guiding() {
+        self.active_leg_eta_at(Instant::now())
+    }
+
+    fn active_leg_eta_at(&self, now: Instant) -> Option<NavEta> {
+        if !self.is_guiding_at(now) {
             return None;
         }
-        let eta_secs = if self.aa_guiding {
+        let raw_eta_secs = if self.aa_guiding {
             self.route.aa_next_stop_s.or(self.route.time_remaining)?
         } else {
             self.route.time_remaining?
         };
+        let eta_secs = raw_eta_secs.saturating_sub(self.eta_elapsed_secs(now));
         let dist_m = if self.aa_guiding {
             self.route
                 .aa_next_stop_m
@@ -2218,7 +2293,7 @@ impl Hud {
         } else {
             self.route.dist_remaining.map(u64::from).unwrap_or(0)
         };
-        let (is_charger, charger_kw) = match self.next_charger() {
+        let (is_charger, charger_kw) = match self.next_charger_at(now) {
             Some(chg) => (true, chg.kw.max(0)),
             None => (false, 0),
         };
@@ -2292,6 +2367,8 @@ impl Hud {
     /// The CarPlay/Android Auto session or the phone went away.
     pub fn end(&mut self, why: &str) {
         self.route = Route::default();
+        self.eta_updated_at = None;
+        self.explicitly_canceled = false;
         self.arrived_at = None;
         self.arrived_latched = false;
         self.aa_guiding = false;
@@ -2567,7 +2644,9 @@ impl Hud {
         let Some(f) = self.frames() else {
             if self.active {
                 if self.route.state == Some(0) {
+                    let canceled = self.explicitly_canceled;
                     self.end("the phone ended guidance");
+                    self.explicitly_canceled = canceled;
                 } else {
                     self.blank_display("guidance paused");
                 }
@@ -5502,8 +5581,86 @@ mod tests {
         // CarPlay cancel (state=0) -> immediately None
         h.on_frame(&make_5201(Some(0), None, None, &[]));
         assert_eq!(h.active_leg_eta(), None);
+        assert!(h.explicitly_canceled());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abrp_long_carplay_silence_keeps_eta_counting_down_until_explicit_cancel_or_stale() {
+        let make_5201 = |state: Option<u8>, rem_s: Option<u64>, rem_m: Option<u32>| -> Vec<u8> {
+            let mut body = Vec::new();
+            let push_p = |dst: &mut Vec<u8>, id: u16, val: &[u8]| {
+                dst.extend_from_slice(&((val.len() + 4) as u16).to_be_bytes());
+                dst.extend_from_slice(&id.to_be_bytes());
+                dst.extend_from_slice(val);
+            };
+            if let Some(s) = state {
+                push_p(&mut body, 1, &[s]);
+            }
+            if let Some(s) = rem_s {
+                push_p(&mut body, 6, &(s as u32).to_be_bytes());
+            }
+            if let Some(m) = rem_m {
+                push_p(&mut body, 7, &m.to_be_bytes());
+            }
+            let mut frame = Vec::with_capacity(6 + body.len());
+            frame.extend_from_slice(&[0x40, 0x40]);
+            frame.extend_from_slice(&((6 + body.len()) as u16).to_be_bytes());
+            frame.extend_from_slice(&0x5201u16.to_be_bytes());
+            frame.extend_from_slice(&body);
+            frame
+        };
+
+        let mut h = Hud::new_with_profile("", Profile::Gen3, "test");
+        h.onboard_tbt_paths.clear();
+
+        // ABRP sends 0x5201 with 4008 s remaining and then goes silent for 55 s on a straightaway
+        h.on_frame(&make_5201(Some(1), Some(4008), Some(123_000)));
+        let t0 = h.last_rx.unwrap();
+        assert!(h.is_guiding_at(t0));
+        assert!(!h.explicitly_canceled());
+
+        // 55 s later (past old 30 s STALE): still guiding and ETA has ticked down by 55 s
+        let t55 = t0 + Duration::from_secs(55);
+        assert!(h.is_guiding_at(t55));
+        assert_eq!(
+            h.active_leg_eta_at(t55),
+            Some(NavEta {
+                eta_secs: 3953,
+                dist_m: 123_000,
+                is_charger: false,
+                charger_kw: 0,
+            })
+        );
+
+        // Short remaining ETA clamps cleanly at 0 (never underflows)
+        h.on_frame(&make_5201(Some(1), Some(20), Some(400)));
+        let t1 = h.last_rx.unwrap();
+        assert_eq!(h.active_leg_eta_at(t1 + Duration::from_secs(45)).map(|e| e.eta_secs), Some(0));
+
+        // Past STALE (600 s): expires cleanly
+        assert!(!h.is_guiding_at(t1 + STALE + Duration::from_secs(1)));
+        assert_eq!(h.active_leg_eta_at(t1 + STALE + Duration::from_secs(1)), None);
+
+        // Link disconnect via end() clears route without setting explicitly_canceled
+        h.on_frame(&make_5201(Some(1), Some(900), Some(15_000)));
+        h.end("the CarPlay session ended");
+        assert!(!h.is_guiding());
+        assert!(!h.explicitly_canceled());
+
+        // Cold-reconnect handshake [state=3, state=0, state=3] does not set explicitly_canceled
+        h.on_frame(&make_5201(Some(3), None, None));
+        h.on_frame(&make_5201(Some(0), None, None));
+        assert!(!h.explicitly_canceled());
+
+        // Active route explicitly canceled by phone (state=0) sets explicitly_canceled immediately
+        h.on_frame(&make_5201(Some(1), Some(900), Some(15_000)));
+        assert!(!h.explicitly_canceled());
+        h.on_frame(&make_5201(Some(0), None, None));
+        assert!(!h.is_guiding());
+        assert_eq!(h.active_leg_eta(), None);
+        assert!(h.explicitly_canceled());
     }
 
     /// 0 m at the turn before the destination is not the arrival: the guidance goes on to the real one.

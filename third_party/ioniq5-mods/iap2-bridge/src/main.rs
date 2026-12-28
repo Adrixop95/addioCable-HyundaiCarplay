@@ -1120,10 +1120,21 @@ impl NavEtaWriter {
             }
             return;
         };
-        let due = self.last != Some(eta)
-            || self
-                .last_write
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        let elapsed = self
+            .last_write
+            .map(|t| t.elapsed())
+            .unwrap_or(Duration::MAX);
+        let due = match self.last {
+            None => true,
+            Some(prev) => {
+                let expected = prev.eta_secs.saturating_sub(elapsed.as_secs());
+                prev.dist_m != eta.dist_m
+                    || prev.is_charger != eta.is_charger
+                    || prev.charger_kw != eta.charger_kw
+                    || eta.eta_secs.abs_diff(expected) >= 2
+                    || elapsed >= Duration::from_secs(5)
+            }
+        };
         if !due {
             return;
         }
@@ -3836,7 +3847,13 @@ async fn run(mut c: conf::Conf) {
                 }
                 if bt_guard_ticks % 25 == 0 {
                     let (soc, temp_c) = ev::battery_now();
-                    precond.poll(hud.next_charger(), hud.is_guiding(), soc, temp_c);
+                    precond.poll(
+                        hud.next_charger(),
+                        hud.is_guiding(),
+                        hud.explicitly_canceled(),
+                        soc,
+                        temp_c,
+                    );
                     if let Some(cur_pid) = vbtd::vbtd_pid() {
                         if let Some(restarted) = relisten.due(cur_pid) {
                             if restarted {
@@ -6329,6 +6346,15 @@ mod tests {
         wr.update(Some(eta2));
         let txt2 = std::fs::read_to_string(&path).unwrap();
         assert!(txt2.starts_with("ns=420 nd=5100 nchg=0 nkw=0 nts="), "got: {txt2}");
+
+        // Pure 1 s countdown tick within 5 s is throttled; once >= 5 s elapsed, heartbeat writes decremented ns
+        wr.update(Some(crate::hud::NavEta { eta_secs: 419, ..eta2 }));
+        let txt_throttled = std::fs::read_to_string(&path).unwrap();
+        assert!(txt_throttled.starts_with("ns=420 "), "unexpected early write: {txt_throttled}");
+        wr.last_write = Some(Instant::now() - Duration::from_secs(6));
+        wr.update(Some(crate::hud::NavEta { eta_secs: 414, ..eta2 }));
+        let txt_hb = std::fs::read_to_string(&path).unwrap();
+        assert!(txt_hb.starts_with("ns=414 nd=5100 nchg=0 nkw=0 nts="), "got: {txt_hb}");
 
         // Transition to None immediately removes the file
         wr.update(None);
