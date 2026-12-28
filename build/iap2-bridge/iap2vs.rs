@@ -1337,9 +1337,24 @@ fn fm_off_notice(lang: Lang) -> Notice {
     Notice { title: title.into(), text: text.into(), symbol: "radio".into() }
 }
 
-/// Read again for each wish of the phone, so read-only <-> full needs no new connection
-fn radio_may_tune(file: &str) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|s| s.trim() != "read")
+struct CarRadio;
+
+impl radio::Tuner for CarRadio {
+    fn tune(&mut self, s: radio::Station, on: bool) -> Result<(), String> {
+        radio::tune(SENDER, s, on)
+    }
+    fn start(&mut self, source: u16) -> Result<(), String> {
+        radio::start(source)
+    }
+    fn next_dab(&mut self) -> Result<(), String> {
+        radio::next_dab()
+    }
+    fn pause(&mut self) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    fn told(&mut self, what: String, res: Result<(), String>) {
+        vs_log!("[iap2vs] {} radio: {what} -> {}", uptime(), res.err().unwrap_or_else(|| "ok".into()));
+    }
 }
 
 enum Event {
@@ -1776,33 +1791,15 @@ fn run(
     let mut fm_keep_at = Instant::now() + Duration::from_secs(60);
     let mut fm_told = vehicle_state::Radio::default();
     let mut fm_viewed = Instant::now();
-    let mut fm_going: Option<radio::Going> = None;
+    let mut fm_going: Option<(radio::Going, radio::Leave)> = None;
+    let fm_gate = radio::Gate::new(RADIO_ON);
     // The car has no known pause for its radio: the media volume goes to 0, and back with Play, another station
     // or another source, and after a restart. The knob in the car ends the pause too.
     let mut fm_silent: Option<(u8, Instant)> = None;
     let mut fm_left_silent: Option<u8> = std::fs::read_to_string(RADIO_PAUSED).ok().and_then(|s| s.trim().parse().ok());
-    // one after the other: a tap on the next station must not overtake the one before
-    let (radio_tx, radio_rx) = channel::<radio::Go>();
-    std::thread::spawn(move || {
-        let told = |what: String, res: Result<(), String>| {
-            vs_log!("[iap2vs] {} radio: {what} -> {}", uptime(), res.err().unwrap_or_else(|| "ok".into()));
-        };
-        for go in radio_rx {
-            match go {
-                radio::Go::Tune(s) => told(format!("tuning to {} kHz", s.khz), radio::tune(SENDER, s, true)),
-                radio::Go::Start(source, station) => {
-                    if let Some(s) = station {
-                        told(format!("tuning to {} kHz", s.khz), radio::tune(SENDER, s, false));
-                        // the time between the two in the car's own app
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    told(format!("starting source {source}"), radio::start(source));
-                }
-                radio::Go::NextDab => told("next DAB station".into(), radio::next_dab()),
-                radio::Go::Pause | radio::Go::Resume => {}
-            }
-        }
-    });
+    let (radio_tx, radio_rx) = channel::<(radio::Go, radio::Leave)>();
+    let gate = fm_gate.clone();
+    std::thread::spawn(move || radio::work(radio_rx, &gate, &mut CarRadio));
     let (logo_tx, logo_rx) = channel::<radio::Want>();
     let logo_events = to.clone();
     std::thread::spawn(move || {
@@ -2024,6 +2021,9 @@ fn run(
                             }
                         }
                         session = Some(tag);
+                        // what the phone before asked for is not started any more; the end of a pause is
+                        fm_gate.new_session();
+                        fm_going = None;
                         session_started_at = Some(Instant::now());
                         active_profile = advertised_profile.clone();
                         state = build_car(&active_profile);
@@ -2144,12 +2144,21 @@ fn run(
 
                         // only the last station: turning the dial on the phone gives many. A Play with it is no wish of its own.
                         let mut wishes = state.take_radio_commands();
+                        let play = radio::plays(&wishes);
                         let last = wishes.iter().rposition(|w| !matches!(w, RadioCommand::Play | RadioCommand::Source(_))).or(wishes.len().checked_sub(1));
                         if let Some(wish) = last.map(|n| wishes.swap_remove(n)) {
                             let now = Instant::now();
-                            let ask = if radio_may_tune(RADIO_ON) { fm.wish(&wish, now) } else { Err("read-only") };
+                            // the setting is read again for each wish: read-only <-> full needs no new connection
+                            let ask = match fm_gate.leave() {
+                                Some(leave) => fm.wish(&wish, now).map(|go| (go, leave)),
+                                None => {
+                                    // a pause from before: Play gives back the volume that we took
+                                    fm.paused &= !play;
+                                    Err("read-only")
+                                }
+                            };
                             match ask {
-                                Ok(go) => {
+                                Ok((go, leave)) => {
                                     if go == radio::Go::Pause {
                                         if let Some(&step) = vol_list.get(28).filter(|s| (1..=volume::STEPS).contains(*s)) {
                                             // first the file: the volume must not stay at 0 for good
@@ -2166,22 +2175,19 @@ fn run(
                                         fm.paused = false;
                                     }
                                     match (&go, fm_going.as_mut()) {
-                                        (radio::Go::Start(radio::FM, Some(s)), Some(going)) if going.starts() => {
+                                        (radio::Go::Start(radio::FM, Some(s)), Some((going, l))) if going.starts() && *l == leave => {
                                             going.instead(*s);
-                                            let _ = radio_tx.send(go);
                                         }
                                         (radio::Go::Start(source, s), _) => {
-                                            fm_going = Some(radio::Going::new(*source, *s, now));
-                                            let _ = radio_tx.send(go);
+                                            fm_going = Some((radio::Going::new(*source, *s, now), leave.clone()));
                                         }
                                         (radio::Go::Tune(s), _) => {
-                                            fm_going = Some(radio::Going::tuning(*s, now));
-                                            let _ = radio_tx.send(go);
-                                        }
-                                        (radio::Go::NextDab, _) => {
-                                            let _ = radio_tx.send(go);
+                                            fm_going = Some((radio::Going::tuning(*s, now), leave.clone()));
                                         }
                                         _ => {}
+                                    }
+                                    if !matches!(go, radio::Go::Pause | radio::Go::Resume) {
+                                        let _ = radio_tx.send((go, leave));
                                     }
                                 }
                                 Err(why) => vs_log!("[iap2vs] {} radio: phone asked for {wish:?} - nothing sent ({why})", uptime()),
@@ -2617,11 +2623,11 @@ fn run(
                 answers.extend(state.hide_notice());
             }
 
-            if let Some(step) = fm_going.as_mut().map(|s| s.step(&fm, now)).filter(|s| *s != radio::Step::Wait) {
+            if let Some((step, leave)) = radio::go_on(&mut fm_going, &fm_gate, &fm, now) {
                 match step {
                     // still on the way: the next step looks whether the tuner followed
                     radio::Step::Tune(s) => {
-                        let _ = radio_tx.send(radio::Go::Tune(s));
+                        let _ = radio_tx.send((radio::Go::Tune(s), leave));
                     }
                     radio::Step::NoSound => {
                         vs_log!("[iap2vs] {} radio: the car did not start it (source {:?})", uptime(), fm.source());
@@ -2629,10 +2635,8 @@ fn run(
                         answers.extend(push_notice(&mut notice_history, &mut state, notice, &mut notice_hide_at));
                     }
                     radio::Step::NoStation => vs_log!("[iap2vs] {} radio: the tuner did not follow", uptime()),
+                    radio::Step::NotAllowed => vs_log!("[iap2vs] {} radio: not allowed any more, no further try", uptime()),
                     _ => {}
-                }
-                if !matches!(step, radio::Step::Tune(_)) {
-                    fm_going = None;
                 }
             }
 
@@ -3451,18 +3455,6 @@ mod tests {
         assert_eq!(parse_hex_frame(&climate_cmd::hex_compact(&press[0])), Some(press[0]));
         assert_eq!(parse_hex_frame(&climate_cmd::hex_compact(&press[1])), Some(press[1]));
         assert_eq!(parse_hex_frame("04CA08"), None);
-    }
-
-    #[test]
-    fn radio_tunes_only_in_full_mode() {
-        let f = std::env::temp_dir().join(format!("vs_radio.{}", std::process::id()));
-        let may = |s: &str| {
-            std::fs::write(&f, s).unwrap();
-            radio_may_tune(f.to_str().unwrap())
-        };
-        assert!(may("") && may("all\n") && !may("read\n"));
-        std::fs::remove_file(&f).unwrap();
-        assert!(!radio_may_tune(f.to_str().unwrap()));
     }
 
     #[test]

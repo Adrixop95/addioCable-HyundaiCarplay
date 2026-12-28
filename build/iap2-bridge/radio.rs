@@ -656,6 +656,8 @@ pub enum Step {
     NoSound,
     /// the tuner stays where it is
     NoStation,
+    /// the driver chose view or off meanwhile
+    NotAllowed,
 }
 
 impl Going {
@@ -703,6 +705,118 @@ impl Going {
         self.tries += 1;
         self.on = Some(now);
         Step::Tune(s)
+    }
+}
+
+/// What the driver allowed when the phone asked: this very setting (its file is written anew with each change), in
+/// this session of the phone. View, off, another session, and full again after them end it.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leave {
+    file: (u64, i64, i64),
+    session: u64,
+}
+
+/// Asked before each command, not in between: the file is small and commands are rare
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct Gate {
+    file: String,
+    session: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg(unix)]
+impl Gate {
+    pub fn new(file: &str) -> Self {
+        Self { file: file.into(), session: Default::default() }
+    }
+
+    /// Only with full control. An empty file is full too; one that is missing or cannot be read is not.
+    pub fn leave(&self) -> Option<Leave> {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let session = self.session.load(std::sync::atomic::Ordering::SeqCst);
+        let mut f = std::fs::File::open(&self.file).ok()?;
+        let m = f.metadata().ok()?;
+        let mut mode = String::new();
+        f.read_to_string(&mut mode).ok()?;
+        matches!(mode.trim(), "" | "all").then(|| Leave { file: (m.ino(), m.mtime(), m.mtime_nsec()), session })
+    }
+
+    pub fn holds(&self, leave: &Leave) -> bool {
+        self.leave().as_ref() == Some(leave)
+    }
+
+    pub fn new_session(&self) {
+        self.session.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The next step of a wish under way, None while there is nothing to do. It ends here when it is over or not allowed
+/// any more.
+#[cfg(unix)]
+pub fn go_on(going: &mut Option<(Going, Leave)>, gate: &Gate, fm: &Fm, now: Instant) -> Option<(Step, Leave)> {
+    let (g, leave) = going.as_mut()?;
+    let step = g.step(fm, now);
+    if step == Step::Wait {
+        return None;
+    }
+    let leave = leave.clone();
+    let step = if step == Step::Done || gate.holds(&leave) { step } else { Step::NotAllowed };
+    if !matches!(step, Step::Tune(_)) {
+        *going = None;
+    }
+    Some((step, leave))
+}
+
+/// The phone wants sound: Play, also together with a station, and no pause after it
+pub fn plays(wishes: &[RadioCommand]) -> bool {
+    wishes.iter().rev().find(|w| matches!(w, RadioCommand::Play | RadioCommand::Pause)) == Some(&RadioCommand::Play)
+}
+
+/// What carries the commands out
+pub trait Tuner {
+    fn tune(&mut self, s: Station, on: bool) -> Result<(), String>;
+    fn start(&mut self, source: u16) -> Result<(), String>;
+    fn next_dab(&mut self) -> Result<(), String>;
+    /// the time between station and sound in the car's own app
+    fn pause(&mut self);
+    fn told(&mut self, what: String, res: Result<(), String>);
+}
+
+/// One command after the other: a tap on the next station must not overtake the one before. A command may wait here
+/// for the one before it, so the driver's setting is looked at again; what the car already has is not taken back.
+#[cfg(unix)]
+pub fn work(commands: impl IntoIterator<Item = (Go, Leave)>, gate: &Gate, car: &mut impl Tuner) {
+    for (go, leave) in commands {
+        if !gate.holds(&leave) {
+            car.told(format!("{go:?}"), Err("not sent, not allowed any more".into()));
+            continue;
+        }
+        match go {
+            Go::Tune(s) => {
+                let res = car.tune(s, true);
+                car.told(format!("tuning to {} kHz", s.khz), res);
+            }
+            Go::Start(source, station) => {
+                if let Some(s) = station {
+                    let res = car.tune(s, false);
+                    car.told(format!("tuning to {} kHz", s.khz), res);
+                    car.pause();
+                    if !gate.holds(&leave) {
+                        car.told(format!("starting source {source}"), Err("not sent, not allowed any more".into()));
+                        continue;
+                    }
+                }
+                let res = car.start(source);
+                car.told(format!("starting source {source}"), res);
+            }
+            Go::NextDab => {
+                let res = car.next_dab();
+                car.told("next DAB station".into(), res);
+            }
+            Go::Pause | Go::Resume => {}
+        }
     }
 }
 
@@ -1254,6 +1368,200 @@ mod tests {
         let mut g = Going::tuning(TWO, t);
         fm.set_source(76);
         assert_eq!(g.step(&fm, ms(5000)), Step::Done);
+    }
+
+    /// The car, as far as commands go. `then` is what happens while the n-th thing is carried out.
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct TestCar {
+        sent: Vec<String>,
+        told: Vec<String>,
+        then: Option<(usize, Box<dyn Fn()>)>,
+    }
+
+    #[cfg(unix)]
+    impl TestCar {
+        fn did(&mut self, what: String) -> Result<(), String> {
+            self.sent.push(what);
+            if let Some((n, then)) = &self.then && *n == self.sent.len() {
+                then();
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Tuner for TestCar {
+        fn tune(&mut self, s: Station, on: bool) -> Result<(), String> {
+            self.did(format!("tune {} {on}", s.khz))
+        }
+        fn start(&mut self, source: u16) -> Result<(), String> {
+            self.did(format!("start {source}"))
+        }
+        fn next_dab(&mut self) -> Result<(), String> {
+            self.did("next".into())
+        }
+        fn pause(&mut self) {}
+        fn told(&mut self, what: String, res: Result<(), String>) {
+            self.told.push(format!("{what}: {res:?}"));
+        }
+    }
+
+    /// The setting as IONIQ Tools writes it: a new file each time, or none for off
+    #[cfg(unix)]
+    fn setting(name: &str) -> (Gate, impl Fn(&str) + Clone + 'static) {
+        let f = std::env::temp_dir().join(format!("vs_radio.{name}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let gate = Gate::new(f.to_str().unwrap());
+        (gate, move |mode: &str| {
+            if mode == "off" {
+                let _ = std::fs::remove_file(&f);
+                return;
+            }
+            // the clock of files is coarse: two changes of a driver are never this close
+            std::thread::sleep(Duration::from_millis(20));
+            let new = f.with_extension("tmp");
+            std::fs::write(&new, mode).unwrap();
+            std::fs::rename(&new, &f).unwrap();
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_full_control_is_a_leave() {
+        let (gate, set) = setting("modes");
+        assert!(gate.leave().is_none(), "no file");
+        for (mode, full) in [("", true), ("all\n", true), ("read\n", false), ("rea", false), ("0\n", false), ("off2", false)] {
+            set(mode);
+            assert_eq!(gate.leave().is_some(), full, "{mode:?}");
+        }
+        set("all");
+        let before = gate.leave().unwrap();
+        for mode in ["read", "all"] {
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::write(&gate.file, mode).unwrap();
+        }
+        assert!(gate.leave().is_some() && !gate.holds(&before), "written in place");
+        std::fs::write(&gate.file, [0xff, 0xfe]).unwrap();
+        assert!(gate.leave().is_none(), "not text");
+        set("off");
+        std::fs::create_dir(&gate.file).unwrap();
+        assert!(gate.leave().is_none(), "cannot be read");
+        std::fs::remove_dir(&gate.file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_further_try_after_the_setting_changed() {
+        let ms = |t: Instant, n| t + Duration::from_millis(n);
+        for (n, modes) in [&[][..], &["read"], &["off"], &["read", "all"], &["off", "all"], &["new session"]].into_iter().enumerate() {
+            let (gate, set) = setting(&format!("retry{n}"));
+            set("all");
+            let t = Instant::now();
+            // the car plays FM, but not the station of the wish
+            let mut fm = three(t);
+            fm.set_source(FM);
+            fm.take(&tuned(9010, 0x1001, "TEST"), t);
+            let mut going = Some((Going::tuning(TWO, t), gate.leave().unwrap()));
+            let mut steps = Vec::new();
+            let mut car = TestCar::default();
+            for i in 0..=60 {
+                if i == 20 {
+                    // after the first retry
+                    for m in modes {
+                        if *m == "new session" { gate.new_session() } else { set(m) }
+                    }
+                }
+                if let Some((step, leave)) = go_on(&mut going, &gate, &fm, ms(t, i * 100)) {
+                    if let Step::Tune(s) = step {
+                        work([(Go::Tune(s), leave)], &gate, &mut car);
+                    }
+                    steps.push(step);
+                }
+            }
+            assert!(going.is_none());
+            if modes.is_empty() {
+                assert_eq!(steps, [Step::Tune(TWO), Step::Tune(TWO), Step::NoStation]);
+                assert_eq!(car.sent, ["tune 100200 true", "tune 100200 true"]);
+            } else {
+                assert_eq!(steps, [Step::Tune(TWO), Step::NotAllowed], "{modes:?}");
+                assert_eq!(car.sent, ["tune 100200 true"], "{modes:?}");
+            }
+            set("off");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_message_about_a_wish_that_ended_with_the_setting() {
+        let (gate, set) = setting("nosound");
+        set("all");
+        let t = Instant::now();
+        let mut fm = three(t);
+        fm.set_source(76);
+        let ask = || Some((Going::new(FM, Some(TWO), t), gate.leave().unwrap()));
+        let mut going = ask();
+        let step = go_on(&mut going, &gate, &fm, t + START_LIMIT).unwrap().0;
+        assert_eq!(step, Step::NoSound);
+        let mut going = ask();
+        set("read");
+        assert!(go_on(&mut going, &gate, &fm, t + Duration::from_secs(1)).is_none());
+        assert_eq!(go_on(&mut going, &gate, &fm, t + START_LIMIT).unwrap().0, Step::NotAllowed);
+        assert!(going.is_none());
+        set("off");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_commands_end_with_the_setting() {
+        let one = Station { khz: 90_100, pi: 0x1001 };
+        let all = ["tune 90100 true", "tune 100200 false", "start 16", "next"];
+        for (n, modes) in [&[][..], &["read"], &["off"], &["read", "all"], &["new session"]].into_iter().enumerate() {
+            // changed while the car carries out the n-th command
+            for at in 1..=4 {
+                let (gate, set) = setting(&format!("queue{n}.{at}"));
+                set("all");
+                let leave = gate.leave().unwrap();
+                let queue = [Go::Tune(one), Go::Start(FM, Some(TWO)), Go::NextDab].map(|go| (go, leave.clone()));
+                let (g, s) = (gate.clone(), set.clone());
+                let change = move || for m in modes { if *m == "new session" { g.new_session() } else { s(m) } };
+                let mut car = TestCar { then: Some((at, Box::new(change))), ..Default::default() };
+                work(queue, &gate, &mut car);
+                let want = if modes.is_empty() { 4 } else { at };
+                assert_eq!(car.sent, all[..want], "{modes:?} at {at}");
+                assert_eq!(car.told.iter().any(|l| l.contains("not allowed")), want < 4, "{:?}", car.told);
+                // full again, and a new wish: carried out
+                set("all");
+                work([(Go::NextDab, gate.leave().unwrap())], &gate, &mut car);
+                assert_eq!(car.sent.last().unwrap(), "next");
+                assert_eq!(car.sent.len(), want + 1);
+                set("off");
+            }
+        }
+    }
+
+    #[test]
+    fn play_with_or_without_a_station() {
+        let tune = || RadioCommand::Tune(RadioBand::Fm, "90100".into());
+        assert!(plays(&[RadioCommand::Play]) && plays(&[RadioCommand::Play, tune()]) && plays(&[tune(), RadioCommand::Play]));
+        assert!(plays(&[RadioCommand::Pause, RadioCommand::Play]));
+        assert!(!plays(&[]) && !plays(&[tune()]) && !plays(&[RadioCommand::Play, RadioCommand::Pause]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quick_taps_keep_their_order() {
+        let (gate, set) = setting("taps");
+        set("");
+        let (tx, rx) = std::sync::mpsc::channel();
+        for khz in [90_100, 100_200, 96_700] {
+            tx.send((Go::Tune(Station { khz, pi: 0 }), gate.leave().unwrap())).unwrap();
+        }
+        drop(tx);
+        let mut car = TestCar::default();
+        work(rx, &gate, &mut car);
+        assert_eq!(car.sent, ["tune 90100 true", "tune 100200 true", "tune 96700 true"]);
+        set("off");
     }
 
     #[test]
