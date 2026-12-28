@@ -2,6 +2,10 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.98 (2026-12-28)
+
+- Bundles `IONIQ Tools v2.8.65` (`ioniqApp#118`): fixes a battery preconditioning regression on Hyundai E-GMP models (IONIQ 5, IONIQ 6) introduced in `v2.8.56` where `is_inster()` matched the shared Gen5W_L Bluetooth hardware code `SWN05LGH` in `VBTConfig.json` and sent Inster `0x558 + 0x227` frames instead of E-GMP `0x4ED + 0x0C7` frames.
+
 ## v1.2.97 (2026-12-28)
 
 - Recovers stuck wireless CarPlay states automatically (`#179`): adds slow 60-second Bluetooth retries for known phones when idle, tears down orphaned replaced tunnels on setup failure, preserves pending tunnel padding across partial sends, propagates ALSA conversion errors, confirms radio volume restoration before clearing `vs_radio_paused`, and resets calm `ap_keeper` restart budgets after 10 quiet minutes.
