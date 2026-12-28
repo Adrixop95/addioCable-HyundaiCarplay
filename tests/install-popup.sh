@@ -115,4 +115,47 @@ stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om" "$tmp/rw/ioniqapp"
 stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/rw/om/aa-precond"; : > "$tmp/rw/om/aa-precond-min-soc"; : > "$tmp/rw/om/iap2-udp.pcap"; : > "$tmp/rw/om/ev-soc"
 : > "$tmp/usb/uninstall-carplay"; run A=1
 [ ! -e "$tmp/rw/om" ] || fail "uninstall leaves $(ls "$tmp/rw/om")"
+
+# --- unused usb-wifi/ checksums skipped only on built-in Broadcom Wi-Fi (#161) ---
+stick_uw() {	# <preflight wifi line> [root-fallback]
+	stick 0
+	printf 'echo "%s"\nexit 0\n' "$1" > "$tmp/usb/scripts/preflight.sh"
+	mkdir -p "$tmp/usb/iap2/usb-wifi/drivers"
+	printf 'good-driver\n' > "$tmp/usb/iap2/usb-wifi/drivers/88x2bu.ko"
+	printf '#!/bin/sh\nexit 0\n' > "$tmp/usb/iap2/usb-wifi/usb-wifi.sh"
+	if [ "${2:-}" = root ]; then
+		rm -f "$tmp/usb/iap2/SHA256SUMS"
+		( cd "$tmp/usb" && sha256sum iap2/iap2_bridge.sh iap2/iap2bt iap2/libcpaac.so iap2/usb-wifi/usb-wifi.sh iap2/usb-wifi/drivers/88x2bu.ko > "$tmp/sums" && mv "$tmp/sums" SHA256SUMS )
+	else
+		( cd "$tmp/usb/iap2" && sha256sum iap2_bridge.sh iap2bt libcpaac.so usb-wifi/usb-wifi.sh usb-wifi/drivers/88x2bu.ko > "$tmp/sums" && mv "$tmp/sums" SHA256SUMS )
+	fi
+}
+
+# 1. Built-in Broadcom Wi-Fi + corrupted unused usb-wifi/ file -> succeeds, never copies usb-wifi/
+stick_uw "wifi: Broadcom radio present (wlan0)"
+echo corrupt >> "$tmp/usb/iap2/usb-wifi/drivers/88x2bu.ko"
+run A=1
+[ "$st" -eq 0 ] && installed || fail "broadcom + bad usb-wifi: st=$st $(cat "$tmp/usb/CONTROL.log" "$tmp/usb/INSTALL.log")"
+[ ! -e "$tmp/rw/om/iap2/usb-wifi" ] || fail "broadcom must not stage usb-wifi"
+grep -q 'skipped unused usb-wifi/ on built-in Broadcom Wi-Fi' "$tmp/usb/CONTROL.log" || fail "broadcom skip not logged: $(cat "$tmp/usb/CONTROL.log")"
+
+# 2. Built-in Broadcom Wi-Fi + corrupted deployed file (libcpaac.so) -> still fails closed
+stick_uw "wifi: Broadcom radio present (wlan0)"
+echo corrupt >> "$tmp/usb/iap2/libcpaac.so"
+run A=1
+[ "$st" -eq 1 ] && [ ! -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] || fail "broadcom + bad libcpaac: st=$st"
+
+# 3. No built-in Wi-Fi (USB fallback) + corrupted usb-wifi/ file -> still fails closed
+stick_uw "wifi: USB fallback"
+echo corrupt >> "$tmp/usb/iap2/usb-wifi/drivers/88x2bu.ko"
+run A=1
+[ "$st" -eq 1 ] && [ ! -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] || fail "usb-fallback + bad usb-wifi: st=$st"
+
+# 4. Built-in Broadcom Wi-Fi + root SHA256SUMS fallback + corrupted unused usb-wifi/ -> succeeds
+stick_uw "wifi: Broadcom radio present (PCIe Broadcom 0x43ec)" root
+echo corrupt >> "$tmp/usb/iap2/usb-wifi/drivers/88x2bu.ko"
+run A=1
+[ "$st" -eq 0 ] && installed || fail "broadcom root-fallback + bad usb-wifi: st=$st $(cat "$tmp/usb/CONTROL.log" "$tmp/usb/INSTALL.log")"
+grep -q 'root fallback; skipped unused usb-wifi/ on built-in Broadcom Wi-Fi' "$tmp/usb/CONTROL.log" || fail "root fallback skip not logged"
+
 echo "install-popup: ok"

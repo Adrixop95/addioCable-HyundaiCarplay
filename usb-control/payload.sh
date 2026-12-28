@@ -1095,17 +1095,46 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 		exit 1
 	fi
 	_iap2_bom=$(printf '\357\273\277')
+	# Built-in Broadcom Wi-Fi units never stage or load iap2/usb-wifi/ (staged only on 'wifi: USB fallback').
+	# Skip unused usb-wifi/ checksums only when preflight confirmed built-in Broadcom Wi-Fi and not USB fallback,
+	# keeping SHA256SUMS 100% fail-closed for every file that is actually deployed.
+	_skip_usb_wifi_sums=0
+	if grep -q '^wifi: Broadcom radio present' "$usb_root/INSTALL.log" 2>/dev/null && \
+	   ! grep -qx 'wifi: USB fallback' "$usb_root/INSTALL.log" 2>/dev/null; then
+		_skip_usb_wifi_sums=1
+	fi
 	if [ -s "$usb_root/iap2/SHA256SUMS" ]; then
 		tr -d '\r' < "$usb_root/iap2/SHA256SUMS" 2>/dev/null | sed "1s/^$_iap2_bom//" > /tmp/iap2.sums.$$ 2>/dev/null || true
+		_skipped_uw=0
+		if [ "$_skip_usb_wifi_sums" = 1 ] && grep -q '^[0-9a-fA-F]*[ 	][ 	*]*usb-wifi/' /tmp/iap2.sums.$$ 2>/dev/null; then
+			grep -v '^[0-9a-fA-F]*[ 	][ 	*]*usb-wifi/' /tmp/iap2.sums.$$ > /tmp/iap2.sums.f.$$ 2>/dev/null || true
+			mv -f /tmp/iap2.sums.f.$$ /tmp/iap2.sums.$$
+			_skipped_uw=1
+		fi
+		if [ ! -s /tmp/iap2.sums.$$ ]; then
+			rm -f /tmp/iap2.sums.$$
+			log "deploy: REFUSED - no verifiable entries in iap2/SHA256SUMS (fail-closed)"
+			exit 1
+		fi
 		if ! ( cd "$usb_root/iap2" && sha256sum -c /tmp/iap2.sums.$$ >> "$usb_root/INSTALL.log" 2>&1 ); then
 			rm -f /tmp/iap2.sums.$$
 			log "deploy: iap2/SHA256SUMS verification FAILED - unit untouched (see INSTALL.log)"
 			exit 1
 		fi
 		rm -f /tmp/iap2.sums.$$
-		log "deploy: iap2/SHA256SUMS verified"
+		if [ "$_skipped_uw" = 1 ]; then
+			log "deploy: iap2/SHA256SUMS verified (skipped unused usb-wifi/ on built-in Broadcom Wi-Fi)"
+		else
+			log "deploy: iap2/SHA256SUMS verified"
+		fi
 	elif [ -s "$usb_root/SHA256SUMS" ]; then
 		tr -d '\r' < "$usb_root/SHA256SUMS" 2>/dev/null | sed "1s/^$_iap2_bom//" | grep ' iap2/' > /tmp/iap2.sums.$$ 2>/dev/null || true
+		_skipped_uw=0
+		if [ "$_skip_usb_wifi_sums" = 1 ] && grep -q '^[0-9a-fA-F]*[ 	][ 	*]*iap2/usb-wifi/' /tmp/iap2.sums.$$ 2>/dev/null; then
+			grep -v '^[0-9a-fA-F]*[ 	][ 	*]*iap2/usb-wifi/' /tmp/iap2.sums.$$ > /tmp/iap2.sums.f.$$ 2>/dev/null || true
+			mv -f /tmp/iap2.sums.f.$$ /tmp/iap2.sums.$$
+			_skipped_uw=1
+		fi
 		if [ ! -s /tmp/iap2.sums.$$ ]; then
 			rm -f /tmp/iap2.sums.$$
 			log "deploy: REFUSED - no iap2/ entries in SHA256SUMS (fail-closed)"
@@ -1117,7 +1146,11 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 			exit 1
 		fi
 		rm -f /tmp/iap2.sums.$$
-		log "deploy: SHA256SUMS verified (root fallback)"
+		if [ "$_skipped_uw" = 1 ]; then
+			log "deploy: SHA256SUMS verified (root fallback; skipped unused usb-wifi/ on built-in Broadcom Wi-Fi)"
+		else
+			log "deploy: SHA256SUMS verified (root fallback)"
+		fi
 	else
 		log "deploy: REFUSED - missing or empty iap2/SHA256SUMS and SHA256SUMS on the stick (fail-closed)"
 		exit 1
