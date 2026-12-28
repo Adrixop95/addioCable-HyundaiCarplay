@@ -190,7 +190,20 @@ usb_wifi_failed(){
   L "USB Wi-Fi: the adapter is connected but did not start - unplug it and plug it back in, or connect it through a USB hub (needed on the Kia EV6)"
   [ -e "$R/usb-failed-popup" ] && return 0
   mkdir -p "$R" 2>/dev/null; : > "$R/usb-failed-popup"
-  driver_popup "Wi-Fi adapter did not start" "Wireless projection needs it. Unplug the adapter and plug it back in, or connect it through a USB hub (needed on the Kia EV6)."
+  _uf_w=$(sh "$USB_WIFI/usb-wifi.sh" where 2>/dev/null) || _uf_w=""
+  L "USB Wi-Fi: adapter at ${_uf_w:-?}; kernel messages about USB and Wi-Fi so far:"
+  usb_kernel_lines >> "$LOG" 2>/dev/null
+  case "$_uf_w" in
+    *" behind hub "*) _uf_t="Unplug the adapter and plug it back in. If that does not help, try a different USB hub." ;;
+    *) _uf_t="Unplug the adapter and plug it back in, or connect it through a USB hub (needed on the Kia EV6)." ;;
+  esac
+  driver_popup "Wi-Fi adapter did not start" "Wireless projection needs it. $_uf_t"
+}
+# Saved now, once per boot: in a report made 54 minutes later the kernel no longer had them (#168).
+usb_kernel_lines(){
+  dmesg 2>/dev/null | grep -iE '\] *(usb [0-9]|hub [0-9]|xhci|cfg80211|rtw|rtl8|rt2|8821au|88x2bu|8851bu|wlan0)' | grep -viE 'serial' |
+    sed -e 's/[0-9A-Fa-f][0-9A-Fa-f]\(:[0-9A-Fa-f][0-9A-Fa-f]\)\{5\}/xx:xx:xx:xx:xx:xx/g' |
+    awk '{ l[NR] = $0 } END { for (i = 1; i <= NR; i++) if (i <= 40 || i > NR - 20) print "    " substr(l[i], 1, 200); else if (i == 41) print "    ..." }'
 }
 # An iPhone that was first paired in Classic does not offer uiSync, so CarPlay Ultra silently stays
 # Classic (the shim then leaves cpaac.ultra.repair). Say it once each time Ultra is chosen.
@@ -496,7 +509,9 @@ APLOG=$OM/iap2-ap.log
 wpa_st(){ wpa_cli -p "$WPA_CTRL" -i wlan0 status 2>/dev/null; }
 # If wpa_cli cannot reach the control socket (e.g. a Smack denial), fall back to iw `type AP` + a
 # live AP supplicant - never to "down" alone, or the keeper would kill a working AP over and over.
+# AP_STUCK=1: wpa_supplicant has the AP up, but the USB chip is not on its channel (see below).
 ap_on_air(){
+  AP_STUCK=""
   st=$(wpa_st)
   if [ -n "$st" ]; then
     echo "$st" | awk -F= '$1=="mode"&&$2=="AP"{m=1} $1=="wpa_state"&&$2=="COMPLETED"{c=1} END{exit !(m&&c)}' || return 1
@@ -505,7 +520,7 @@ ap_on_air(){
       # wpa_state=COMPLETED freq=5180 while iw dev wlan0 info stays stuck on channel 1 (2412 MHz).
       _wf=$(echo "$st" | awk -F= '$1=="freq"{print $2; exit}')
       _if=$(iw dev wlan0 info 2>/dev/null | sed -n 's/.*(\([0-9][0-9]*\) MHz).*/\1/p' | head -1)
-      [ -z "$_wf" ] || [ -z "$_if" ] || [ "$_wf" = "$_if" ] || return 1
+      [ -z "$_wf" ] || [ -z "$_if" ] || [ "$_wf" = "$_if" ] || { AP_STUCK=1; return 1; }
     fi
     return 0
   else iw dev wlan0 info 2>/dev/null | grep -q 'type AP' && [ -n "$(ap_pids)" ]; fi
@@ -524,9 +539,15 @@ ap_brief(){
 # wait_ap <seconds>: looks four times a second - with one look a second every other boot lost ~1 s.
 # Without its wpa_supplicant for 3 s it cannot come up any more: do not wait to the end (12-26: 25 s, five times)
 wait_ap(){
-  i=0; _wa_seen=0
+  i=0; _wa_seen=0; _wa_stuck=""
   while [ $i -lt $(($1 * 4)) ]; do
     ap_on_air && return 0
+    # Each look is slow with a chip that does not answer, so the 15 s here were up to 54 s in the car (#168).
+    if [ -z "${AP_STUCK:-}" ]; then _wa_stuck=""
+    elif read -r _wa_now _wa_r 2>/dev/null < "$UPTIME_FILE"; then
+      _wa_now=${_wa_now%%.*}; _wa_stuck=${_wa_stuck:-$_wa_now}
+      if [ $((_wa_now - _wa_stuck)) -ge 10 ]; then L "the adapter has not gone to the AP's channel for 10 s - not waiting any longer"; return 1; fi
+    fi
     if [ -n "$(ap_pids)" ]; then _wa_seen=$i
     elif [ $((i - _wa_seen)) -ge 12 ]; then L "no wpa_supplicant is running - not waiting any longer"; return 1; fi
     sleep 0.25 2>/dev/null || { sleep 1; i=$((i+3)); }
@@ -1091,8 +1112,46 @@ ap_link_fast_ok(){
 
 # Background keeper (its own mode): every 5 s, if wlan0 is not an AP on air, evict + restart.
 # Three failed restarts in a row on 5 GHz -> back to the proven 2.4 GHz config.
+# The adapter did not start and the screen asked to unplug it: give it 10 minutes to come back.
+usb_replug_wait(){
+  [ -e "$R/usb-failed-popup" ] || return 1
+  L "USB adapter unplugged after it did not start - waiting for it to come back"
+  _rw=0
+  until sh "$USB_WIFI/usb-wifi.sh" present >/dev/null 2>&1 && sh "$USB_WIFI/usb-wifi.sh" load "$AP_COUNTRY" >> "$LOG" 2>&1 && usb_active; do
+    [ ! -e "$USB_LOCK/cancel" ] && [ "$_rw" -lt 300 ] || return 1
+    sleep 2; _rw=$((_rw+1))
+  done
+}
+usb_ifindex(){ _ui=""; { read -r _ui < /sys/class/net/wlan0/ifindex; } 2>/dev/null || :; }
+usb_radio_changed(){
+  [ -d "$USB_WIFI" ] && [ -e "$R/usb-failed-popup" ] || return 1
+  usb_ifindex; [ -n "$_ui" ] && [ "$_ui" != "$_uw_idx" ]
+}
+# A replugged adapter is a new wlan0: the DHCP server still listens on the old one, and 5 GHz gets a new chance.
+usb_new_radio(){
+  L "USB adapter is back (wlan0 is new) - starting the hotspot again"
+  for p in $(ap_pids); do kill "$p" 2>/dev/null; done
+  kill_pidfile "$R/dhcpd.pid" dhcpd
+  [ ! -s "$R/5g-wpa_ap.conf" ] || band_24_wanted || echo "$R/5g-wpa_ap.conf" > "$R/ap_conf"
+}
+# iap2bt gives the phone the name, passphrase and channel from $CONF. After a start without a hotspot they are
+# empty or wrong there, so the phone could never join the one that came up later.
+usb_conf_sync(){
+  [ -s "$CONF" ] && ! bootrun_running || return 0
+  CH=$(ap_chan); [ -n "$CH" ] && [ -n "$AP_SSID" ] && [ -n "$AP_PSK" ] || return 0
+  [ "$AP_SSID|$AP_PSK|$CH" != "$(sed -n 's/^ssid=//p' "$CONF" | head -1)|$(sed -n 's/^passphrase=//p' "$CONF" | head -1)|$(sed -n 's/^channel=//p' "$CONF" | head -1)" ] || return 0
+  ( umask 077; AWK_S=$AP_SSID AWK_P=$AP_PSK AWK_C=$CH awk '
+      !s && /^ssid=/ { print "ssid=" ENVIRON["AWK_S"]; s = 1; next }
+      !p && /^passphrase=/ { print "passphrase=" ENVIRON["AWK_P"]; p = 1; next }
+      !c && /^channel=/ { print "channel=" ENVIRON["AWK_C"]; c = 1; next }
+      1' "$CONF" > "$CONF.new" ) 2>/dev/null && mv -f "$CONF.new" "$CONF" || { rm -f "$CONF.new"; L "could not write $CONF"; return 0; }
+  L "the hotspot differs from what iap2bt was started with (channel $CH) - restarting iap2bt"
+  stop_bridge; sleep 1; start_iap2bt
+}
+
 ap_keeper(){
   LOG=$APLOG; n=0; fails=0; bt_restarts=0; dhcp_restarts=0; st_seen=0; st_ever=0; _ak_ticks=0
+  [ ! -d "$USB_WIFI" ] || { usb_ifindex; _uw_idx=$_ui; }
   L "keeper start: $(ap_brief) conf $(cat "$R/ap_conf" 2>/dev/null)"
   while :; do
     sleep 5
@@ -1103,10 +1162,12 @@ ap_keeper(){
       cap_log "$BLOG" 4194304 1048576
     fi
     ultra_repair_hint
-    if [ -d "$USB_WIFI" ] && ! usb_active; then
+    if [ -d "$USB_WIFI" ] && ! usb_active && ! usb_replug_wait; then
       L "USB radio lost; stopping AP keeper"
       return 1
     fi
+    _uw_new=""
+    if usb_radio_changed; then _uw_idx=$_ui; _uw_new=1; fails=0; usb_new_radio; fi
     [ -d "$USB_WIFI" ] || { [ -n "$(sta_pids)" ] && { L "station wpa_supplicant back (pids $(sta_pids | tr '\n' ' ')) - evicting"; evict_oem_wifi; }; }
     # Note: Broadcom bcmdhd SoftAP does not support nl80211 station dump (returns -23 BCME_UNSUPPORTED
     # over PCIe, #61); only query `iw station dump` on external cfg80211 USB Wi-Fi adapters when idle.
@@ -1122,7 +1183,8 @@ ap_keeper(){
       st_ever=1
     fi
     _on_air=0
-    if proj_streaming && ap_link_fast_ok; then
+    if [ -n "$_uw_new" ]; then :
+    elif proj_streaming && ap_link_fast_ok; then
       _on_air=1
     elif ap_on_air; then
       _on_air=1
@@ -1131,7 +1193,7 @@ ap_keeper(){
       rm -f "$R/ap.ready"
       n=$((n+1)); L "AP not on air ($(ap_brief)) - restart #$n"
       evict_oem_wifi; ap_start >> "$LOG" 2>&1
-      if wait_ap 10; then
+      if wait_ap 10 && ! usb_radio_changed; then
         L "AP back: $(ap_brief)"
         ap_fw_up
         ensure_ll6
@@ -1139,6 +1201,7 @@ ap_keeper(){
         ap_creds
         write_aa_env
         chanim_apply
+        [ ! -d "$USB_WIFI" ] || usb_conf_sync
         ap_ready_set
         radio_report
         fails=0; _on_air=1
@@ -1325,9 +1388,11 @@ ap_up(){
       else
         L "5 GHz AP on $f MHz ($v) did not come up: $(ap_brief)"
       fi
+      _stuck=${AP_STUCK:-}
       probe_stop
       R_ "  --- wpa_supplicant says ($f-$v) ---"; probe_why "$f-$v" | sed 's/^/    /' >> "$LOG"
       R_ "  driver: $(dmesg 2>/dev/null | grep -iE 'wl_cfg80211|softap|start_ap|chanspec|country|ccode' | tail -6 | tr '\n' '|')"
+      [ -z "$_stuck" ] || { L "the adapter does not follow - no more 5 GHz tries, one on 2.4 GHz"; break 2; }
     done
   done
   if [ -n "$F5" ]; then

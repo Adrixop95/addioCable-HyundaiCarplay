@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/usb-wifi" "$tmp/run" "$tmp/om" "$tmp/ioniqapp/bin"
-awk '/^(usb_wifi_failed|driver_popup)\(\)\{/ {f=1} f {print} f && /^\}/ {f=0}' templates/iap2_bridge.sh.in |
+awk '/^(usb_wifi_failed|usb_kernel_lines|driver_popup)\(\)\{/ {f=1} f {print} f && /^\}/ {f=0}' templates/iap2_bridge.sh.in |
     sed "s|/rw_data/ioniqapp/bin/ioniq-popup.sh|$tmp/ioniqapp/bin/ioniq-popup.sh|g" > "$tmp/fn.sh"
 grep -q '^usb_wifi_failed' "$tmp/fn.sh"
 cat > "$tmp/usb-wifi/usb-wifi.sh" <<EOF
@@ -17,7 +17,7 @@ echo "popup: \$1 | \$2" >> "$tmp/popups"
 EOF
 chmod +x "$tmp/ioniqapp/bin/ioniq-popup.sh"
 run(){
-    USB_WIFI="$tmp/usb-wifi" R="$tmp/run" OM="$tmp/om" sh -c "L(){ echo \"\$*\" >> '$tmp/log'; }; . '$tmp/fn.sh'; usb_wifi_failed"
+    USB_WIFI="$tmp/usb-wifi" R="$tmp/run" OM="$tmp/om" LOG="$tmp/log" sh -c "L(){ echo \"\$*\" >> '$tmp/log'; }; . '$tmp/fn.sh'; usb_wifi_failed"
     sleep 1
 }
 # No adapter: nothing logged, no pop-up.

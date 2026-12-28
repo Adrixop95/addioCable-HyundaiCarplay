@@ -84,6 +84,7 @@ jobs:
           ./tests/usb-workers.sh
           ./tests/ap-evict.sh
           ./tests/usb-failed.sh
+          sh tests/usb-replug.sh
           sh tests/ultra-pair-hint.sh
           sh tests/boot-recycle.sh
           sh tests/boot-ids.sh
@@ -105,7 +106,7 @@ jobs:
       - name: Run the log and boot tests with sh and awk of the car's BusyBox version
         run: |
           sh scripts/test-busybox.sh tests/redact.sh tests/radio.sh tests/collect-logs.sh tests/start-times.sh tests/log-overview.sh tests/cpu-sample.sh tests/flight-watch.sh tests/usb-startup.sh \
-            tests/usb-workers.sh tests/usb-failed.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh \
+            tests/usb-workers.sh tests/usb-failed.sh tests/usb-replug.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh \
             tests/boot-wifi.sh tests/boot-trial.sh tests/ap-restore.sh tests/ap-conf.sh tests/carplay-ie.sh tests/split-coldboot.sh \
             tests/ultra-keepalive.sh tests/install-popup.sh
 
