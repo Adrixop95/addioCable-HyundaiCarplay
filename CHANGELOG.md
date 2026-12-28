@@ -2,6 +2,10 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.96 (2026-12-28)
+
+- Tunes automatic fast-charger battery preconditioning lead time in `precond.rs` (`#178`, `ioniqApp#59`) from `(21 - T) * 2.5 + 1` to `((21 - T) * 3.3 + 5.0).clamp(10.0, 60.0)` minutes based on measured IONIQ 6 CAN warm-up traces (~5 min coolant lag before the coldest cell rises, then ~1 C per 3.3 min), and logs a throttled waiting summary every 5 minutes while approaching a fast charger.
+
 ## v1.2.95 (2026-12-28)
 
 - Cuts Wireless Android Auto audio latency (`#177`): leaves 16 kHz mono voice and guidance streams (Gemini, Google Maps TTS, system chimes) at 100% stock wired-USB buffer defaults, and lowers the 48 kHz stereo Media cushion from 36 frames + 500 ms ALSA to an 8-frame + 240 ms default that steps up adaptively (`8 -> 14 -> 20 -> 26 -> 28` frames) only when genuine mid-stream Wi-Fi scan underruns occur (`#61`).
