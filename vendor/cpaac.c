@@ -103,6 +103,7 @@
 #define ULTRA_LOG CPAAC_RUNDIR "/cpaac-ultra.log"
 #define THEME_CONF CPAAC_RUNDIR "/cpaac.theme"
 #define DISPLAY_CONF CPAAC_RUNDIR "/cpaac.display"
+#define SCALE_CONF CPAAC_RUNDIR "/cpaac.scale"
 #define CORNERS_CONF CPAAC_RUNDIR "/cpaac.corners"
 #define DOCK_CONF CPAAC_RUNDIR "/cpaac.dock"
 #define MARGIN_CONF CPAAC_RUNDIR "/cpaac.margin"
@@ -614,6 +615,22 @@ static void corners_apply(const void *displays, uint32_t w, uint32_t h)
 	}
 }
 
+/* The size of CarPlay's text and buttons in percent, from SCALE_CONF: ultra=N for a full-screen Ultra session, classic=N
+ * for all others (Split Screen steps Ultra down to one of those). The phone gets a panel that many times smaller, so it
+ * draws bigger; pixels, view areas and touch stay as they are. No file, 100 or a value out of range: the real size.
+ * ultra_info() and vs_panels() copy the size from this display entry. */
+static void scale_panel(uint32_t *mm_w, uint32_t *mm_h)
+{
+	long pct;
+	int ultra = ultra_effective();
+	if (disabled() || !conf_get(SCALE_CONF, ultra ? "ultra" : "classic", &pct) || pct < 60 || pct > 200 || pct == 100) return;
+	if (*mm_w == 0 || *mm_w > 5000 || *mm_h == 0 || *mm_h > 5000) return;
+	uint32_t w = *mm_w, h = *mm_h, p = (uint32_t)pct;
+	*mm_w = (w * 100 + p / 2) / p;
+	*mm_h = (h * 100 + p / 2) / p;
+	L("scale: %ld %% (%s) - panel %ux%u mm sent as %ux%u mm", pct, ultra ? "ultra" : "classic", w, h, *mm_w, *mm_h);
+}
+
 /* Diagnostics only: the framework's /info screen entry. The call site in
  * libCarPlayAppFramework (getScreenDisplays) fills 9 arguments: the info array, a display id
  * (CFString built from a UUID), a flags word assembled from CarPlayAppFrameworkPrivate fields
@@ -665,6 +682,7 @@ EXPORT int32_t AirPlayInfoArrayAddScreenDisplay(void **arr, const void *id, uint
 		__atomic_store_n(&g_sess_display_width, d, __ATOMIC_RELEASE);
 		sync_split_flag(d);
 	}
+	scale_panel(&f, &g);
 	int32_t st = real(arr, id, a, b, c, d, e, f, g);
 	if (st == 0 && arr && *arr) corners_apply(*arr, d, e);
 	return st;

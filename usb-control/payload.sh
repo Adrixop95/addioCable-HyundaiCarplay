@@ -1250,7 +1250,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if [ ! -f "$usb_root/iap2/alertpcm" ] && [ -z "${_alertpcm_now:-}" ]; then
 		rm -f /rw_data/om/iap2/alertpcm /run/iap2bt/cpaac.alertpcm
 	fi
-	for f in mode.conf display.conf display_stock margin.conf alsa.conf extra.conf sniff nosniff diag chanim_on lane_default smooth.conf delay.conf corners.conf theme.conf nohudshim ht40 vht80 no_vht band_24 apsd_on p2p_on alertpcm altopus48 altopusall no_aa_ev aa_audio.conf aa_ping_log_ms model_ssid vspi.bplist; do
+	for f in mode.conf display.conf display_stock margin.conf alsa.conf extra.conf sniff nosniff diag chanim_on lane_default smooth.conf delay.conf scale.conf corners.conf theme.conf nohudshim ht40 vht80 no_vht band_24 apsd_on p2p_on alertpcm altopus48 altopusall no_aa_ev aa_audio.conf aa_ping_log_ms model_ssid vspi.bplist; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (clear-display removes it)"
