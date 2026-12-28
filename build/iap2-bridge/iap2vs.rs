@@ -1958,6 +1958,7 @@ fn run(
     // The car has no known pause for its radio: the media volume goes to 0, and back with Play, another station
     // or another source, and after a restart. The knob in the car ends the pause too.
     let mut fm_silent: Option<(u8, Instant)> = None;
+    let mut fm_restore: Option<volume::Restore> = None;
     let mut fm_left_silent: Option<u8> = std::fs::read_to_string(RADIO_PAUSED).ok().and_then(|s| s.trim().parse().ok());
     let (radio_tx, radio_rx) = channel::<(radio::Go, radio::Leave)>();
     let gate = fm_gate.clone();
@@ -2763,21 +2764,38 @@ fn run(
             let knob = settled && media.is_some_and(|m| m > 0);
             if knob || !fm.paused || !radio_plays {
                 if !knob {
-                    let _ = vol_set_tx.send((144, step));
+                    fm_restore = Some(volume::Restore::new(step, now));
                 }
                 vs_log!("[iap2vs] {} radio: end of the pause{}", uptime(), if knob { ", volume changed in the car" } else { "" });
                 fm.paused = false;
                 fm_silent = None;
-                let _ = std::fs::remove_file(RADIO_PAUSED);
+                if knob {
+                    let _ = std::fs::remove_file(RADIO_PAUSED);
+                }
             }
         } else if let (Some(step), Some(m)) = (fm_left_silent, media) {
             // this program or the car went off during a pause
             if m == 0 {
                 vs_log!("[iap2vs] {} radio: media volume back to {step} after a pause", uptime());
-                let _ = vol_set_tx.send((144, step.min(volume::STEPS)));
+                fm_restore = Some(volume::Restore::new(step.min(volume::STEPS), now));
+            } else {
+                let _ = std::fs::remove_file(RADIO_PAUSED);
             }
             fm_left_silent = None;
-            let _ = std::fs::remove_file(RADIO_PAUSED);
+        }
+        // The file goes only when the car says that the sound is back: AudioManager can refuse, or be away
+        match fm_restore.as_mut().map(|r| r.next(now, media)) {
+            Some(volume::Next::Send(step)) => {
+                let _ = vol_set_tx.send((144, step));
+            }
+            Some(volume::Next::Done(back)) => {
+                if !back {
+                    vs_log!("[iap2vs] {} radio: the car did not take the media volume back", uptime());
+                }
+                fm_restore = None;
+                let _ = std::fs::remove_file(RADIO_PAUSED);
+            }
+            Some(volume::Next::Wait) | None => {}
         }
 
         if Path::new(RADIO_ON).exists() && let Some(want) = fm.want(now) {

@@ -473,6 +473,43 @@ macro_rules! vol_log {
     }};
 }
 
+/// Gives the media volume back after a pause of the radio, until the car reports it: 5 times, 2 s apart.
+pub struct Restore {
+    step: u8,
+    tries: u8,
+    at: Instant,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Wait,
+    Send(u8),
+    /// true: the sound is back
+    Done(bool),
+}
+
+impl Restore {
+    pub fn new(step: u8, now: Instant) -> Self {
+        Self { step, tries: 0, at: now }
+    }
+
+    pub fn next(&mut self, now: Instant, media: Option<u8>) -> Next {
+        // the 0 of the pause may only be on its way when it ends at once, so one command goes out in any case
+        if self.tries > 0 && media.is_some_and(|m| m > 0) && now >= self.at - Duration::from_millis(1500) {
+            return Next::Done(true);
+        }
+        if now < self.at {
+            return Next::Wait;
+        }
+        if self.tries == 5 {
+            return Next::Done(false);
+        }
+        self.tries += 1;
+        self.at = now + Duration::from_secs(2);
+        Next::Send(self.step)
+    }
+}
+
 /// Background worker watching `org.genivi.audiomanager` volumes and applying coalesced slider writes.
 #[cfg(target_os = "linux")]
 pub fn watch(on_list: impl Fn(Vec<u8>) + Send + 'static, set_rx: Receiver<(u16, u8)>) {
@@ -605,6 +642,29 @@ pub fn watch(_on_list: impl Fn(Vec<u8>) + Send + 'static, _set_rx: Receiver<(u16
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_volume_comes_back_after_a_radio_pause() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        // resumed at once: the car still reports the level from before the pause
+        let mut r = Restore::new(12, t);
+        assert_eq!(r.next(t, Some(12)), Next::Send(12));
+        assert_eq!(r.next(at(100), Some(12)), Next::Wait);
+        assert_eq!(r.next(at(600), Some(12)), Next::Done(true));
+        // refused twice, then taken
+        let mut r = Restore::new(12, t);
+        assert_eq!(r.next(t, Some(0)), Next::Send(12));
+        assert_eq!(r.next(at(1900), Some(0)), Next::Wait);
+        assert_eq!(r.next(at(2000), None), Next::Send(12));
+        assert_eq!(r.next(at(4000), Some(0)), Next::Send(12));
+        assert_eq!(r.next(at(4600), Some(12)), Next::Done(true));
+        // never taken: not for ever
+        let mut r = Restore::new(12, t);
+        let sent = (0..100).filter(|n| r.next(at(n * 1000), Some(0)) == Next::Send(12)).count();
+        assert_eq!(sent, 5);
+        assert_eq!(r.next(at(100_000), Some(0)), Next::Done(false));
+    }
 
     #[test]
     fn back_to_the_old_level_before_the_car_answers() {
