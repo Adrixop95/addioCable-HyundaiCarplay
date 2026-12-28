@@ -1541,21 +1541,27 @@ impl Hud {
     /// CAN frames once a second, and end a route the phone stopped talking about.
     pub fn tick(&mut self) {
         let was_onboard = self.onboard_tbt;
-        if self.refresh_onboard_tbt() {
+        let onboard = self.refresh_onboard_tbt();
+        let stale_limit = if self.aa_guiding { AA_STALE } else { STALE };
+        if self.last_rx.is_some_and(|t| t.elapsed() > stale_limit) {
+            if self.aa_guiding {
+                self.end("no guidance from the phone");
+            } else if self.active {
+                self.blank_display("no guidance from the phone");
+            }
+            return;
+        }
+        if onboard {
             return;
         }
         if !self.active {
-            let stale_limit = if self.aa_guiding { AA_STALE } else { STALE };
             let fresh = self.last_rx.is_some_and(|t| t.elapsed() <= stale_limit);
             if was_onboard && fresh && self.frames().is_some() {
                 self.render(Refresh::All);
             }
             return;
         }
-        let stale_limit = if self.aa_guiding { AA_STALE } else { STALE };
-        if self.last_rx.is_some_and(|t| t.elapsed() > stale_limit) {
-            self.blank_display("no guidance from the phone");
-        } else if self.arrived_at.is_some_and(|t| t.elapsed() > ARRIVED_HOLD) {
+        if self.arrived_at.is_some_and(|t| t.elapsed() > ARRIVED_HOLD) {
             self.end("arrived");
             self.arrived_latched = true;
         } else if self.last_refresh.elapsed() >= REFRESH {
@@ -2134,17 +2140,27 @@ impl Hud {
         self.render(Refresh::No);
     }
 
+    /// Whether the phone currently has an active (non-stopped, non-arrived, fresh) route.
+    pub fn is_guiding(&self) -> bool {
+        if self.aa_guiding {
+            !matches!(self.route.state, Some(0) | Some(2))
+                && self.last_rx.is_some_and(|t| t.elapsed() <= AA_STALE)
+        } else {
+            self.route.state == Some(1) && self.last_rx.is_some_and(|t| t.elapsed() <= STALE)
+        }
+    }
+
     /// The next stop of the active route (Android Auto Google Maps or CarPlay Apple Maps EV Routing),
     /// when it is a DC charging station eligible for automatic battery preconditioning (#140).
     pub fn next_charger(&self) -> Option<crate::precond::Charger> {
+        if !self.is_guiding() {
+            return None;
+        }
         if self.aa_guiding {
             return Some(crate::precond::Charger {
                 kw: self.route.aa_charging_station?.max_power_kw?,
                 secs: self.route.aa_next_stop_s,
             });
-        }
-        if self.route.state != Some(1) || self.last_rx.is_some_and(|t| t.elapsed() > STALE) {
-            return None;
         }
         let stop = self.route.cp_stop?;
         if stop.stop_type < 2 || !stop.is_dc {
@@ -5181,6 +5197,74 @@ mod tests {
         h.tick();
         assert!(rx.try_recv().is_ok(), "removing tbt_onboard must immediately resume phone TBT");
         assert!(own_path.exists(), "removing tbt_onboard must re-acquire om_hud_own");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aa_cancel_and_stale_clear_guiding_and_next_charger_even_with_onboard_tbt() {
+        let dir = std::env::temp_dir().join(format!("hud-aa-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tbt_flag = dir.join("tbt_onboard");
+
+        let (tx, _rx) = mpsc::sync_channel::<Vec<Out>>(32);
+        let mut hud = Hud::new_with_profile("", Profile::Gen3, "test");
+        hud.out = Some(tx);
+        hud.onboard_tbt_paths = vec![tbt_flag.to_string_lossy().into_owned()];
+
+        // Build minimal AA NavigationNotification (0x8006) with EV charging station (150 kW = 150000 W)
+        // field 2 (destinations): submessage { field 1 (address) = "Ionity", field 2 (charging_station) = { field 2 (rated_power_w) = 150000 } }
+        let cs = [0x10u8, 0xf0, 0x93, 0x09]; // field 2 varint 150000 W -> 150 kW
+        let mut dest = Vec::new();
+        dest.push(0x0a);
+        dest.push(6);
+        dest.extend_from_slice(b"Ionity");
+        dest.push(0x12);
+        dest.push(cs.len() as u8);
+        dest.extend_from_slice(&cs);
+        let mut notif = Vec::new();
+        notif.push(0x12);
+        notif.push(dest.len() as u8);
+        notif.extend_from_slice(&dest);
+
+        // Status=1 (ACTIVE) + charger notification
+        hud.on_aa_nav_packet("S\t1\n");
+        hud.on_aa_notification(&notif);
+        hud.route.aa_next_stop_s = Some(600);
+        assert!(hud.is_guiding());
+        assert_eq!(
+            hud.next_charger(),
+            Some(crate::precond::Charger { kw: 150, secs: Some(600) })
+        );
+
+        // Explicit cancel via S\t2 (ENDED) clears guiding & next_charger immediately
+        hud.on_aa_nav_packet("S\t2\n");
+        assert!(!hud.is_guiding());
+        assert_eq!(hud.next_charger(), None);
+
+        // Re-start active charger route, then cancel via S\t0 (UNAVAILABLE / empty 0x8003 / disconnect)
+        hud.on_aa_nav_packet("S\t1\n");
+        hud.on_aa_notification(&notif);
+        hud.route.aa_next_stop_s = Some(480);
+        assert!(hud.is_guiding());
+        assert!(hud.next_charger().is_some());
+        hud.on_aa_nav_packet("S\t0\n");
+        assert!(!hud.is_guiding());
+        assert_eq!(hud.next_charger(), None);
+
+        // Active charger route with tbt_onboard=1: stale > AA_STALE still clears guiding & next_charger
+        std::fs::write(&tbt_flag, "1\n").unwrap();
+        hud.on_aa_nav_packet("S\t1\n");
+        hud.on_aa_notification(&notif);
+        hud.route.aa_next_stop_s = Some(480);
+        assert!(hud.is_guiding());
+        hud.last_rx = Some(Instant::now() - AA_STALE - Duration::from_secs(5));
+        assert!(!hud.is_guiding());
+        assert_eq!(hud.next_charger(), None);
+        hud.tick();
+        assert!(!hud.aa_guiding, "tick() must end stale AA route even when tbt_onboard is enabled");
+        assert_eq!(hud.next_charger(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

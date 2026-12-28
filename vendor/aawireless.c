@@ -1060,6 +1060,9 @@ static void teardown_pty(const AawSyms *syms, void *aa_main,
 		*rfcomm_fd = -1;
 	}
 	int had_est = *was_established;
+	if (had_est) {
+		aaw_nav_send("S\t0\n", 4);
+	}
 	reset_aa_dlm_and_tcp(syms, aa_main, pty_path, had_est);
 	if (*pty_m >= 0) {
 		close(*pty_m);
@@ -4016,20 +4019,35 @@ int _ZN24NavigationStatusEndpoint12routeMessageEhtRK10shared_ptrI8IoBufferE(
 				if (msg_id == 0x8003) {
 					size_t pos = 0;
 					PbField f;
-					int rc;
+					int rc = 0;
 					uint64_t st = 0;
 					int got_st = 0;
-					while ((rc = pb_next(proto, plen, &pos, &f)) > 0) {
-						if (f.field == 1 && f.wt == 0) {
-							st = f.varint;
-							got_st = 1;
+					if (plen == 0) {
+						/* Proto3 / newer Gearhead omits default enum value 0 (UNAVAILABLE),
+						 * which stock proto2 NavigationStatus::ParseFromArray rejects because
+						 * field 1 (status) is required. */
+						st = 0;
+						got_st = 1;
+					} else {
+						while ((rc = pb_next(proto, plen, &pos, &f)) > 0) {
+							if (f.field == 1 && f.wt == 0) {
+								st = f.varint;
+								got_st = 1;
+							}
 						}
 					}
-					/* Stock NavigationStatusEnum_IsValid only accepts 0..2 and drops 3 (REROUTING). */
-					if (rc >= 0 && got_st && st == 3) {
-						static const char pkt[] = "S\t3\n";
-						aaw_nav_send(pkt, sizeof(pkt) - 1);
-						cpaac_log_ext("aaw-nav: status=3 (rerouting)");
+					/* Stock NavigationStatusEnum_IsValid only accepts 0..2 (drops 3=REROUTING),
+					 * and ParseFromArray rejects plen==0 (status=0 UNAVAILABLE). Also handle
+					 * directly if NavigationStatusCallback vtable hook wasn't installed. */
+					if (rc >= 0 && got_st &&
+					    (st == 3 || plen == 0 || st > 3 ||
+					     __atomic_load_n(&g_orig_nav_status, __ATOMIC_ACQUIRE) == NULL)) {
+						char pkt[32];
+						int n = snprintf(pkt, sizeof(pkt), "S\t%llu\n", (unsigned long long)st);
+						if (n > 0) aaw_nav_send(pkt, (size_t)n);
+						cpaac_log_ext("aaw-nav: status=%llu%s", (unsigned long long)st,
+							      st == 3 ? " (rerouting)"
+								      : (plen == 0 ? " (empty 0x8003 -> unavailable)" : ""));
 						return 0;
 					}
 				} else if (msg_id == 0x8006 || msg_id == 0x8007) {

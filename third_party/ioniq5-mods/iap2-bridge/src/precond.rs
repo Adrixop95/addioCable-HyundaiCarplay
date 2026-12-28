@@ -113,20 +113,22 @@ fn script_running_at(pid_path: &Path, proc_root: &Path) -> bool {
 }
 
 impl Precond {
-    /// Called every few seconds. `soc` and `temp_c` (coldest part) are `None` while unknown.
-    pub fn poll(&mut self, charger: Option<Charger>, soc: Option<f64>, temp_c: Option<f32>) {
+    /// Called every few seconds. `route_active` is whether the phone is still actively navigating;
+    /// `soc` and `temp_c` (coldest part) are `None` while unknown.
+    pub fn poll(&mut self, charger: Option<Charger>, route_active: bool, soc: Option<f64>, temp_c: Option<f32>) {
         let enabled = Path::new(FLAG).exists() && Path::new(SCRIPT).is_file();
         let charger = charger.filter(|_| enabled);
+        let route_active = route_active && enabled;
         let running = script_running_at(Path::new(RUNNING), Path::new("/proc"));
         let min_soc = min_soc_pct();
-        let Some(what) = self.step(Instant::now(), charger, soc, temp_c, running, min_soc) else {
+        let Some(what) = self.step(Instant::now(), charger, route_active, soc, temp_c, running, min_soc) else {
             return;
         };
-        log!("precond: {what:?} ({charger:?}, battery {soc:?} % / {temp_c:?} C, min_soc {min_soc:.0} %)");
-        // `toggle` also shows the message on the screen; it only runs here while the script does not
+        log!("precond: {what:?} ({charger:?}, route_active={route_active}, battery {soc:?} % / {temp_c:?} C, min_soc {min_soc:.0} %)");
+        // `toggle` / `stop` with "maps" also shows the message on the screen; `toggle` only runs while not active
         let args: &[&str] = match what {
             Do::Start => &[SCRIPT, "toggle", "maps"],
-            Do::Stop => &[SCRIPT, "stop"],
+            Do::Stop => &[SCRIPT, "stop", "maps"],
         };
         std::thread::spawn(move || match std::process::Command::new("/bin/sh").args(args).output() {
             Ok(o) => log!("precond: {}", String::from_utf8_lossy(&o.stdout).trim()),
@@ -138,6 +140,7 @@ impl Precond {
         &mut self,
         now: Instant,
         charger: Option<Charger>,
+        route_active: bool,
         soc: Option<f64>,
         temp_c: Option<f32>,
         running: bool,
@@ -147,7 +150,15 @@ impl Precond {
         if charger.is_some() {
             self.seen = Some(now);
         }
-        let gone = self.seen.is_none_or(|t| now - t >= GONE);
+        // Keep the 30 s grace window while the phone is still actively navigating (rerouting /
+        // switching legs), but stop immediately when navigation is explicitly canceled or ended.
+        let gone = if charger.is_some() {
+            false
+        } else if !route_active {
+            true
+        } else {
+            self.seen.is_none_or(|t| now - t >= GONE)
+        };
         let due = charger.is_some_and(|c| due(c, soc, temp_c, min_soc));
         match self.state {
             State::Idle if due && running => self.state = State::Done, // started with the button
@@ -160,10 +171,10 @@ impl Precond {
                     self.state = State::On { since: now, again: true };
                     return Some(Do::Start);
                 }
-                self.state = State::Done;
+                self.state = if gone { State::Idle } else { State::Done };
             }
             State::On { .. } if running && (gone || temp_c.is_some_and(|t| t >= TARGET_C)) => {
-                self.state = State::Done;
+                self.state = if gone { State::Idle } else { State::Done };
                 return Some(Do::Stop);
             }
             State::Done if gone => self.state = State::Idle,
@@ -180,12 +191,12 @@ mod tests {
     const FAR: Option<Charger> = Some(Charger { kw: 300, secs: Some(3600) });
     const NEAR: Option<Charger> = Some(Charger { kw: 300, secs: Some(600) });
 
-    /// (minute, charger, coldest part, script runs, expected)
+    /// (minute, charger, coldest part, script runs, expected) — assumes route_active = true
     fn run(steps: &[(f64, Option<Charger>, f32, bool, Option<Do>)]) {
         let (t0, mut p) = (Instant::now(), Precond::default());
         for (i, &(min, c, temp, running, want)) in steps.iter().enumerate() {
             let now = t0 + Duration::from_secs_f64(min * 60.0);
-            assert_eq!(p.step(now, c, Some(60.0), Some(temp), running, DEFAULT_MIN_SOC), want, "step {i}");
+            assert_eq!(p.step(now, c, true, Some(60.0), Some(temp), running, DEFAULT_MIN_SOC), want, "step {i}");
         }
     }
 
@@ -300,5 +311,31 @@ mod tests {
         std::fs::write(&pid_file, "7777\n").unwrap();
         assert!(!script_running_at(&pid_file, &proc_dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_route_cancel_stops_immediately_while_reroute_keeps_grace_window() {
+        let (t0, mut p) = (Instant::now(), Precond::default());
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+
+        // Start preconditioning for a DC fast charger
+        assert_eq!(p.step(at(0), NEAR, true, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC), Some(Do::Start));
+        assert_eq!(p.step(at(5), NEAR, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+
+        // Active reroute (route_active=true, charger=None for 10 s): stays running within 30 s GONE window
+        assert_eq!(p.step(at(15), None, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+        // Charger comes back after reroute
+        assert_eq!(p.step(at(20), NEAR, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+
+        // Driver explicitly cancels navigation (route_active=false, charger=None) -> stops immediately (0 s wait!)
+        assert_eq!(p.step(at(22), None, false, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), Some(Do::Stop));
+
+        // Immediately starting a brand-new charger route triggers Start again without needing an extra idle poll
+        assert_eq!(p.step(at(25), NEAR, true, Some(60.0), Some(10.0), false, DEFAULT_MIN_SOC), Some(Do::Start));
+        assert_eq!(p.step(at(30), NEAR, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+
+        // Driver changes destination from charger to non-charger (route_active=true, charger=None > 30 s) -> stops
+        assert_eq!(p.step(at(55), None, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), None);
+        assert_eq!(p.step(at(61), None, true, Some(60.0), Some(10.0), true, DEFAULT_MIN_SOC), Some(Do::Stop));
     }
 }

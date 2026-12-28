@@ -3716,7 +3716,7 @@ async fn run(mut c: conf::Conf) {
                 bt_guard_ticks = bt_guard_ticks.wrapping_add(1);
                 if bt_guard_ticks % 25 == 0 {
                     let (soc, temp_c) = ev::battery_now();
-                    precond.poll(hud.next_charger(), soc, temp_c);
+                    precond.poll(hud.next_charger(), hud.is_guiding(), soc, temp_c);
                     if let Some(cur_pid) = vbtd::vbtd_pid() {
                         if let Some(restarted) = relisten.due(cur_pid) {
                             if restarted {
