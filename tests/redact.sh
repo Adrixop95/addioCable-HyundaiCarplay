@@ -97,7 +97,8 @@ add_ie 1 00:a0:40 16 000502aabbccddeeff
 volume 20 "555"
 E2
 sh scripts/collect_logs.sh --redact-stdin < "$tmp/calls" > "$tmp/out"
-! grep -qiE '555000111|aabbccddeeff' "$tmp/out"
+if grep -qiE '555000111|aabbccddeeff' "$tmp/out"; then exit 1; fi
+[ "$(grep -c '<CARPLAY-IE-REDACTED>' "$tmp/out")" -eq 2 ]
 [ "$(grep -c '<PHONE-REDACTED>' "$tmp/out")" -eq 5 ]
 grep -q '+CLCC: 1,1,4,0,0,"<PHONE-REDACTED>",145$' "$tmp/out"
 grep -q '+CNUM: "Work","<PHONE-REDACTED>",129$' "$tmp/out"
@@ -116,5 +117,5 @@ grep -q 'probe_complete=1' "$tmp/pusb/WIFI-PROBE.log"
 grep -q 'link/ether' "$tmp/pusb/WIFI-PROBE.log"
 PATH="$tmp/pbin:$PATH" OM_DIR="$tmp" sh "$tmp/pusb/scripts/capture-cluster.sh" 1 "$tmp/pusb" > /dev/null 2>&1
 grep -q 'string wpa_passphrase=<PSK-REDACTED>' "$tmp/pusb/collected/cluster-dbus.log"
-! grep -rqE '11:22:33:44:55:66|TopSecret123' "$tmp/pusb/WIFI-PROBE.log" "$tmp/pusb/collected"
+if grep -rqE '11:22:33:44:55:66|TopSecret123' "$tmp/pusb/WIFI-PROBE.log" "$tmp/pusb/collected"; then exit 1; fi
 echo "redact: ok"

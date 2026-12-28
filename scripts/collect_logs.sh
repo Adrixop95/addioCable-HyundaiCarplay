@@ -308,7 +308,7 @@ redact_stream() {
 		gsub(/PSK[[:space:]]*=[[:space:]]*"[^"]*"/, "PSK=\"<PSK-REDACTED>\"", line)
 		gsub(/PSK[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "PSK=<PSK-REDACTED>", line)
 		gsub(/ap_vendor_elements[[:space:]]*=[[:space:]]*"?[0-9A-Fa-f]+"?/, "ap_vendor_elements=<CARPLAY-IE-REDACTED>", line)
-		gsub(/(add_ie|del_ie)[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+00:?[Aa]0:?40[[:space:]]+([0-9]+[[:space:]]+)?[0-9A-Fa-f]+/, "add_ie <CARPLAY-IE-REDACTED>", line)
+		gsub(/(add_ie|del_ie)[[:space:]]+[0-9]+[[:space:]]+([0-9]+[[:space:]]+)?00:?[Aa]0:?40[[:space:]]+([0-9]+[[:space:]]+)?[0-9A-Fa-f]+/, "add_ie <CARPLAY-IE-REDACTED>", line)
 		gsub(/ chars \047.*\.\.\.\047 from /, " chars from ", line)
 		line = mask_hex_dump(line)
 		line = mask_macs(line)
