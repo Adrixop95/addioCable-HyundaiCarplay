@@ -4,6 +4,29 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.78 — 2026-12-28 — Android Auto Display DPI / UI Scale Override (Live Reconnect, USB Markers & `display.conf`) & Bundled `IONIQ Tools v2.8.43` (#148)
+
+- **Android Auto Display DPI / UI Scale Override (`#148`, just like AAWireless's DPI control):**
+  - Hyundai/Kia Gen5W_L ships a fixed `240 DPI` descriptor for Android Auto on `1920×720`, making cards and navigation bars oversized on the 12.3" widescreen. You can now set any custom Android Auto DPI (`80..400`, or `Stock 240`) across both **Wireless** and **Wired** Android Auto (and on both EV and ICE/HEV vehicles):
+    - **On screen in `IONIQ Control -> CarPlay & SSH`:** One-tap presets (**`Stock (240)`**, **`140`** Compact / multi-card Coolwalk, **`160`** Native 12.3" widescreen sweet spot, **`180`** Balanced, **`200`** Medium, **`280`** Large) with **live ~2 s wireless reconnect** (no reboot needed).
+    - **Standalone USB control markers:** Drop an empty file named `aa-dpi-160` (any `aa-dpi-<80..400>`, or `aa-dpi` / `aa-dpi.txt` containing `<80..400>`) or `aa-dpi-stock` onto any FAT32/exFAT USB stick — applies live with no reboot.
+    - **`display.conf` key:** Power users can also add `aa_dpi=160` directly inside `/rw_data/om/iap2/display.conf` alongside CarPlay's `n5=`/`n6=`.
+- **Bundled [`IONIQ Tools v2.8.43`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.43) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Ships full 9-language UI & Option Guide for **Android Auto Display Scale (DPI)**.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/aawireless.c`, `templates/iap2_bridge.sh.in`, `usb-control/payload.sh`, `README.md`, `tests/aa-dpi.sh`, `.github/workflows/ci.yml` (`b2bfacc`):
+  - Disassembly-verified `liblinux-head-unit.so` (`TargetStatusSetting::getTargetDensity` `0x6de11` = `240`, `calculateClipped` `real_density` = `167` on 12.3" / `200` on 10.25", `sourceVideoConfigCallback` never checks density locally) and `libreceiver-lib.so` (`VideoConfiguration.density` = field `5`, `real_density` = field `9`).
+  - Decouples `_ZN13MessageRouter13queueOutgoingEhPvm` from early `!aa_ev_enabled()` return via unified `aaw_rewrite_sdr()`, rewriting `MediaSinkService.video_configs` (`1 -> 3 -> 4 -> 5`) while preserving `field 9` (`real_density`) and all other fields bit-for-bit across Wireless `:5288` & Wired USB AA (bypassed only by `cpaac.off`).
+  - Adds 1 s monotonic `aaw_get_custom_dpi()` precedence (`/run/iap2bt/aa.dpi` > `/rw_data/ioniqapp/aa_dpi` > `/rw_data/om/iap2/aa_dpi` > `aa_dpi=` in `/rw_data/om/iap2/display.conf`), 1.2 s debounced `/run/iap2bt/aa.reconn` wireless session bounce via `force_teardown_aa()` (zero `stat`/`fstat`), BusyBox `1.23.2` boot sync & USB markers (`aa-dpi-<80..400>`, `aa-dpi`, `aa-dpi-stock`/`default`/`off`), and `tests/aa-dpi.sh` in CI.
+- `third_party/ioniqapp.env`:
+  - Pins `IONIQAPP_VERSION=v2.8.43` (`2d55b31a7e500110ca94d297feafce907d5d8ebf`).
+</details>
+
+---
+
 ## v1.2.77 — 2026-12-28 — Independent Physical `MAP`, `NAV` & `MEDIA` Button Remapping, CarPlay Home / Apple Music / Native Climate Targets & Bundled `IONIQ Tools v2.8.42` (`ioniqApp#81`)
 
 - **Independent `MAP`, `NAV`, and `MEDIA` physical buttons (`ioniqApp#81`):**
