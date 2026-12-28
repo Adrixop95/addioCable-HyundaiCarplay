@@ -79,6 +79,13 @@ associated stations), addioCable logs it and shows a pop-up ("Wi-Fi adapter
 did not start") asking to replug it or use a hub. The hub also lets the
 install or log stick share the car's single USB port with the adapter.
 
+An adapter can get stuck behind a hub too (#168). addioCable then stops trying
+after about 10 s on each band and saves where the adapter is connected and the
+kernel's USB messages in `iap2-bridge-boot.log`. When the hotspot did not start
+and you unplug the adapter and plug it back in within 10 minutes, the hotspot
+starts again without a restart of the screen. If the driver found no working chip at all (no
+`wlan0`), restart the screen after replugging.
+
 ## Supported-unit test plan
 
 Only after a successful preflight, keep an uninstall stick handy and follow

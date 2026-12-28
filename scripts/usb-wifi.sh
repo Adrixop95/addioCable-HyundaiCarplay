@@ -42,6 +42,18 @@ case "${1:-}" in
         select_radio "$sys" "$base/etc/usb-wifi"
         echo "$_uw_id${_uw_module:+ $_uw_module}"
         exit 0 ;;
+    where)
+        # Where the adapter is connected, for the log: "1-1.2, 480 Mb/s, behind hub 1a40:0101".
+        usb_wifi_present "$base" || exit 1
+        for d in "$sys"/bus/usb/devices/*; do
+            [ -r "$d/idVendor" ] && [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = "$_uw_id" ] || continue
+            n=${d##*/}; hub=${n%.*}
+            if [ "$hub" = "$n" ]; then hub="directly in the car's port"
+            else hub="behind hub $(cat "$sys/bus/usb/devices/$hub/idVendor" 2>/dev/null):$(cat "$sys/bus/usb/devices/$hub/idProduct" 2>/dev/null)"; fi
+            echo "$n, $(cat "$d/speed" 2>/dev/null) Mb/s, $hub"
+            exit 0
+        done
+        exit 1 ;;
     stage)
         [ -n "${2:-}" ] || exit 2
         usb_platform_ok || fail "need x86_64 4.1.27-abl"

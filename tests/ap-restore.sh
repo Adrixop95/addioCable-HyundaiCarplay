@@ -7,7 +7,7 @@ SRC=${1:-$ROOT/templates/iap2_bridge.sh.in}
 TMP=$(mktemp -d)
 trap 'kill "${live:-}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
-for f in bootrun_running start_iap2bt iap2bt_back ap_keeper; do
+for f in bootrun_running start_iap2bt iap2bt_back usb_radio_changed ap_keeper; do
 	awk -v n="$f" 'index($0, n "(){") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$SRC"
 done > "$TMP/fns.sh"
 awk '/^ap-restore\)/ { on = 1; next } on && /^  exit 0/ { exit } on { print }' "$SRC" > "$TMP/restore.sh"
