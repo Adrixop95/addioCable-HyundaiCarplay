@@ -4,6 +4,22 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.84 — 2026-12-28 — Kia Blue Theme Option (Home Icons, Kia Control & Split-Screen EV Dashboard), Resilient Built-in Wi-Fi USB Checksums & Bundled `IONIQ Tools v2.8.52` (`ioniqApp#95`, `#161`)
+
+- **New Kia Blue Theme Option & Automatic EV6 Detection (`ioniqApp#95`, bundled [`IONIQ Tools v2.8.52`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.52)):**
+  - Kia owners whose cars use Kia's factory blue `eco3.0` icon theme (such as the Kia EV6) now get a matching darker **Kia Blue** color palette across **Home Screen icons**, **Kia Control**, and the **Split-Screen EV Dashboard** — automatically detected in `Auto` mode (or selectable manually under **`Settings -> Vehicle Brand & Theme`: `Auto` / `Hyundai` / `Kia Blue` / `Kia Neon`**) while keeping full **Kia Control** and **Kia Connect** naming.
+- **More Resilient USB Install on Built-in Wi-Fi Cars (`#161`):**
+  - On cars with built-in Broadcom Wi-Fi (`IONIQ 5`, `IONIQ 6`, `Inster`, `Tucson`, `Elantra`), the USB installer still strictly verifies 100% of deployed files before installing, while skipping checksum checks on the optional `usb-wifi/` external adapter driver folder that built-in Wi-Fi cars never copy or load.
+
+<details>
+<summary>Technical details</summary>
+
+- `usb-control/payload.sh`, `tests/install-popup.sh` (`131fbd3`): gates `_skip_usb_wifi_sums=1` strictly on `^wifi: Broadcom radio present` and `!wifi: USB fallback` in `INSTALL.log`, filtering only `usb-wifi/` entries in `iap2/SHA256SUMS` and root `SHA256SUMS` fallback while keeping `[ -s /tmp/iap2.sums.$$ ]` and every deployed file (plus all `usb-wifi/*` files whenever `wifi: USB fallback` is active) 100% fail-closed; adds 4 regression cases in `tests/install-popup.sh`.
+- `third_party/ioniqapp.env`, `docs/SETTINGS-GUIDE.md`: pins `IONIQAPP_VERSION=v2.8.52` (`c22c2602902a1ea5d4d20f0c5b20cdade8937002`), adding the `KIA_BLUE` (`#4A8FE7`) palette across QML surfaces + `QMLPATCH_VER=7`, `CV_E`/`-gui:3`/`qml_eco3.0` auto-detection, and 9-language i18n.
+</details>
+
+---
+
 ## v1.2.83 — 2026-12-28 — Native Movable Home Tiles, Refreshed Hyundai/Kia/Genesis Icons, Plain-English Settings Guide & Bundled `IONIQ Tools v2.8.51` (`ioniqApp#94`)
 
 - **Native Drag-and-Drop Movable Home Screen Tiles + 3rd Home Page (`ioniqApp#94` by `@GooseyTheLucy`, bundled [`IONIQ Tools v2.8.51`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.51)):**
