@@ -261,6 +261,29 @@ trial_limit(){
   [ "$1" -gt 0 ] || rm -f "$TRIAL.failed"
   [ -f "$TRIAL.failed" ] && echo 2 || echo 4
 }
+# A start that is stopped by that limit would stay stopped until someone starts it by hand. When the stock boot
+# stays up, the next one may try again, 3 times in a row until a boot with the bridge is good. $1 = boots so far
+trial_settle(){
+  sleep "${TRIAL_WAIT:-90}"
+  pidof AppProjection >/dev/null 2>&1 || return 0
+  _ts_n=0; [ ! -f "$TRIAL.retries" ] || _ts_n=$(trial_read "$TRIAL.retries")
+  [ "$_ts_n" -lt 3 ] || { L "start at boot stays off: 3 more tries did not come up either"; return 0; }
+  trial_write "$TRIAL.retries" "$((_ts_n+1))" || return 0
+  _ts_l=$(trial_limit "$1")
+  trial_write "$TRIAL" "$((_ts_l-1))" && L "the stock boot is up - the next boot tries the bridge again ($((_ts_n+1))/3)"
+  sync 2>/dev/null
+}
+# Put a program in place whole: with a full /rw_data the last good copy stays. $1 = from, $2 = to
+put_program(){
+  [ "$1" != "$2" ] || return 0
+  if cp "$1" "$2.new" 2>/dev/null && cmp -s "$1" "$2.new" && chmod 755 "$2.new"; then
+    chsmack -a '_' "$2.new" 2>/dev/null
+    mv -f "$2.new" "$2" && return 0
+  fi
+  rm -f "$2.new"
+  L "could not copy ${1##*/} to $2 (is /rw_data full?)$([ ! -s "$2" ] || echo ' - the copy from before stays')"
+  return 1
+}
 # bootrun is still at work. One that was stopped, or died, leaves its pid file: the keeper must not go on
 # waiting for it.
 bootrun_running(){
@@ -1151,7 +1174,7 @@ usb_conf_sync(){
 }
 
 ap_keeper(){
-  LOG=$APLOG; n=0; fails=0; bt_restarts=0; dhcp_restarts=0; st_seen=0; st_ever=0; _ak_ticks=0
+  LOG=$APLOG; n=0; fails=0; bt_restarts=0; dhcp_restarts=0; st_seen=0; st_ever=0; _ak_ticks=0; _ak_calm=0; _ak_counts=000
   [ ! -d "$USB_WIFI" ] || { usb_ifindex; _uw_idx=$_ui; }
   L "keeper start: $(ap_brief) conf $(cat "$R/ap_conf" 2>/dev/null)"
   while :; do
@@ -1161,6 +1184,13 @@ ap_keeper(){
       cap_log "$R/iap2vs.log" 2097152 1048576
       cap_log "$APLOG" 2097152 1048576
       cap_log "$BLOG" 4194304 1048576
+    fi
+    # The limits below are for a program that dies again and again, not for a whole drive
+    if [ "$bt_restarts$dhcp_restarts${vs_restarts:-0}" = "$_ak_counts" ]; then _ak_calm=$((_ak_calm+1))
+    else _ak_counts="$bt_restarts$dhcp_restarts${vs_restarts:-0}"; _ak_calm=0; fi
+    if [ "$_ak_calm" -ge 120 ] && [ "$_ak_counts" != 000 ]; then
+      L "10 minutes without a new restart - the watchdogs have all their tries again"
+      bt_restarts=0; dhcp_restarts=0; vs_restarts=0; _ak_counts=000; _ak_calm=0
     fi
     ultra_repair_hint
     if [ -d "$USB_WIFI" ] && ! usb_active && ! usb_replug_wait; then
@@ -1690,8 +1720,7 @@ start_vs(){
   stop_vs
   for f in cpvs.up cpvs.down vs.notice; do [ -p "$R/$f" ] || mkfifo "$R/$f" 2>/dev/null || mknod "$R/$f" p 2>/dev/null; done
   chmod 666 "$R/cpvs.up" "$R/cpvs.down" "$R/vs.notice"; chsmack -a '*' "$R/cpvs.up" "$R/cpvs.down" "$R/vs.notice" 2>/dev/null
-  if [ "$_vs" != "$B/iap2vs" ]; then rm -f "$B/iap2vs"; cp "$_vs" "$B/iap2vs"; fi
-  chmod 755 "$B/iap2vs"; chsmack -a '_' "$B/iap2vs" 2>/dev/null
+  put_program "$_vs" "$B/iap2vs"
   rm -f "$R/vs-cmd"
   if [ ! -x /tmp/CANService ]; then
     if cp "$_vs" /tmp/CANService.new && chmod 755 /tmp/CANService.new; then
@@ -2412,7 +2441,7 @@ boot_cache_save(){
   else
     rm -f "$BOOTC.tmp"
   fi
-  c=$(cat "$R/ap_conf" 2>/dev/null); [ -f "$c" ] && cp "$c" "$BOOTAP" 2>/dev/null
+  c=$(cat "$R/ap_conf" 2>/dev/null); [ -f "$c" ] && { if cp "$c" "$BOOTAP.tmp" 2>/dev/null && cmp -s "$c" "$BOOTAP.tmp"; then mv -f "$BOOTAP.tmp" "$BOOTAP"; else rm -f "$BOOTAP.tmp"; fi; }
   chmod 600 "$BOOTC" "$BOOTAP" 2>/dev/null; trial_write "$TRIAL" 0
   band_note
 }
@@ -2860,6 +2889,7 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   n=$(trial_read "$TRIAL")
   if [ "$n" -ge "$(trial_limit "$n")" ]; then
     L "the last $n boots did not come up$([ -f "$TRIAL.failed" ] || echo " (all cut short)") - starting stock this time. Start in the Owner menu (a good run) re-arms start at boot"
+    setsid sh "$0" trialsettle "$n" < /dev/null > /dev/null 2>&1 &
     exit 0
   fi
   trial_write "$TRIAL" "$((n+1))"
@@ -2882,6 +2912,10 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   L "early part done, bootrun started (pid $!)"
   sync 2>/dev/null; exit 0
   ;;
+trialsettle)   # in the background of a boot that the limit has stopped
+  UP=1; LOG=$BOOTLOG
+  trial_settle "${2:-4}"
+  ;;
 bootrun)   # start at boot, the rest - in the background, while the unit keeps booting
   BOOT_CONNECT="connect_after_bt=1
 connect_early=20"
@@ -2897,7 +2931,7 @@ connect_early=20"
   L "vbtd pid $(vbtd_pid || true), session bus $([ -s /tmp/session_appmgr.env ] && echo ready || echo 'NOT ready')"
   refresh_vbt_name; [ -z "${_vbt_name:-}" ] || _vbt_fresh=1   # no name yet: ask again later
   L "vehicle model name: '${_vbt_name:-unknown/placeholder}' custom='${_vbt_custom:-none}' -> AP SSID $SSID"
-  cp "$(dirname "$0")/iap2bt" "$B/iap2bt" && chmod 755 "$B/iap2bt"; chsmack -a '_' "$B/iap2bt" 2>/dev/null
+  put_program "$(dirname "$0")/iap2bt" "$B/iap2bt"
   # vbtd must run the patched image BEFORE iap2bt listens - a restart later would drop the listen
   if vbtd_patched; then L "vbtd runs the patched image from its first start"
   else L "vbtd is not on the patched image - patching + restarting it (the phone, if connected, reconnects)"
@@ -2983,7 +3017,7 @@ connect_early=20"
     dhcp_up
   fi
   if boot_check; then
-    trial_write "$TRIAL" 0; rm -f "$TRIAL.failed"
+    trial_write "$TRIAL" 0; rm -f "$TRIAL.failed" "$TRIAL.retries"
     [ -f "$OM/iap2/hudshim.trial" ] && trial_write "$OM/iap2/hudshim.trial" 0
     L "came up: start at boot OK (trial reset)"
     hudshim_up
