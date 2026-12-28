@@ -347,7 +347,7 @@ pub(crate) fn parse_autoconnect_signal(msg: &Message) -> Option<AutoConnectSigna
     Some(AutoConnectSignal { kind, path, value })
 }
 
-async fn stream_next<S: std::marker::Unpin + zbus::export::futures_core::Stream>(
+pub(crate) async fn stream_next<S: std::marker::Unpin + zbus::export::futures_core::Stream>(
     s: &mut S,
 ) -> Option<S::Item> {
     std::future::poll_fn(|cx| std::pin::Pin::new(&mut *s).poll_next(cx)).await

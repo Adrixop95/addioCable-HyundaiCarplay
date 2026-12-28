@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use iap2_csm::CsmMessage;
+use iap2_csm::messages::communications::CallStateUpdate;
 use iap2_csm::messages::now_playing::{NowPlayingUpdate, PlaybackStatus};
 
 use crate::log;
@@ -268,6 +269,7 @@ pub struct Bridge {
     art_seq: Arc<Mutex<u8>>,
     sig: Arc<Mutex<NowPlayingSig>>,
     drops: Arc<AtomicU64>,
+    mute: Option<crate::mute::Events>,
 }
 
 impl Bridge {
@@ -302,12 +304,26 @@ impl Bridge {
             art_seq: Arc::new(Mutex::new(0)),
             sig: Arc::new(Mutex::new(NowPlayingSig::default())),
             drops: Arc::new(AtomicU64::new(0)),
+            mute: None,
+        }
+    }
+
+    /// Tell `mute` what plays, and about calls.
+    pub fn told_to(mut self, mute: Option<crate::mute::Events>) -> Self {
+        self.mute = mute;
+        self
+    }
+
+    fn tell(&self, ev: crate::mute::Event) {
+        if let Some(tx) = &self.mute {
+            let _ = tx.send(ev);
         }
     }
 
     pub fn reset(&self) {
         let mut g = self.sig.lock().unwrap_or_else(|e| e.into_inner());
         *g = NowPlayingSig::default();
+        self.tell(crate::mute::Event::NewSession);
     }
 
     fn enqueue(&self, txn: Vec<u8>) {
@@ -330,7 +346,12 @@ impl Bridge {
     }
 
     pub fn on_frame(&self, msg_id: u16, frame: &[u8]) {
-        if msg_id != 0x5001 || self.tx.is_none() {
+        if msg_id == CallStateUpdate::MSG_ID {
+            if let Ok(CallStateUpdate { call_uuid, status: Some(st), .. }) = CallStateUpdate::decode(frame) {
+                self.tell(crate::mute::Event::Call { id: call_uuid.unwrap_or_default(), on: st != 0 });
+            }
+        }
+        if msg_id != 0x5001 || (self.tx.is_none() && self.mute.is_none()) {
             return;
         }
         let Ok(update) = NowPlayingUpdate::decode(frame) else {
@@ -341,6 +362,10 @@ impl Bridge {
             if !sig.apply(&update) {
                 return;
             }
+            self.tell(crate::mute::Event::Media {
+                playing: sig.status.map(|s| s == status_code(PlaybackStatus::Playing)),
+                what: (sig.app_name.clone(), sig.title.clone()),
+            });
         }
         if let Some(mi) = &update.media_item_attributes {
             if mi.title.is_some() || mi.artist.is_some() {
