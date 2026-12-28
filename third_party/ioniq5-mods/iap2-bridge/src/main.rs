@@ -21,6 +21,7 @@ mod framelog;
 mod hud;
 mod mdns;
 mod mfi;
+mod mute;
 mod nowplaying;
 mod precond;
 mod receiver;
@@ -2568,7 +2569,7 @@ async fn run(mut c: conf::Conf) {
             .unwrap_or_else(|| std::path::PathBuf::from("/run/iap2bt/nav-eta")),
     );
     let np = if c.mode.has_carplay() {
-        nowplaying::Bridge::open(&np_path)
+        nowplaying::Bridge::open(&np_path).told_to(Some(mute::spawn(c.cp_ctrl_sock.clone())))
     } else {
         nowplaying::Bridge::open("")
     };

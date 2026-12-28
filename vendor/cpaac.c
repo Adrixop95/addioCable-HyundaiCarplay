@@ -693,8 +693,21 @@ static const uint8_t k_hid_btn_with_home[36] = {
 	0x81, 0x02, 0x75, 0x03, 0x95, 0x01, 0x81, 0x01,
 	0xc0
 };
+/* With "pause on mute" switched on also Pause (0xB1), bit 5: the stock keys only have Play and the toggle, and a
+ * toggle could start the music (ioniqApp#58). Only when it is on, so nobody else gets another descriptor. */
+#define MUTE_PAUSE_FLAG "/rw_data/om/iap2/mute_pause"
+static const uint8_t k_hid_btn_with_pause[38] = {
+	0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x05, 0x0c,
+	0x09, 0xb0, 0x09, 0xb5, 0x09, 0xb6, 0x09, 0xcd,
+	0x0a, 0x23, 0x02, 0x09, 0xb1,
+	0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06,
+	0x81, 0x02, 0x75, 0x02, 0x95, 0x01, 0x81, 0x01,
+	0xc0
+};
 static uint32_t g_hid_btn_id;
 static int g_hid_btn_ready;
+static int g_hid_has_pause;
+static int64_t g_mic_ms;	/* when the phone last got sound from the microphone, 0 = never */
 
 typedef int32_t (*AddHidFn)(void **, uint32_t, const char *, uint16_t, uint32_t, uint16_t,
                             const void *, size_t, void *);
@@ -708,6 +721,8 @@ EXPORT int32_t AirPlayInfoArrayAddHIDDevice(void **arr, uint32_t in_id, const ch
 	if (!disabled() && !in_wired_info() && desc && desc_len == sizeof k_hid_btn_stock &&
 	    memcmp(desc, k_hid_btn_stock, sizeof k_hid_btn_stock) == 0) {
 		static int logged;
+		int pause = access(MUTE_PAUSE_FLAG, F_OK) == 0;
+		__atomic_store_n(&g_hid_has_pause, pause, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_hid_btn_id, in_id, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_hid_btn_ready, 1, __ATOMIC_RELEASE);
 		if (!logged) {
@@ -716,7 +731,8 @@ EXPORT int32_t AirPlayInfoArrayAddHIDDevice(void **arr, uint32_t in_id, const ch
 			logged = 1;
 		}
 		return real(arr, in_id, name, vid, cc, pid,
-		            k_hid_btn_with_home, sizeof k_hid_btn_with_home, disp_uuid);
+		            pause ? k_hid_btn_with_pause : k_hid_btn_with_home,
+		            pause ? sizeof k_hid_btn_with_pause : sizeof k_hid_btn_with_home, disp_uuid);
 	}
 	return real(arr, in_id, name, vid, cc, pid, desc, desc_len, disp_uuid);
 }
@@ -2840,6 +2856,7 @@ typedef int32_t (*CpChangeModesFn)(void *priv, void *changes);
 typedef int32_t (*CpRequestUIFn)(void *priv, const char *in_url);
 
 static pthread_mutex_t g_mode_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_audio_takes;	/* how often the car has taken the main audio from the phone */
 static void *g_untake_promoted_priv;
 static int g_saw_screen_controller;
 static double g_last_untake_or_requi_ms;
@@ -2898,6 +2915,9 @@ EXPORT int32_t _Z30CarPlayAppFrameworkChangeModesP26CarPlayAppFrameworkPrivate30
 		const CpFrameworkModeChanges *mc = (const CpFrameworkModeChanges *)changes;
 		int32_t cur_screen = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
 		static const char *const what[] = {"", "takes", "gives up", "borrows", "gives back"};
+		if (mc->main_audio.type >= 1 && mc->main_audio.type <= 4)
+			L("sound: the car %s the main audio", what[mc->main_audio.type]);
+		if (mc->main_audio.type == 1) __atomic_add_fetch(&g_audio_takes, 1, __ATOMIC_ACQ_REL);
 		if (mc->screen.type >= 1 && mc->screen.type <= 4)
 			L("screen: the car %s the screen (it was with the %s)", what[mc->screen.type], screen_owner(cur_screen));
 		if (mc->screen.type == 2 || mc->screen.type == 4) {
@@ -3353,21 +3373,21 @@ static int requi_url_allowed(const char *s)
 }
 
 typedef int32_t (*SendHidFn)(void *, uint32_t, const void *, size_t);
-/* Send a real HID Consumer AC Home (0x0223, bit 4 = 0x10) press + release tap on the registered
- * wireless CarPlay button HID device. Returns 1 if sent, 0 if no wireless session is ready, or
- * -1 if the HID AC Home path is unavailable (caller should fall back to RequestUI("")). */
-static int send_hid_home_tap(void *priv, int32_t *rc_press, int32_t *rc_rel)
+/* Press + release a button of the registered wireless CarPlay button HID device, on the session of
+ * priv, or on the current one without priv. Returns 1 if sent, 0 if no wireless session is ready, or
+ * -1 if the HID path is unavailable. */
+static int send_hid_tap(void *priv, uint8_t press, int32_t *rc_press, int32_t *rc_rel)
 {
 	static SendHidFn send_hid;
 	if (!send_hid) send_hid = (SendHidFn)next("AirPlayReceiverSessionSendHIDReport");
 	if (!send_hid || !__atomic_load_n(&g_hid_btn_ready, __ATOMIC_ACQUIRE)) return -1;
 	uint32_t dev_id = __atomic_load_n(&g_hid_btn_id, __ATOMIC_ACQUIRE);
-	uint8_t press = 0x10;
 	uint8_t rel = 0x00;
 	int sent = 0;
 
 	pthread_mutex_lock(&g_sess_mu);
-	void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
+	void *sess = priv ? *(void * const *)((const unsigned char *)priv + 0x240) : g_session;
+	void *first = sess;
 	if (g_session != NULL && sess == g_session && session_is_wireless(sess)) {
 		*rc_press = send_hid(sess, dev_id, &press, 1);
 		sent = 1;
@@ -3378,12 +3398,18 @@ static int send_hid_home_tap(void *priv, int32_t *rc_press, int32_t *rc_rel)
 	usleep(45000);
 
 	pthread_mutex_lock(&g_sess_mu);
-	sess = *(void * const *)((const unsigned char *)priv + 0x240);
+	sess = priv ? *(void * const *)((const unsigned char *)priv + 0x240) : first;
 	if (g_session != NULL && sess == g_session && session_is_wireless(sess)) {
 		*rc_rel = send_hid(sess, dev_id, &rel, 1);
 	}
 	pthread_mutex_unlock(&g_sess_mu);
 	return 1;
+}
+
+/* A real HID Consumer AC Home (0x0223, bit 4). On -1 the caller should fall back to RequestUI(""). */
+static int send_hid_home_tap(void *priv, int32_t *rc_press, int32_t *rc_rel)
+{
+	return send_hid_tap(priv, 0x10, rc_press, rc_rel);
 }
 
 /* External CarPlay RequestUI / HID Home trigger (Issue #81): IONIQ Tools writes a URL scheme
@@ -5402,6 +5428,7 @@ static int32_t enc_fill(Conv *c, void *conv, InProc proc, void *user, uint32_t *
 		return st;
 	}
 	c->pending = 0;
+	__atomic_store_n(&g_mic_ms, (int64_t)mono_ms(), __ATOMIC_RELEASE);
 	int n = -1;
 	if (c->opus) {
 		double t0 = mono_ms();
@@ -7012,6 +7039,46 @@ EXPORT int snd_pcm_hw_params_set_rate_resample(snd_pcm_t *pcm, void *params, uns
 }
 #endif /* CPAAC_ALSA_WRITE_HOOKS */
 
+/* ---- mute keys ---- */
+/* PAUSE and PLAY from iap2bt, when the driver mutes and unmutes the car (ioniqApp#58). iap2bt knows what plays;
+ * here is what only the receiver knows. PLAY only takes back a PAUSE of the same session, and not when the car
+ * has taken the sound since (its radio would stop) or while the microphone is open (Siri, a call).
+ * Returns NULL when the key was sent, otherwise why not. */
+static const char *media_key(int play)
+{
+	static struct { int held; unsigned session, takes; double ms; } paused;	/* only cp_ctrl_thread */
+	if (disabled()) return "off";
+	pthread_mutex_lock(&g_sess_mu);
+	unsigned no = g_session_no;
+	pthread_mutex_unlock(&g_sess_mu);
+	unsigned takes = __atomic_load_n(&g_audio_takes, __ATOMIC_ACQUIRE);
+	int64_t mic = __atomic_load_n(&g_mic_ms, __ATOMIC_ACQUIRE);
+	if (play) {
+		int held = paused.held;
+		paused.held = 0;
+		if (!held || paused.session != no) return "nothing paused in this session";
+		if (paused.takes != takes) return "the car has taken the sound since";
+	} else if (!__atomic_load_n(&g_hid_has_pause, __ATOMIC_ACQUIRE)) {
+		return "the phone has no Pause key from this connection - connect it again";
+	}
+	if (mic > 0 && mono_ms() - (double)mic < 1500.0) return "the microphone is open";
+	int32_t hp = -1, hr = -1;
+	int h = send_hid_tap(NULL, play ? 0x01 : 0x20, &hp, &hr);
+	L("mute: %s (hid=%d press=%d rel=%d)", play ? "Play" : "Pause", h, (int)hp, (int)hr);
+	if (h <= 0) return "no wireless CarPlay session";
+	if (hp != 0) return "the key was refused";
+	if (!play) {
+		/* the same pause pressed once more (iap2bt, after 2 s): what the car took in between still counts */
+		if (!paused.held || paused.session != no || mono_ms() - paused.ms > 4000.0) paused.takes = takes;
+		paused.held = 1;
+		paused.session = no;
+		paused.ms = mono_ms();
+	}
+	return NULL;
+}
+
+/* ---- end of mute keys ---- */
+
 /* ---- Vehicle Light/Dark GUI Theme Sync (#27, #166) ---- */
 EXPORT int32_t _Z31CarPlayAppFrameworkSetNightModeP26CarPlayAppFrameworkPrivatei(void *priv, int is_night)
 {
@@ -7129,6 +7196,11 @@ static void *cp_ctrl_thread(void *arg)
 		    (cmd[10] == '\0' || cmd[10] == '\n' || cmd[10] == '\r')) {
 			(void)cpaac_teardown_wireless_session();
 			(void)send(cfd, "OK\n", 3, MSG_NOSIGNAL);
+		} else if (strcmp(cmd, "PAUSE\n") == 0 || strcmp(cmd, "PLAY\n") == 0) {
+			const char *why = media_key(cmd[1] == 'L');
+			char ans[96];
+			int n = snprintf(ans, sizeof ans, "%s%s\n", why ? "NO " : "OK", why ? why : "");
+			(void)send(cfd, ans, (size_t)n, MSG_NOSIGNAL);
 		} else {
 			(void)send(cfd, "ERR\n", 4, MSG_NOSIGNAL);
 		}
