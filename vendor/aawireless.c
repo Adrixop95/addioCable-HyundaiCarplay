@@ -47,6 +47,7 @@
 #define AAW_RX_SEQ_FILE CPAAC_RUNDIR "/aa.rx_seq"
 #define AAW_HANDOVER_FILE    CPAAC_RUNDIR "/aa.handover"
 #define AAW_NO_AUTOFG_FLAG   CPAAC_RUNDIR "/aa.no_autofg"
+#define AAW_NOSPLIT_RECONN_FLAG CPAAC_RUNDIR "/aa.nosplit_reconn"
 #define AAW_NO_EV_FLAG       CPAAC_RUNDIR "/aa.no_ev"
 #define AAW_PDK15_FLAG       CPAAC_RUNDIR "/aa.pdk15"
 #define AAW_EV_DISABLED_FILE CPAAC_RUNDIR "/aa.ev_disabled"
@@ -106,6 +107,7 @@ static int g_aaw_want_capture = 0;
 static int g_aaw_hooks_active = 0;
 static int g_aa_ev_exe_ok = 0;
 static int g_aa_ev_active_fast = 0;
+static int g_aa_sdr_has_1080p = -1;
 static int g_aa_tcp_fd = -1;
 static uint64_t g_aa_tcp_accept_gen = 0;
 static uint64_t g_aa_tcp_accept_ms = 0;
@@ -1066,6 +1068,7 @@ static void teardown_pty(const AawSyms *syms, void *aa_main,
 	if (pty_path_cap > 0) pty_path[0] = '\0';
 	*was_established = 0;
 	*handover_deadline_ms = 0.0;
+	__atomic_store_n(&g_aa_sdr_has_1080p, -1, __ATOMIC_RELEASE);
 	pty_to_bt->off = pty_to_bt->len = 0;
 	bt_to_pty->off = bt_to_pty->len = 0;
 	unlink(AAW_ACTIVE_FILE);
@@ -3525,6 +3528,120 @@ static int aaw_rewrite_sdr(const uint8_t *in_proto, size_t in_len,
 }
 /* ---- end of Issue #148 DPI + unified SDR rewriter ---- */
 
+/* ---- Issue #149: Wireless Android Auto cold-boot & live Split-Screen sync ----
+ * On Gen5W_L (260128/260820), AppProjection starts with CCommonData::m_bAndroidAutoSS (+0xb5) = 0
+ * and calls CAAPCtrlBase::initProjection() (0x8cf20) before Standby completes, so VideoSink
+ * advertises 1920x1080 (codec_resolution == 3) in ServiceDiscoveryResponse on the first session
+ * even when APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS == "1" in PCL. Worse, onStandbyStatus(11)
+ * (0x8c6e0) never re-calls initProjection(), whereas CAAPCtrlBase::procConnectivity(false)
+ * (0x8ed60 -> 0x8eb8b) unconditionally reads APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS via
+ * pclKeyReadData(0, ..., 0, 0) and calls initProjection() so the next session omits 1920x1080
+ * and renders Hyundai's right-hand split-screen pane.
+ * Zero AppProjection internal offsets: detect active SDR 1080p directly on the wire (0x00 0x06),
+ * compare with pclKeyReadData, and bounce Wireless AA cleanly once per mismatched setting. */
+static int aaw_sdr_scan_has_1080p(const uint8_t *in_proto, size_t in_len)
+{
+	if (!in_proto || in_len == 0) return -1;
+	size_t pos = 0;
+	PbField f;
+	int rc;
+	int saw_vc = 0;
+	int has_1080p = 0;
+
+	while ((rc = pb_next(in_proto, in_len, &pos, &f)) > 0) {
+		if (f.field != 1 || f.wt != 2) continue;
+		size_t spos = 0;
+		PbField sf;
+		int src;
+		while ((src = pb_next(f.bytes, f.blen, &spos, &sf)) > 0) {
+			if (sf.field != 3 || sf.wt != 2) continue;
+			size_t mpos = 0;
+			PbField mf;
+			int mrc;
+			while ((mrc = pb_next(sf.bytes, sf.blen, &mpos, &mf)) > 0) {
+				if (mf.field != 4 || mf.wt != 2) continue;
+				saw_vc = 1;
+				size_t vpos = 0;
+				PbField vf;
+				int vrc;
+				while ((vrc = pb_next(mf.bytes, mf.blen, &vpos, &vf)) > 0) {
+					if (vf.field == 1 && vf.wt == 0 && vf.varint == 3u) {
+						has_1080p = 1;
+					}
+				}
+				if (vrc < 0) return -1;
+			}
+			if (mrc < 0) return -1;
+		}
+		if (src < 0) return -1;
+	}
+	if (rc < 0 || !saw_vc) return -1;
+	return has_1080p ? 1 : 0;
+}
+
+static int aaw_split_mismatch_should_bounce(int sdr_has_1080p, int want_split,
+					    int *last_want_split, int *bounced_for)
+{
+	if (sdr_has_1080p < 0 || (want_split != 0 && want_split != 1)) return 0;
+
+	int prev_want = last_want_split ? *last_want_split : -1;
+	if (last_want_split) *last_want_split = want_split;
+
+	if ((want_split == 1 && sdr_has_1080p == 0) ||
+	    (want_split == 0 && sdr_has_1080p == 1)) {
+		if (bounced_for) *bounced_for = -1;
+		return 0;
+	}
+
+	/* Cold boot #149 or live toggle OFF -> ON: SDR still advertises 1920x1080 while PCL wants split.
+	 * Live toggle ON -> OFF: require prev_want == 1 so non-wide 8" displays (which never advertise
+	 * 1080p) never trigger a false-positive bounce on cold boot with split disabled. */
+	int mismatch = (want_split == 1 && sdr_has_1080p == 1) ||
+		       (want_split == 0 && sdr_has_1080p == 0 && prev_want == 1);
+	if (!mismatch) return 0;
+
+	if (bounced_for && *bounced_for == want_split) return 0;
+	if (bounced_for) *bounced_for = want_split;
+	return 1;
+}
+/* ---- end of Issue #149 AA Split-Screen sync ---- */
+
+typedef int (*AawPclKeyReadDataFn)(unsigned int ldbid, const char *resource_id,
+				   unsigned int user_no, unsigned int seat_no,
+				   unsigned char *buffer, unsigned int buffer_size);
+
+/* Read Hyundai Settings "Use Split Screen on Android Auto" from Persistence Client Library
+ * (same ldbid=0, user_no=0, seat_no=0 call & ASCII toInt() decode AppProjection uses at
+ * 0x8ed60 -> 0x60950..0x60bbb). Returns: 1 = Split-Screen ON, 0 = OFF, -1 = unavailable. */
+static int pcl_aa_split_wanted(void)
+{
+	static pthread_mutex_t pcl_mu = PTHREAD_MUTEX_INITIALIZER;
+	static int pcl_resolved = 0;
+	static AawPclKeyReadDataFn pcl_read = NULL;
+	unsigned char buf[64];
+	int rc;
+
+	pthread_mutex_lock(&pcl_mu);
+	if (!pcl_resolved) {
+		pcl_read = (AawPclKeyReadDataFn)dlsym(RTLD_DEFAULT, "pclKeyReadData");
+		pcl_resolved = 1;
+	}
+	if (!pcl_read) {
+		pthread_mutex_unlock(&pcl_mu);
+		return -1;
+	}
+	memset(buf, 0, sizeof(buf));
+	rc = pcl_read(0, "APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS", 0, 0, buf, (unsigned int)(sizeof(buf) - 1));
+	pthread_mutex_unlock(&pcl_mu);
+	if (rc <= 0) return -1;
+	buf[sizeof(buf) - 1] = '\0';
+	const char *p = (const char *)buf;
+	while (*p == ' ' || *p == '\t') p++;
+	if (p[0] == '1' && (p[1] == '\0' || p[1] == '\r' || p[1] == '\n' || p[1] == ' ')) return 1;
+	if (p[0] == '0' && (p[1] == '\0' || p[1] == '\r' || p[1] == '\n' || p[1] == ' ')) return 0;
+	return -1;
+}
+
 static uint8_t *aa_ev_build_batch_locked(size_t *out_len)
 {
 	*out_len = 0;
@@ -3596,6 +3713,10 @@ void _ZN13MessageRouter13queueOutgoingEhPvm(void *router, uint8_t ch, void *buf,
 	if (ch == 0 && buf != NULL && len >= 4) {
 		const uint8_t *u8 = (const uint8_t *)buf;
 		if (u8[0] == 0x00 && u8[1] == 0x06) {
+			int sdr_1080p = aaw_sdr_scan_has_1080p(u8 + 2, len - 2);
+			if (sdr_1080p >= 0) {
+				__atomic_store_n(&g_aa_sdr_has_1080p, sdr_1080p, __ATOMIC_RELEASE);
+			}
 			int do_ev = aa_ev_enabled();
 			int custom_dpi = aaw_get_custom_dpi();
 			if (!do_ev) {
@@ -4227,6 +4348,9 @@ static void *aaw_thread(void *arg)
 	double reconn_first_ms = 0.0;
 	int reconn_seen_dpi = -1;
 	char reconn_seen_tok[64] = "";
+	double last_split_chk_ms = 0.0;
+	int split_last_want = -1;
+	int split_bounced_for = -1;
 	uint64_t session_accept_gen = 0;
 	FwdBuf pty_to_bt = { {0}, 0, 0 };
 	FwdBuf bt_to_pty = { {0}, 0, 0 };
@@ -4364,7 +4488,9 @@ static void *aaw_thread(void *arg)
 					was_established = 0;
 					fg_retry_done = 0;
 					established_at_ms = 0.0;
+					last_split_chk_ms = 0.0;
 					handover_deadline_ms = 0.0;
+					__atomic_store_n(&g_aa_sdr_has_1080p, -1, __ATOMIC_RELEASE);
 					pty_to_bt.off = pty_to_bt.len = 0;
 					bt_to_pty.off = bt_to_pty.len = 0;
 					write_status_file(AAW_HANDOVER_FILE, "1\n");
@@ -4389,7 +4515,11 @@ static void *aaw_thread(void *arg)
 						continue;
 					}
 
+					if (*syms.p_aa_main) aa_main = *syms.p_aa_main;
 					if (syms.set_aa_setting) syms.set_aa_setting(aa_main, 1);
+					if (access(CPAAC_RUNDIR "/aa.no_tbt", F_OK) != 0) {
+						enable_nav_status_service(aa_main);
+					}
 					dm = get_device_manager(aa_main, syms.p_dm_cb);
 					if (dm && syms.set_wifi_svc) syms.set_wifi_svc(dm, 1);
 
@@ -4556,6 +4686,7 @@ static void *aaw_thread(void *arg)
 				was_established = 1;
 				fg_retry_done = 0;
 				established_at_ms = now_ms;
+				last_split_chk_ms = 0.0;
 				handover_deadline_ms = 0.0;
 				unlink(AAW_HANDOVER_FILE);
 				write_status_file(AAW_ACTIVE_FILE, "1\n");
@@ -4572,6 +4703,26 @@ static void *aaw_thread(void *arg)
 				    (now_ms - established_at_ms) >= 1800.0) {
 					fg_retry_done = 1;
 					request_aa_foreground_if_ready(&syms, "video-settle");
+				}
+				if (established_at_ms > 0.0 && (now_ms - established_at_ms) >= 500.0 &&
+				    (last_split_chk_ms == 0.0 || (now_ms - last_split_chk_ms) >= 2000.0)) {
+					last_split_chk_ms = now_ms;
+					int sdr_1080p = __atomic_load_n(&g_aa_sdr_has_1080p, __ATOMIC_ACQUIRE);
+					if (sdr_1080p >= 0 &&
+					    access(AAW_CPAAC_OFF_FLAG, F_OK) != 0 &&
+					    access(AAW_NOSPLIT_RECONN_FLAG, F_OK) != 0) {
+						int want_split = pcl_aa_split_wanted();
+						if (aaw_split_mismatch_should_bounce(sdr_1080p, want_split,
+										     &split_last_want, &split_bounced_for)) {
+							cpaac_log_ext("aaw-split: PCL split=%d mismatches active SDR 1080p=%d -> bouncing wireless AA to reload OEM Split-Screen",
+								      want_split, sdr_1080p);
+							close_aa_rx_seq(&rx_seq_fd);
+							(void)force_teardown_aa(&syms, aa_main, &rfcomm_fd, &pty_m, pty_path, sizeof(pty_path),
+										&was_established, &handover_deadline_ms, &pty_to_bt, &bt_to_pty);
+							pty_hup = 0;
+							continue;
+						}
+					}
 				}
 			} else if (!est && was_established) {
 				cpaac_log_ext("aaw: wireless Android Auto session ENDED - resetting PTY");
