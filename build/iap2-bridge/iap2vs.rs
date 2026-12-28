@@ -23,6 +23,7 @@
 mod bplist;
 mod climate_can;
 mod climate_cmd;
+mod drive;
 mod image_archive;
 mod opack;
 mod radio;
@@ -176,6 +177,8 @@ struct Profile {
     cmd_all: bool,
     /// the car's FM tuner in the Radio app (opt-in)
     radio: bool,
+    /// IONIQ Tools writes drive data at the moment (drive.rs)
+    drive: bool,
     precond_script: Option<String>,
     sli_script: Option<String>,
     tools_script: Option<String>,
@@ -602,6 +605,7 @@ impl Profile {
             rear_seats: climate_can::rear_seats(),
             cmd_all: allowed.allows_all(),
             radio: (ultra || apps) && Path::new(RADIO_ON).exists(),
+            drive: drive::Drive::read().is_some(),
             precond_script,
             sli_script,
             tools_script,
@@ -1157,10 +1161,15 @@ fn build_car(p: &Profile) -> VehicleState {
     if vents_on_car_page(p) {
         car = car.without_vents();
     }
-    car
+    let car = car
         .with_cluster_content(cluster.as_ref())
         .with_engines(engines)
-        .with_settings(&car_rows(p))
+        .with_settings(&car_rows(p));
+    if p.drive {
+        car.with_beta_settings(&drive::rows(p.lang.code(), !p.is_ev))
+    } else {
+        car
+    }
 }
 
 fn uptime() -> String {
@@ -1814,6 +1823,8 @@ fn run(
     let mut fm_signals: Vec<(String, usize)> = Vec::new();
 
     let mut lines_told: Vec<(&'static str, String)> = Vec::new();
+    let mut drive_told: Vec<(&'static str, String)> = Vec::new();
+    let mut drive_now: Option<drive::Drive> = None;
     let mut gauges_told = Map::new();
     let mut rear_defog_told: Option<bool> = None;
     let mut rear_defog_asked: Option<(bool, Instant)> = None;
@@ -2000,7 +2011,9 @@ fn run(
                     if session != Some(tag) {
                         // Refresh advertised profile if vs_cmd, IONIQ Tools, or late-spawning HMI
                         // processes changed vehicle detection before this new connection
-                        let detected = Profile::detect(allow_path);
+                        let mut detected = Profile::detect(allow_path);
+                        // the drive rows as the phone has just read them in /info, whatever the file says by now
+                        detected.drive = info.and_then(|(i, _)| drive::described(i)).unwrap_or(advertised_profile.drive);
                         if detected != advertised_profile {
                             climate_can::set_is_2d(detected.is_2d);
                             climate_can::set_rhd(detected.rhd);
@@ -2040,6 +2053,7 @@ fn run(
                         vol_hold_until = None;
                         vol_asked.clear();
                         lines_told.clear();
+                        drive_told.clear();
                         gauges_told.clear();
                         rear_defog_told = None;
                         rear_defog_asked = None;
@@ -2054,6 +2068,13 @@ fn run(
                         for (row, text) in frames.car_lines_lang(active_profile.lang.code()) {
                             let _ = state.set_setting(row, &json!(text));
                             lines_told.push((row, text));
+                        }
+                        if active_profile.drive {
+                            drive_now = drive::Drive::read();
+                            for (row, text) in drive_now.clone().unwrap_or_default().lines() {
+                                let _ = state.set_setting(row, &json!(text));
+                                drive_told.push((row, text));
+                            }
                         }
                         let g = frames.gauges();
                         if !g.is_empty() {
@@ -2537,6 +2558,19 @@ fn run(
                 bus_was_quiet = true;
                 let _ = frames.forget_live();
             }
+            drive_now = drive::Drive::read();
+            // The first session never ends for this program, and the next phone connection reads cpaac.vspi before
+            // it says anything here. So the file follows now; the running session keeps the rows it has.
+            if session.is_some() && drive_now.is_some() != advertised_profile.drive {
+                advertised_profile.drive = drive_now.is_some();
+                let res = info.map_or(Ok(()), |(i, _)| write_info_plist(i, &advertised_profile));
+                vs_log!(
+                    "[iap2vs] {} drive data (beta): rows {} from the next connection on{}",
+                    uptime(),
+                    if advertised_profile.drive { "there" } else { "gone" },
+                    res.err().map_or_else(String::new, |e| format!(" ({e})"))
+                );
+            }
             // Keep cpaac.vspi synced while no session is active if vs_cmd, cpaac.rhd, or scripts changed
             if session.is_none() {
                 let detected = Profile::detect(allow_path);
@@ -2658,6 +2692,16 @@ fn run(
                     answers.extend(state.set_setting(row, &json!(text)));
                     lines_told.retain(|(r, _)| *r != row);
                     lines_told.push((row, text));
+                }
+            }
+            // Drive data: read with the housekeeping, so at most every 2 s; "-" once IONIQ Tools has stopped writing
+            if active_profile.drive {
+                for (row, text) in drive_now.clone().unwrap_or_default().lines() {
+                    if !drive_told.contains(&(row, text.clone())) {
+                        answers.extend(state.set_setting(row, &json!(text)));
+                        drive_told.retain(|(r, _)| *r != row);
+                        drive_told.push((row, text));
+                    }
                 }
             }
             let g = frames.gauges();
@@ -3067,6 +3111,7 @@ mod tests {
             rear_seats: [0, 0],
             cmd_all: true,
             radio: false,
+            drive: false,
             precond_script: Some("/rw_data/ioniqapp/bin/ioniq-precond.sh".into()),
             sli_script: Some("/rw_data/ioniqapp/bin/ioniq-sli.sh".into()),
             tools_script: Some("/rw_data/ioniqapp/bin/ioniq-starkey.sh".into()),
@@ -3208,6 +3253,7 @@ mod tests {
             rear_seats: [0, 0],
             cmd_all: true,
             radio: false,
+            drive: false,
             precond_script: None,
             sli_script: None,
             tools_script: None,
@@ -3304,6 +3350,7 @@ mod tests {
                 rear_seats: [0, 0],
                 cmd_all: true,
                 radio: false,
+                drive: false,
                 precond_script: None,
                 sli_script: None,
                 tools_script: None,
@@ -3358,6 +3405,7 @@ mod tests {
                 rear_seats: [0, 0],
                 cmd_all: false,
                 radio: false,
+                drive: false,
                 precond_script: None,
                 sli_script: None,
                 tools_script: None,
@@ -3496,6 +3544,7 @@ mod tests {
             rear_seats: [0, 0],
             cmd_all: true,
             radio: false,
+            drive: false,
             precond_script: Some("p".into()),
             sli_script: Some("s".into()),
             tools_script: Some("t".into()),
@@ -3504,6 +3553,89 @@ mod tests {
 
     fn names(p: &Profile) -> String {
         format!("{:?}", build_car(p).info_entry().1)
+    }
+
+    #[test]
+    fn drive_data_rows_come_and_go_without_moving_anything() {
+        climate_can::with_2d_for_test(true, || {
+            let prev = climate_can::seats();
+            for (seats, is_ev, full) in [([0, 0], false, false), ([6, 6], false, true), ([6, 6], true, false)] {
+                climate_can::set_seats(seats);
+                for style in 0..3 {
+                    for lang in ["en", "de", "fr", "it", "sv", "tr", "pl", "es", "sk"] {
+                        let off = Profile {
+                            is_2d: true,
+                            is_ev,
+                            seats,
+                            rear_seats: [0, 0],
+                            ultra: style == 2,
+                            apps: style == 1,
+                            lang: Lang::parse(lang).unwrap(),
+                            precond_script: None,
+                            ..full_profile()
+                        };
+                        let on = Profile { drive: true, ..off.clone() };
+                        let ids = |p: &Profile| {
+                            let v = build_car(p).info_entry().1;
+                            let mut out = Vec::new();
+                            all_iids(&v, &mut out);
+                            out
+                        };
+                        let (without, with) = (ids(&off), ids(&on));
+                        let mut unique = with.clone();
+                        unique.sort_unstable();
+                        unique.dedup();
+                        assert_eq!(unique.len(), with.len(), "an id twice");
+                        // what was there stays, in the same order
+                        let new: Vec<i64> = with.iter().copied().filter(|i| !without.contains(i)).collect();
+                        assert!(with.iter().filter(|i| !new.contains(i)).eq(&without));
+                        assert!(new.iter().all(|i| (1281..1536).contains(i)), "{new:?}");
+
+                        let rows = drive::rows(lang, !is_ev);
+                        // the page of a car with everything has no room for the last row
+                        let ultra_full = full && style > 0;
+                        let shown = if ultra_full { rows.len() - 1 } else { rows.len() };
+                        assert_eq!(new.len(), 4 + 8 * shown, "{lang} style {style} seats {seats:?} ev {is_ev}");
+                        let mut car = build_car(&on);
+                        let _ = car.restore_followed(&with);
+                        for r in &rows[..shown] {
+                            assert!(!car.set_setting(&r.id, &json!("1")).is_empty(), "{}", r.id);
+                            assert!(car.set_setting(&r.id, &json!("1")).is_empty(), "no news, no message");
+                        }
+                        assert!(build_car(&off).set_setting("drive_sprint", &json!("1")).is_empty());
+                        assert!(rows.iter().all(|r| r.section.to_lowercase().contains("b")), "marked as beta");
+                        // the mark that says what the phone was told
+                        let dir = std::env::temp_dir().join(format!("iap2vs-vspi-{}", std::process::id()));
+                        let f = dir.to_str().unwrap();
+                        assert_eq!(drive::described(f), None);
+                        for (p, there) in [(&on, true), (&off, false)] {
+                            std::fs::write(f, bplist::encode(&build_car(p).info_entry().1)).unwrap();
+                            assert_eq!(drive::described(f), Some(there));
+                        }
+                        std::fs::remove_file(f).unwrap();
+                    }
+                }
+            }
+            climate_can::set_seats(prev);
+        });
+    }
+
+    /// Every id of accessories, services and characteristics in the description, in its order
+    fn all_iids(v: &bplist::Value, out: &mut Vec<i64>) {
+        match v {
+            bplist::Value::Dict(d) => {
+                for (k, v) in d {
+                    if k == "iid"
+                        && let bplist::Value::Int(i) = v
+                    {
+                        out.push(*i as i64);
+                    }
+                    all_iids(v, out);
+                }
+            }
+            bplist::Value::Array(a) => a.iter().for_each(|v| all_iids(v, out)),
+            _ => {}
+        }
     }
 
     #[test]

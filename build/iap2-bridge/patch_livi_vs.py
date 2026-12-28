@@ -189,6 +189,27 @@ const BUTTON_ROW: i64 = 0x1600_0002;
 const BUTTON_READY: i64 = 0;
 pub(super) const BUTTON_PRESSED: i64 = 1;
 
+fn row_service(iid: i64, r: &SettingRow, order: i64) -> Service {
+    let (kind, value) = match &r.kind {
+        RowKind::Line(text) => (LINE_ROW, car(iid + 3, 0x3000_0017, "settingValue", Format::String, Value::str(text))),
+        RowKind::Switch(on) => (SWITCH_ROW, shared(iid + 3, 0x3000_0002, "on", Format::Bool, Value::Bool(*on))),
+        RowKind::Button => (BUTTON_ROW, shared(iid + 3, 0x3600_0010, "buttonAction", Format::Uint8, Value::Int(BUTTON_READY)).up_to(1)),
+    };
+    Service {
+        iid,
+        kind,
+        characteristics: vec![
+            car(iid + 1, 0x3000_0019, "settingIdentifier", Format::String, Value::str(&r.id)).fixed(),
+            car(iid + 2, 0x3000_0001, "settingLabel", Format::String, Value::str(&r.label)).fixed(),
+            value,
+            car(iid + 4, 0x3600_0006, "settingsCategory", Format::Uint8, Value::Int(0)).up_to(15).fixed(),
+            car(iid + 5, 0x3000_005E, "settingSymbol", Format::String, Value::str(&r.symbol)).fixed(),
+            car(iid + 6, 0x3000_0003, "settingSortOrder", Format::Uint8, Value::Int(order.min(100))).up_to(100).fixed(),
+            car(iid + 7, 0x3600_0028, "settingSection", Format::String, Value::str(&r.section)).fixed(),
+        ],
+    }
+}
+
 pub(super) fn page(rows: &[SettingRow]) -> (Accessory, Vec<(i64, SettingRow)>) {
     let mut sections: Vec<&str> = Vec::new();
     for r in rows {
@@ -212,29 +233,41 @@ pub(super) fn page(rows: &[SettingRow]) -> (Accessory, Vec<(i64, SettingRow)>) {
     let mut order: Vec<i64> = vec![0; sections.len()];
     for r in rows.iter().take(ROWS_MAX.saturating_sub(sections.len())) {
         let at = sections.iter().position(|s| *s == r.section).unwrap_or(0);
-        let (kind, value) = match &r.kind {
-            RowKind::Line(text) => (LINE_ROW, car(iid + 3, 0x3000_0017, "settingValue", Format::String, Value::str(text))),
-            RowKind::Switch(on) => (SWITCH_ROW, shared(iid + 3, 0x3000_0002, "on", Format::Bool, Value::Bool(*on))),
-            RowKind::Button => (BUTTON_ROW, shared(iid + 3, 0x3600_0010, "buttonAction", Format::Uint8, Value::Int(BUTTON_READY)).up_to(1)),
-        };
-        services.push(Service {
-            iid,
-            kind,
-            characteristics: vec![
-                car(iid + 1, 0x3000_0019, "settingIdentifier", Format::String, Value::str(&r.id)).fixed(),
-                car(iid + 2, 0x3000_0001, "settingLabel", Format::String, Value::str(&r.label)).fixed(),
-                value,
-                car(iid + 4, 0x3600_0006, "settingsCategory", Format::Uint8, Value::Int(0)).up_to(15).fixed(),
-                car(iid + 5, 0x3000_005E, "settingSymbol", Format::String, Value::str(&r.symbol)).fixed(),
-                car(iid + 6, 0x3000_0003, "settingSortOrder", Format::Uint8, Value::Int(order[at].min(100))).up_to(100).fixed(),
-                car(iid + 7, 0x3600_0028, "settingSection", Format::String, Value::str(&r.section)).fixed(),
-            ],
-        });
+        services.push(row_service(iid, r, order[at]));
         values.push((iid + 3, r.clone()));
         order[at] += 1;
         iid += 8;
     }
     (Accessory { name: "automaker settings", iid: AUTOMAKER_SETTINGS, kind: 0x0500_0001, services }, values)
+}
+
+/// Rows of one section that come and go (drive.rs), in ids page() leaves free: LIVI's own lines stood at
+/// 1281..=1300, and 1528..=1535 is the last place before the next accessory. So the other rows keep their
+/// ids. A fifth row needs a place page() did not use.
+const BETA_SECTION: i64 = 1284;
+const BETA_ROWS: [i64; 4] = [1288, 1296, 1304, 1528];
+pub(super) fn beta_rows(page: &Accessory, rows: &[SettingRow]) -> (Vec<Service>, Vec<(i64, SettingRow)>) {
+    let sections = page.services.iter().filter(|s| s.kind == 0x1600_0020).count() as i64;
+    let used = page.services.len();
+    let fifth = (used < ROWS_MAX).then_some(ROWS_FROM + 8 * used as i64);
+    let (mut services, mut values) = (Vec::new(), Vec::new());
+    let Some(name) = rows.first().map(|r| r.section.as_str()) else {
+        return (services, values);
+    };
+    services.push(Service {
+        iid: BETA_SECTION,
+        kind: 0x1600_0020,
+        characteristics: vec![
+            car(BETA_SECTION + 1, 0x3000_0019, "sectionIdentifier", Format::String, Value::str(name)).fixed(),
+            car(BETA_SECTION + 2, 0x3000_0003, "sectionSortOrder", Format::Uint8, Value::Int(sections)).up_to(100).fixed(),
+            car(BETA_SECTION + 3, 0x3600_0004, "sectionName", Format::String, Value::str(name)).fixed(),
+        ],
+    });
+    for (n, (r, iid)) in rows.iter().zip(BETA_ROWS.into_iter().chain(fifth)).enumerate() {
+        services.push(row_service(iid, r, n as i64));
+        values.push((iid + 3, r.clone()));
+    }
+    (services, values)
 }
 """
     settings_rs.write_text(settings_rs.read_text(encoding="utf-8") + settings_ext, encoding="utf-8")
@@ -310,6 +343,21 @@ pub const CLIMATE_KEYS: [(&str, i64); 22] = [""",
         self.values.extend(initial_values(&accessory));
         self.accessories.splice(at..=at, accessory);
         self.rows = values;
+        self
+    }
+
+    /// After with_settings: one more section, without a change to anything else
+    pub fn with_beta_settings(mut self, rows: &[SettingRow]) -> Self {
+        let Some(at) = self.accessories.iter().position(|a| a.iid == AUTOMAKER_SETTINGS) else {
+            return self;
+        };
+        let (services, values) = beta_rows(&self.accessories[at], rows);
+        let mut accessory = self.accessories.remove(at);
+        accessory.services.extend(services);
+        let accessory = vec![accessory];
+        self.values.extend(initial_values(&accessory));
+        self.accessories.splice(at..at, accessory);
+        self.rows.extend(values);
         self
     }
 
