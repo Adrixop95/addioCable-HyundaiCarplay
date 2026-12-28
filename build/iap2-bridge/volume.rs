@@ -47,15 +47,27 @@ pub fn levels(list: &[u8]) -> Map<String, Value> {
     m
 }
 
+/// Whether `step` has to be sent: the car shows something else, or something else was asked for just now
+/// (`asked`) and the car's list does not have it yet.
+pub fn differs(kind: u16, step: u8, now: u8, asked: &[(u16, u8)]) -> bool {
+    step != now || asked.iter().any(|&(k, s)| k == kind && s != step)
+}
+
+/// Keep the last step asked for, for each source.
+pub fn remember(asked: &mut Vec<(u16, u8)>, kind: u16, step: u8) {
+    asked.retain(|(k, _)| *k != kind);
+    asked.push((kind, step));
+}
+
 /// Map a phone volume write (`0.0..=1.0`) to `(source, step)`, or `None` if unchanged / invalid.
-pub fn wanted(name: &str, level: f64, list: &[u8], cap: u8) -> Option<(u16, u8)> {
+pub fn wanted(name: &str, level: f64, list: &[u8], cap: u8, asked: &[(u16, u8)]) -> Option<(u16, u8)> {
     let (_, at, kind) = KINDS.into_iter().find(|(n, ..)| *n == name)?;
     let now = *list.get(at).filter(|_| list.len() >= LIST_LEN)?;
     if now > STEPS || !level.is_finite() {
         return None;
     }
     let step = ((level.clamp(0.0, 1.0) * f64::from(STEPS)).round() as u8).min(cap.min(STEPS).max(now));
-    (step != now).then_some((kind, step))
+    differs(kind, step, now, asked).then_some((kind, step))
 }
 
 /// Parse the D-Bus reply body of `GetListMainSourceSoundVolume` -> `(i16, Vec<u8>)` (signature `nay`).
@@ -588,6 +600,29 @@ pub fn watch(_on_list: impl Fn(Vec<u8>) + Send + 'static, _set_rx: Receiver<(u16
 mod tests {
     use super::*;
 
+    #[test]
+    fn back_to_the_old_level_before_the_car_answers() {
+        let mut list = vec![0u8; LIST_LEN];
+        list[28] = 10;
+        let at = |step: u8| f64::from(step) / f64::from(STEPS);
+        let mut asked = Vec::new();
+        // up to 20 and back to 10, the car's list still says 10
+        for step in [20, 10] {
+            let (kind, sent) = wanted("audioVolume", at(step), &list, 35, &asked).expect("must be sent");
+            assert_eq!(sent, step);
+            remember(&mut asked, kind, sent);
+        }
+        assert_eq!(wanted("audioVolume", at(10), &list, 35, &asked), None, "already asked for");
+        // another source, and the knob in the car meanwhile
+        assert_eq!(wanted("navVolume", 0.0, &list, 35, &asked), None);
+        list[28] = 14;
+        assert_eq!(wanted("audioVolume", at(10), &list, 35, &asked), Some((144, 10)));
+        // mute and at once unmute
+        list[28] = 10;
+        remember(&mut asked, 144, 0);
+        assert!(differs(144, 10, 10, &asked) && !differs(144, 10, 10, &[]));
+    }
+
     fn sample_car_volumes() -> Vec<u8> {
         "0f 0f 25 1b 1e 00 25 1e 25 1b 0f 0f 0f 00 00 00 0f 0f 1b 00 00 00 00 0a 00 04 0a 00 04 04 00 00 00 03 15 02 0f 00 00 04 04 0a 04 04 04 04 00 00 0f 04 25 1b 1b 04 02 0f 1b"
             .split_whitespace()
@@ -617,17 +652,17 @@ mod tests {
     #[test]
     fn wanted_respects_safety_cap_and_existing_louder_step() {
         let list = sample_car_volumes();
-        assert_eq!(wanted("audioVolume", 1.0 / 3.0, &list, 35), Some((144, 15)));
-        assert_eq!(wanted("volume", 0.0, &list, 35), Some((144, 0)));
-        assert_eq!(wanted("audioVolume", 4.0 / 45.0, &list, 35), None);
+        assert_eq!(wanted("audioVolume", 1.0 / 3.0, &list, 35, &[]), Some((144, 15)));
+        assert_eq!(wanted("volume", 0.0, &list, 35, &[]), Some((144, 0)));
+        assert_eq!(wanted("audioVolume", 4.0 / 45.0, &list, 35, &[]), None);
         // Capped at 35/45 when dragging to 100%
-        assert_eq!(wanted("navVolume", 1.0, &list, 35), Some((309, 35)));
+        assert_eq!(wanted("navVolume", 1.0, &list, 35, &[]), Some((309, 35)));
         // Call volume is already 37 (> 35): 100% leaves it alone, 50% turns it down to 23
-        assert_eq!(wanted("callVolume", 1.0, &list, 35), None);
-        assert_eq!(wanted("callVolume", 0.5, &list, 35), Some((306, 23)));
-        assert_eq!(wanted("voiceAssistantVolume", 0.4, &list, 35), Some((308, 18)));
-        assert_eq!(wanted("unknown", 1.0, &list, 35), None);
-        assert_eq!(wanted("audioVolume", f64::NAN, &list, 35), None);
+        assert_eq!(wanted("callVolume", 1.0, &list, 35, &[]), None);
+        assert_eq!(wanted("callVolume", 0.5, &list, 35, &[]), Some((306, 23)));
+        assert_eq!(wanted("voiceAssistantVolume", 0.4, &list, 35, &[]), Some((308, 18)));
+        assert_eq!(wanted("unknown", 1.0, &list, 35, &[]), None);
+        assert_eq!(wanted("audioVolume", f64::NAN, &list, 35, &[]), None);
     }
 
     #[test]
