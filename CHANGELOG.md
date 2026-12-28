@@ -4,6 +4,50 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.81 — 2026-12-28 — Built-in `AppNavi` Crash Fix, Instant Preconditioning Stop on Route Cancel + Configurable Min SoC, 10 Reliability/Climate/Wi-Fi Fixes & Bundled `IONIQ Tools v2.8.49` (#140, #146, #150–#159)
+
+- **Fixed built-in Hyundai/Kia Navigation (`AppNavi`) freezing & restarting when opening the `NAV` menu (`#146`, bundled `IONIQ Tools v2.8.48` / `v2.8.49`):**
+  - Eliminated an OpenSSL symbol collision inside `AppNavi` triggered 2 seconds after opening the `NAV` menu (where the top status bar becomes visible), making built-in Navigation, favorite destinations, and Dual Navigation rock-solid.
+- **Instant Auto-Preconditioning Stop on Route Cancel + Configurable Minimum Battery SoC (`15%`–`30%`, `#140`):**
+  - Canceling navigation to a fast charger in **Google Maps (Android Auto)** or **Apple Maps (CarPlay)** now stops automatic battery preconditioning (and clears cluster Turn-by-Turn arrows) immediately instead of staying latched, while keeping the 30-second grace window during mid-route recalculations.
+  - EV owners can also choose their car's exact lower SoC threshold (**`15%`**, **`17%`** for newer E-GMP BMS firmware, **`20%`** default, **`25%`**, **`30%`**) directly in **`IONIQ Control -> Vehicle & Controls`** or via USB marker `aa-precond-soc-<10..50>`.
+- **Physical Button, Screen & Reconnect Polish (`#150`, `#153`, `#154`, `#158`):**
+  - Remapped physical keys pass straight through to the car during early boot or if the button watcher isn't listening (`#150`).
+  - Queued CarPlay sub-page requests never steal the screen from Radio or reversing cameras (`#153`).
+  - Fast CarPlay reconnects aren't disrupted by the previous session's teardown (`#154`).
+  - After a mid-drive wireless drop with two phones in the car, the phone that owned the active session gets 15-second reconnect priority (`#158`).
+- **Wi-Fi Hotspot Recovery, CarPlay Climate/Volume & USB/Privacy Hardening (`#151`, `#152`, `#155`, `#156`, `#157`, `#159`):**
+  - Returning from a failed home Wi-Fi join restarts `iap2bt` and `hudshim` automatically (`#151`); a one-off 2.4 GHz fallback retries 5 GHz on the next two boots (`#159`).
+  - CarPlay Climate `MAX A/C` can be canceled mid-ramp (`#156`), and rapid volume pull-backs / unmutes are never swallowed (`#157`).
+  - USB setting markers can be combined with `deploy` on the same stick (`#152`), and diagnostic log collection masks AT call lists and all CarPlay IE formats (`#155`).
+- **Bundled [`IONIQ Tools v2.8.49`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.49) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Includes `PRs #85`–`#92`: remembers CarPlay presses during boot/reversing, works from any screen when mapped to `IONIQ Control`, accurate live UI/save/boot-fuse status, call-list log masking, `AppNavi` Statusbar safety, and Minimum SoC selector.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/aawireless.c`, `third_party/ioniq5-mods/iap2-bridge/src/{hud.rs,precond.rs,main.rs}` (`647207a`):
+  - Handles proto3 / Gearhead empty 0-byte `0x8003` (`NavigationStatus` default `0 = UNAVAILABLE`, rejected by stock proto2 `NavigationStatus::ParseFromArray` in `libreceiver-lib.so` `0xe5590`/`0x1876b0`) by emitting `"S\t0\n"` directly in `NavigationStatusEndpoint::routeMessage`, and emits `"S\t0\n"` from `teardown_pty()` on wireless `:5288` disconnect.
+  - Adds `Hud::is_guiding()` (active + fresh `<= AA_STALE`/`STALE`), gates `Hud::next_charger()` on it, checks `stale_limit` in `Hud::tick()` before `onboard_tbt` early-return, and passes `route_active` into `Precond::poll()` / `Precond::step()` so explicit cancel/disconnect stops immediately via `ioniq-precond.sh stop maps` (resetting to `State::Idle`) while active rerouting preserves the 30 s `GONE` grace window.
+- `third_party/ioniq5-mods/iap2-bridge/src/precond.rs`, `usb-control/payload.sh`, `tests/install-popup.sh` (`dc5f923`):
+  - Adds `min_soc_pct()` (`10..=50`, default `20.0%`) reading `/rw_data/ioniqapp/auto_precond_min_soc` -> `/rw_data/om/aa-precond-min-soc` and USB marker `aa-precond-soc-<10..50>` (plus `flight-box` scan and `uninstall` cleanup).
+- Integrated PRs `#150`–`#159` + redaction hardening (`1bb1752`):
+  - `#150` (`43d95bf`): `libhudshim.so` checks `hwkey.fifo` write success (`O_WRONLY|O_NONBLOCK`) and passes keys to the car when no watcher is listening.
+  - `#151` (`1ac2800`): `iap2_bridge.sh` restarts `iap2bt` / `hudshim` when restoring the hotspot after a failed home Wi-Fi join.
+  - `#152` (`f636a51`): `usb-control/payload.sh` preserves combined setting markers alongside `deploy` / `flight-box`, cleans up `aa-precond` on off/uninstall.
+  - `#153` (`c2e2a58`): `vendor/cpaac.c` drops queued `cpaac.requi` page requests when the driver switches to another non-passing screen and pauses over camera/standby screens.
+  - `#154` (`03c6886`): `vendor/cpaac.c` scopes `end_tracked_session` pairing/display/backoff teardown to the ended session (`g_setup_pairing` + `forget_setup`).
+  - `#155` (`4d3f6d6` + `1bb1752`): redacts AT call-list replies (`+CLCC`/`+CCWA`/`+CNUM`/`+COLP`), all 1-arg and 2-arg `add_ie`/`del_ie` CarPlay IE formats, and routes `probe-wifi.sh` + `capture-cluster.sh` through `collect_logs.sh --redact-stdin` (fixing POSIX `set -e` `! grep` bypass in `tests/redact.sh`).
+  - `#156` (`7955bf0`): `build/iap2-bridge/climate_cmd.rs` cancels `maxAc` mid-ramp restoring pre-MAX state (`restoring`), ends MAX on manual climate change, and drops non-standalone pending goals on climate-off.
+  - `#157` (`097ca2a`): `build/iap2-bridge/{iap2vs.rs,volume.rs}` tracks per-source `vol_asked` across the 900 ms hold window so pull-backs and quick unmutes always emit.
+  - `#158` (`f9c647c`): `src/main.rs` grants 15 s (`BT_SESSION_PHONE_SECS`) `preferred_path` priority to the session-owning phone after a mid-drive drop.
+  - `#159` (`20ef043`): `templates/iap2_bridge.sh.in` tracks 2.4 GHz fallback via `$BOOTAP.fell24` and retries 5 GHz on the next 2 boots.
+- `third_party/ioniqapp.env`:
+  - Pins `IONIQAPP_VERSION=v2.8.49` (`2bdaf2b34920611edcb88c13cfe304ec4b6fa9f2`), bundling `IONIQ Tools v2.8.46`–`v2.8.49` (`QMLPATCH_VER=5` `iqBarSafeHost` `ImageProviderID` guard eliminating `AppNavi` OpenSSL 1.1.x vs `libssl.so.1.0.2` `+0x2cc0` `TLSv1_2_enc_data` crash, `PRs #85`–`#92`, and Auto-Preconditioning Min SoC UI).
+</details>
+
+---
+
 ## v1.2.80 — 2026-12-28 — Fix Steering-Wheel `MODE` Button, Clean `★` Favorite Interception (6×2 Home App Grid), On-Screen Auto Preconditioning Toggle & Bundled `IONIQ Tools v2.8.45` (`ioniqApp#81`, `#140`)
 
 - **Fixed Steering-Wheel `MODE` button remapping & kept Voice/Siri untouched (`ioniqApp#81`):**
