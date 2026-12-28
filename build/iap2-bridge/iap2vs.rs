@@ -1721,6 +1721,8 @@ fn run(
     let mut vol_list: Vec<u8> = Vec::new();
     let mut last_non_muted_media: u8 = 10;
     let mut vol_hold_until: Option<Instant> = None;
+    // steps sent to the car while the hold runs: its list may not have them yet
+    let mut vol_asked: Vec<(u16, u8)> = Vec::new();
 
     let mut lines_told: Vec<(&'static str, String)> = Vec::new();
     let mut gauges_told = Map::new();
@@ -1919,6 +1921,7 @@ fn run(
                         }
                         drag_quiet_until = None;
                         vol_hold_until = None;
+                        vol_asked.clear();
                         lines_told.clear();
                         gauges_told.clear();
                         rear_defog_told = None;
@@ -2276,13 +2279,14 @@ fn run(
                                     match vw {
                                         VolWrite::Level(name, level) => {
                                             if let Some((kind, step)) =
-                                                volume::wanted(name, level, &vol_list, cap)
+                                                volume::wanted(name, level, &vol_list, cap, &vol_asked)
                                             {
                                                 vs_log!(
                                                     "[iap2vs] {} volume: phone set {name}={level:.2} -> source {kind} step {step} (cap {cap})",
                                                     uptime()
                                                 );
                                                 let _ = vol_set_tx.send((kind, step));
+                                                volume::remember(&mut vol_asked, kind, step);
                                                 vol_hold_until =
                                                     Some(Instant::now() + Duration::from_millis(900));
                                             }
@@ -2293,12 +2297,13 @@ fn run(
                                             } else {
                                                 last_non_muted_media.min(cap)
                                             };
-                                            if vol_list.get(28).copied() != Some(target) {
+                                            if vol_list.get(28).is_none_or(|&now| volume::differs(144, target, now, &vol_asked)) {
                                                 vs_log!(
                                                     "[iap2vs] {} volume: phone mute={mute} -> media step {target}",
                                                     uptime()
                                                 );
                                                 let _ = vol_set_tx.send((144, target));
+                                                volume::remember(&mut vol_asked, 144, target);
                                                 vol_hold_until =
                                                     Some(Instant::now() + Duration::from_millis(900));
                                             }
@@ -2396,6 +2401,7 @@ fn run(
             }
             if vol_hold_until.is_some_and(|until| now >= until) {
                 vol_hold_until = None;
+                vol_asked.clear();
                 if !vol_list.is_empty() {
                     answers.extend(state.set_gauges(&volume::levels(&vol_list)));
                 }
