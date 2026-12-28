@@ -40,7 +40,7 @@ Check **3 things** before you start (takes 30 seconds in your car):
    - **Hyundai Inster**: Verified
    - **Kia EV6** *(Wi-Fi-equipped trims, plus non-Wi-Fi `260128` `vbtd-63` trims via [USB Wi-Fi fallback](docs/USB-WIFI.md) + USB hub)* - Verified
    - **Hyundai i30 Sedan / i30 Sedan N / Elantra (`CN7_PE` / `CN7N_PE`)**: Verified
-   - **Hyundai Tucson (`NX4` HEV, 2023 EU, `260820`)**: Verified
+   - **Hyundai Tucson (`NX4` ICE & HEV, EU, `260820`)**: Verified
    - [Experimental USB Wi-Fi fallback](docs/USB-WIFI.md) for units without built-in Wi-Fi (`vbtd-51` or `260128` `vbtd-63` + supported USB Wi-Fi adapter; test with `addioCable-USB-WiFi-Probe.zip` first).
    - *Not supported:* Android-based Gen5W and ccNC screens.
 2. **Software version ends in `260128` or `260820`:**
@@ -58,8 +58,8 @@ See [docs/SUPPORTED.md](docs/SUPPORTED.md) for the full compatibility table.
 
 | Feature | Status | Notes |
 |---|:---:|---|
-| **Wireless Apple CarPlay** | **Working** | Connects automatically when you start the car (verified on IONIQ 6, IONIQ 5, Inster, Kia EV6, EU Elantra `CN7_PE`, AU i30 Sedan N `CN7N_PE` & EU Tucson `NX4` HEV) |
-| **Wireless Android Auto** | **Working (new)** | 5 GHz Wi-Fi & 60 FPS video; choose CarPlay, Android Auto, or **Both** during setup (verified on IONIQ 5, Kia EV6 & AU i30 Sedan N `CN7N_PE`) |
+| **Wireless Apple CarPlay** | **Working** | Connects automatically when you start the car (verified on IONIQ 6, IONIQ 5, Inster, Kia EV6, EU Elantra `CN7_PE`, AU i30 Sedan N `CN7N_PE` & EU Tucson `NX4` ICE/HEV) |
+| **Wireless Android Auto** | **Working (new)** | 5 GHz Wi-Fi & 60 FPS video; choose CarPlay, Android Auto, or **Both** during setup (verified on IONIQ 5, Kia EV6, AU i30 Sedan N `CN7N_PE` & EU Tucson `NX4`) |
 | **Switching between multiple phones** | **Working** | Tap the projection icon next to any paired phone in **Settings -> Device Connections -> Phone Connection** |
 | **Music & audio quality** | **Working** | Glitch-free AAC-LC 48 kHz media, 48 kHz stereo Siri / Nav TTS / AltAudio prompts, and phone calls |
 | **Dashboard & HUD turn-by-turn directions** | **Working** | **CarPlay** (Apple Maps & Google Maps; iOS Waze does not send TBT) and **Android Auto** (Google Maps & Waze), in **km/m** or **miles/yards** |
@@ -444,7 +444,7 @@ scripts/make-release.sh
 
 | | |
 |---|---|
-| **Vehicles** | **Hyundai IONIQ 6** (verified), **Hyundai IONIQ 5** (verified), **Hyundai Inster** (verified), **Kia EV6** (verified), **Hyundai Elantra / i30 Sedan `CN7_PE` / `CN7N_PE`** (verified), **Hyundai Tucson `NX4` HEV** (verified): Linux Gen5W_L |
+| **Vehicles** | **Hyundai IONIQ 6** (verified), **Hyundai IONIQ 5** (verified), **Hyundai Inster** (verified), **Kia EV6** (verified), **Hyundai Elantra / i30 Sedan `CN7_PE` / `CN7N_PE`** (verified), **Hyundai Tucson `NX4` ICE/HEV** (verified): Linux Gen5W_L |
 | **Firmware** | `S5W_L.001.001.260128` / `S5W_L.001.001.260820` (universal bundle) |
 | **SoC / OS** | Intel Atom A3930 · Linux 4.1 · glibc 2.25 |
 | **Wi-Fi / BT** | Broadcom BCM4359 (`bcmdhd` PCIe/SDIO, 5 GHz VHT80) · `vbtd-51` |
@@ -497,6 +497,7 @@ Built on `ioniq5-mods` by **cloudpapi**: Based on LIVI by Lasse Heitgres (https:
 - **Linux host build support & Wireless Android Auto / multi-device feedback:** **[Lucy (@GooseyTheLucy)](https://github.com/GooseyTheLucy)**
 - **First-boot `dhcp_up` / `write_conf` ordering diagnosis & EU 2024 Hyundai Elantra (`CN7_PE`, `260820`) verification:** **[@Adrixop95](https://github.com/Adrixop95)**
 - **EU 2023 Hyundai Tucson (`NX4` HEV, `260820`) Wireless CarPlay & cluster TBT verification:** **[@brightsider](https://github.com/brightsider)**
+- **EU Hyundai Tucson (`NX4` ICE, `260820`, `NX4AS.S5BLC.ARU`, `ERIS 1.0.1`) Wireless CarPlay, Wireless Android Auto, cluster TBT & IONIQ Tools verification:** **[@niz93](https://github.com/niz93)**
 - **EU MY22 Hyundai IONIQ 5 (`NE` AWD Long Range, `260820`) Wireless CarPlay, CarPlay Ultra, Windscreen HUD + cluster TBT & Apple Maps EV routing verification:** **[@sbabaff](https://github.com/sbabaff)**
 
 See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Proprietary Hyundai/LG binaries, Wi-Fi passwords (`AP.txt`), and unit logs are strictly excluded and never committed.
