@@ -1582,6 +1582,8 @@ start_vs(){
     else
       rm -f "$R/cpaac.ultra" "$R/cpaac.apps"
     fi
+    # the Radio app is in the description of the car: on/off starts iap2vs again, read-only/full does not
+    [ "$_want_style" != classic ] && [ -f "$OM/iap2/vs_radio" ] && _want_style="$_want_style+radio"
     if vs_info "$R/cpaac.vspi.tmp" && [ -s "$R/cpaac.vspi.tmp" ]; then
       chmod 644 "$R/cpaac.vspi.tmp" 2>/dev/null; chsmack -a '*' "$R/cpaac.vspi.tmp" 2>/dev/null
       mv -f "$R/cpaac.vspi.tmp" "$R/cpaac.vspi"

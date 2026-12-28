@@ -98,7 +98,7 @@ pub fn parse_set_reply_body(body: &[u8]) -> Option<i16> {
 }
 
 #[cfg(unix)]
-mod raw_bus {
+pub mod raw_bus {
     use super::{AUDIO, AUDIO_IF, AUDIO_PATH, parse_set_reply_body, parse_volume_list_body};
     use std::io::{self, Read, Write};
     use std::os::fd::AsRawFd;
@@ -159,6 +159,23 @@ mod raw_bus {
         pub fn connect_path(path: &str) -> io::Result<Self> {
             let s = UnixStream::connect(path)?;
             Self::handshake(s)
+        }
+
+        /// `unix:path=` and `unix:abstract=` (the head unit has the second)
+        pub fn connect_session(addr: &str) -> io::Result<Self> {
+            let value = |key: &str| {
+                addr.split(';').find_map(|a| a.strip_prefix("unix:")?.split(',').find_map(|kv| kv.strip_prefix(key)))
+            };
+            if let Some(path) = value("path=") {
+                return Self::connect_path(path);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(name) = value("abstract=") {
+                use std::os::linux::net::SocketAddrExt;
+                let at = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
+                return Self::handshake(UnixStream::connect_addr(&at)?);
+            }
+            Err(io::Error::other("no session bus address"))
         }
 
         fn handshake(mut s: UnixStream) -> io::Result<Self> {
@@ -312,7 +329,10 @@ mod raw_bus {
         }
 
         pub fn add_audio_match(&mut self) -> io::Result<()> {
-            let rule = "type='signal',interface='com.lge.car.micom.audio'";
+            self.add_match("type='signal',interface='com.lge.car.micom.audio'")
+        }
+
+        pub fn add_match(&mut self, rule: &str) -> io::Result<()> {
             let mut body = (rule.len() as u32).to_le_bytes().to_vec();
             body.extend_from_slice(rule.as_bytes());
             body.push(0);
@@ -370,82 +390,68 @@ mod raw_bus {
         }
     }
 
-    /// Ask Gen5W_L ApplicationManager on the session bus to show the OEM Home Screen
-    /// (`request(304, 110, 30, 1, 0)` on `/transition`).
-    pub fn request_home_screen() -> Result<(), String> {
-        let env_addr = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+    pub fn session_address() -> String {
+        std::env::var("DBUS_SESSION_BUS_ADDRESS")
             .ok()
             .filter(|v| !v.is_empty())
             .or_else(|| {
-                std::fs::read_to_string("/tmp/session_appmgr.env")
-                    .ok()?
-                    .lines()
-                    .find_map(|l| {
-                        l.trim()
-                            .strip_prefix("export ")
-                            .unwrap_or(l.trim())
-                            .strip_prefix("DBUS_SESSION_BUS_ADDRESS=")
-                            .map(|v| v.trim_matches(['\'', '"']).to_string())
-                    })
+                std::fs::read_to_string("/tmp/session_appmgr.env").ok()?.lines().find_map(|l| {
+                    l.trim()
+                        .strip_prefix("export ")
+                        .unwrap_or(l.trim())
+                        .strip_prefix("DBUS_SESSION_BUS_ADDRESS=")
+                        .map(|v| v.trim_matches(['\'', '"']).to_string())
+                })
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
 
-        // Direct Unix socket path if `unix:path=/...`
-        if let Some(sock_path) = env_addr
-            .strip_prefix("unix:path=")
-            .map(|p| p.split(',').next().unwrap_or(p))
-            .filter(|p| !p.is_empty())
-            && let Ok(mut bus) = Bus::connect_path(sock_path)
-        {
-            let mut body = Vec::with_capacity(20);
-            for v in [304i32, 110, 30, 1, 0] {
-                body.extend_from_slice(&v.to_le_bytes());
+    /// A method with int32 arguments of one of the car's apps, on the session bus. The answer is its first
+    /// int32, if it has one.
+    pub fn session_call(dest: &str, path: &str, iface: &str, member: &str, args: &[i32]) -> Result<Option<i32>, String> {
+        let addr = session_address();
+        if let Ok(mut bus) = Bus::connect_session(&addr) {
+            let body: Vec<u8> = args.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let sig = "i".repeat(args.len());
+            let mut fields = vec![(1, "o", path), (2, "s", iface), (3, "s", member), (6, "s", dest)];
+            if !args.is_empty() {
+                fields.push((8, "g", sig.as_str()));
             }
-            let mut sig = false;
-            if bus
-                .call(
-                    &[
-                        (1, "o", "/transition"),
-                        (2, "s", "com.lge.avn.appmanager.screentransition"),
-                        (3, "s", "request"),
-                        (6, "s", "com.lge.hyundai.avn.appmanager"),
-                        (8, "g", "iiiii"),
-                    ],
-                    &body,
-                    &mut sig,
-                )
-                .is_ok()
-            {
-                return Ok(());
-            }
+            let m = bus.call(&fields, &body, &mut false).map_err(|e| e.to_string())?;
+            let first = m.body.get(..4).filter(|_| m.sig.starts_with('i'));
+            return Ok(first.map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])));
         }
-
-        // Fallback to unit's `dbus-send` (supports `unix:abstract=...` too)
+        // the car's own tool, for an address that is not known here
         let mut cmd = std::process::Command::new("dbus-send");
-        if !env_addr.is_empty() {
-            cmd.env("DBUS_SESSION_BUS_ADDRESS", &env_addr);
+        if !addr.is_empty() {
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", &addr);
         }
         let out = cmd
-            .args([
-                "--session",
-                "--print-reply",
-                "--reply-timeout=2500",
-                "--dest=com.lge.hyundai.avn.appmanager",
-                "/transition",
-                "com.lge.avn.appmanager.screentransition.request",
-                "int32:304",
-                "int32:110",
-                "int32:30",
-                "int32:1",
-                "int32:0",
-            ])
+            .args(["--session", "--print-reply", "--reply-timeout=2500"])
+            .arg(format!("--dest={dest}"))
+            .arg(path)
+            .arg(format!("{iface}.{member}"))
+            .args(args.iter().map(|v| format!("int32:{v}")))
             .output()
             .map_err(|e| format!("dbus-send: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(text.lines().find_map(|l| l.trim().strip_prefix("int32 ")?.trim().parse().ok()))
+    }
+
+    /// Ask Gen5W_L ApplicationManager on the session bus to show the OEM Home Screen
+    /// (`request(304, 110, 30, 1, 0)` on `/transition`).
+    pub fn request_home_screen() -> Result<(), String> {
+        session_call(
+            "com.lge.hyundai.avn.appmanager",
+            "/transition",
+            "com.lge.avn.appmanager.screentransition",
+            "request",
+            &[304, 110, 30, 1, 0],
+        )
+        .map(|_| ())
     }
 }
 

@@ -420,6 +420,46 @@ pub const CLIMATE_KEYS: [(&str, i64); 22] = [""",
         }"""
     replace_once(vs_rs, orig_write_tail, new_write_tail)
 
+    # the logos of the FM stations: LIVI has the pictures only in the DAB source, a service of the same kind
+    media_rs = src / "vehicle_state" / "media.rs"
+    replace_once(
+        media_rs,
+        "pub(super) const FM_ITEMS_NOTIFIER: i64 = 4119;",
+        "pub(super) const FM_ITEMS_NOTIFIER: i64 = 4119;\n"
+        "pub(super) const FM_ITEM_IMAGES: i64 = 4120;\n"
+        "pub(super) const FM_ITEM_IMAGES_NOTIFIER: i64 = 4121;",
+    )
+    replace_once(
+        media_rs,
+        "        .large(FM_ITEMS_NOTIFIER),\n",
+        """        .large(FM_ITEMS_NOTIFIER),
+        car(
+            FM_ITEM_IMAGES,
+            0x3200_0031,
+            "mediaItemImages",
+            Array,
+            Value::Array(Vec::new()),
+        )
+        .large(FM_ITEM_IMAGES_NOTIFIER),
+""",
+    )
+    replace_once(
+        vs_rs,
+        """        let images = Value::Array(
+            radio
+                .dab
+                .stations""",
+        """        let images = |source: &RadioSource| Value::Array(
+            source
+                .stations""",
+    )
+    replace_once(
+        vs_rs,
+        "        self.car_sets(RADIO_ITEM_IMAGES, images, &mut changed);",
+        "        self.car_sets(RADIO_ITEM_IMAGES, images(&radio.dab), &mut changed);\n"
+        "        self.car_sets(FM_ITEM_IMAGES, images(&radio.fm), &mut changed);",
+    )
+
     # 7. vehicle_state.rs: authoritative CAN climate updates (set_climate) must NOT run phone-side
     # synthetic UI rules (follow_auto / keep_zones_synced / run_max_ac), which otherwise clobber
     # autoClimateOn / fanAutoMode / zonesSynced / maxACOn when the car steps fanLevel under AUTO

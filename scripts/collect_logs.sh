@@ -1128,7 +1128,7 @@ redact_file() {
 	done
 	echo "-- flags --"
 	ls -la "$RW_OM/iap2/autostart" "$RW_OM/iap2/nohudshim" "$RW_OM/iap2/wiredboot" "$RW_OM/iap2/display.conf" "$RW_OM/iap2/display_stock" \
-	       "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" \
+	       "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_radio" \
 	       "$RUN_DIR/cpaac.ultra" "$RUN_DIR/cpaac.apps" "$RUN_DIR/cpaac.vspi" /tmp/CANService 2>&1 || true
 	echo ""
 

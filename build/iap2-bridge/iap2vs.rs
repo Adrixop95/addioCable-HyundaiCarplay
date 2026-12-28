@@ -25,6 +25,8 @@ mod climate_can;
 mod climate_cmd;
 mod image_archive;
 mod opack;
+mod radio;
+mod radio_logo;
 mod ui_sync;
 mod vehicle_state;
 mod volume;
@@ -40,6 +42,7 @@ use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vehicle_state::{
+    RadioCommand,
     ClusterContent, Engines, HistoryEntry, Lane, Notice, RowKind, Rpm, SettingRow, VehicleState,
 };
 
@@ -171,6 +174,8 @@ struct Profile {
     seats: [u8; 2],
     rear_seats: [u8; 2],
     cmd_all: bool,
+    /// the car's FM tuner in the Radio app (opt-in)
+    radio: bool,
     precond_script: Option<String>,
     sli_script: Option<String>,
     tools_script: Option<String>,
@@ -596,6 +601,7 @@ impl Profile {
             seats: climate_can::seats(),
             rear_seats: climate_can::rear_seats(),
             cmd_all: allowed.allows_all(),
+            radio: (ultra || apps) && Path::new(RADIO_ON).exists(),
             precond_script,
             sli_script,
             tools_script,
@@ -1143,8 +1149,9 @@ fn build_car(p: &Profile) -> VehicleState {
         panel: "Cluster_Display".into(),
         zones: [String::new(), String::new()],
     });
-    let mut car = VehicleState::new(false, "0.2.4", "2026-12-23 20:00")
-        .without_radio()
+    let car = VehicleState::new(false, "0.2.4", "2026-12-23 20:00");
+    let car = if p.radio { car } else { car.without_radio() };
+    let mut car = car
         .with_variant(if p.ultra { "DBX" } else { "" })
         .with_climate(true);
     if vents_on_car_page(p) {
@@ -1305,10 +1312,42 @@ fn tells_car_volume(ultra: bool, live: &Path) -> bool {
     !ultra || live.exists()
 }
 
+/// The Radio app, off without the file (marker vs-radio, or IONIQ Tools). "read" in it: show, but do not tune.
+const RADIO_ON: &str = "/rw_data/om/iap2/vs_radio";
+/// Names and logos of the stations known so far, for the next start
+const RADIO_KEPT: &str = "/rw_data/om/iap2/vs_radio_known";
+/// The media volume from before a pause of the radio. There as long as the pause lasts.
+const RADIO_PAUSED: &str = "/rw_data/om/iap2/vs_radio_paused";
+/// The program micommanager takes commands from (templates/iap2_bridge.sh.in puts it there)
+const SENDER: &str = "/tmp/CANService";
+
+/// Shown when the car did not start FM for a station: without it the Radio app looks broken
+fn fm_off_notice(lang: Lang) -> Notice {
+    let (title, text) = match lang {
+        Lang::En => ("FM is not on", "Turn on FM in the car first, then choose the station here."),
+        Lang::De => ("UKW ist aus", "Zuerst UKW im Auto einschalten, dann hier den Sender wählen."),
+        Lang::Fr => ("La FM est éteinte", "Allumez d'abord la FM dans la voiture, puis choisissez la station ici."),
+        Lang::It => ("FM spenta", "Accendi prima la FM nell'auto, poi scegli qui la stazione."),
+        Lang::Sv => ("FM är av", "Slå först på FM i bilen och välj sedan station här."),
+        Lang::Tr => ("FM kapalı", "Önce araçta FM'i açın, sonra istasyonu buradan seçin."),
+        Lang::Pl => ("FM nie gra", "Najpierw włącz FM w aucie, potem wybierz tu stację."),
+        Lang::Es => ("La FM está apagada", "Enciende primero la FM en el coche y luego elige aquí la emisora."),
+        Lang::Sk => ("FM nehrá", "Najprv zapnite FM v aute, potom tu vyberte stanicu."),
+    };
+    Notice { title: title.into(), text: text.into(), symbol: "radio".into() }
+}
+
+/// Read again for each wish of the phone, so read-only <-> full needs no new connection
+fn radio_may_tune(file: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|s| s.trim() != "read")
+}
+
 enum Event {
+    Logos(radio::Found),
     Phone(u8, u32, Vec<u8>),
     Car(u32, Vec<u8>),
     Volumes(Vec<u8>),
+    Radio(String, Vec<u8>),
     Notice(String),
     Stopped(io::Error),
 }
@@ -1692,6 +1731,13 @@ fn run(
         vol_set_rx,
     );
 
+    if Path::new(RADIO_ON).exists() {
+        let radio_events = to.clone();
+        radio::watch(move |name, data| radio_events.send(Event::Radio(name, data)).is_ok());
+        let app_events = to.clone();
+        radio::watch_app(move |name, data| app_events.send(Event::Radio(name, data)).is_ok());
+    }
+
     if let Some(nf) = notice_fifo {
         listen_notices(nf.to_string(), to.clone());
     }
@@ -1724,6 +1770,52 @@ fn run(
     // steps sent to the car while the hold runs: its list may not have them yet
     let mut vol_asked: Vec<(u16, u8)> = Vec::new();
 
+    let mut fm = radio::Fm::default();
+    let mut fm_kept = std::fs::read_to_string(RADIO_KEPT).unwrap_or_default();
+    fm.load(&fm_kept);
+    let mut fm_keep_at = Instant::now() + Duration::from_secs(60);
+    let mut fm_told = vehicle_state::Radio::default();
+    let mut fm_viewed = Instant::now();
+    let mut fm_going: Option<radio::Going> = None;
+    // The car has no known pause for its radio: the media volume goes to 0, and back with Play, another station
+    // or another source, and after a restart. The knob in the car ends the pause too.
+    let mut fm_silent: Option<(u8, Instant)> = None;
+    let mut fm_left_silent: Option<u8> = std::fs::read_to_string(RADIO_PAUSED).ok().and_then(|s| s.trim().parse().ok());
+    // one after the other: a tap on the next station must not overtake the one before
+    let (radio_tx, radio_rx) = channel::<radio::Go>();
+    std::thread::spawn(move || {
+        let told = |what: String, res: Result<(), String>| {
+            vs_log!("[iap2vs] {} radio: {what} -> {}", uptime(), res.err().unwrap_or_else(|| "ok".into()));
+        };
+        for go in radio_rx {
+            match go {
+                radio::Go::Tune(s) => told(format!("tuning to {} kHz", s.khz), radio::tune(SENDER, s, true)),
+                radio::Go::Start(source, station) => {
+                    if let Some(s) = station {
+                        told(format!("tuning to {} kHz", s.khz), radio::tune(SENDER, s, false));
+                        // the time between the two in the car's own app
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    told(format!("starting source {source}"), radio::start(source));
+                }
+                radio::Go::NextDab => told("next DAB station".into(), radio::next_dab()),
+                radio::Go::Pause | radio::Go::Resume => {}
+            }
+        }
+    });
+    let (logo_tx, logo_rx) = channel::<radio::Want>();
+    let logo_events = to.clone();
+    std::thread::spawn(move || {
+        let mut finder = radio::Finder::default();
+        for want in logo_rx {
+            if logo_events.send(Event::Logos(finder.find(&want))).is_err() {
+                return;
+            }
+        }
+    });
+    let mut logos_note = String::new();
+    let mut fm_signals: Vec<(String, usize)> = Vec::new();
+
     let mut lines_told: Vec<(&'static str, String)> = Vec::new();
     let mut gauges_told = Map::new();
     let mut rear_defog_told: Option<bool> = None;
@@ -1748,6 +1840,9 @@ fn run(
         let mut wait = Duration::from_secs(2);
         if !goals.is_empty() {
             wait = wait.min(Duration::from_millis(50));
+        }
+        if fm_going.is_some() {
+            wait = wait.min(Duration::from_millis(250));
         }
         for deadline in [drag_quiet_until, vol_hold_until, notice_hide_at, Some(next_housekeeping)]
             .into_iter()
@@ -1865,6 +1960,28 @@ fn run(
                         }
                     }
                 }
+                Event::Radio(name, data) if name == radio::SOURCE => {
+                    if let Some(s) = data.first().map(|b| u16::from(*b)).filter(|s| fm.source() != Some(*s)) {
+                        vs_log!("[iap2vs] {} radio: the car plays source {s}", uptime());
+                        fm.set_source(s);
+                    }
+                }
+                Event::Radio(name, data) if name == radio::APP => fm.take_app(radio::App::read(&data)),
+                Event::Logos(found) => {
+                    if found.note != logos_note {
+                        logos_note = found.note.clone();
+                        vs_log!("[iap2vs] {} radio: {logos_note}", uptime());
+                    }
+                    fm.found(found);
+                }
+                Event::Radio(name, data) => {
+                    let known = fm.take(&data, now_wait);
+                    // each kind once: which signal carries what has not been seen in a car yet
+                    if fm_signals.len() < 24 && !fm_signals.iter().any(|(n, l)| *n == name && *l == data.len()) {
+                        vs_log!("[iap2vs] {} radio: {name}, {} B{}", uptime(), data.len(), if known { "" } else { " (not used)" });
+                        fm_signals.push((name, data.len()));
+                    }
+                }
                 Event::Notice(line) => {
                     if let Some(notice) = parse_notice(&line, &active_profile.vehicle_name) {
                         vs_log!(
@@ -1946,6 +2063,10 @@ fn run(
                         if !vol_list.is_empty() {
                             let _ = state.set_gauges(&volume::levels(&vol_list));
                         }
+                        if active_profile.radio {
+                            fm_told = fm.view(Instant::now());
+                            let _ = state.set_radio(&fm_told);
+                        }
                         if let Some(rd) = frames.rear_defog() {
                             let _ = state.set_setting("rear_defog", &json!(rd));
                             rear_defog_told = Some(rd);
@@ -2018,6 +2139,52 @@ fn run(
                         for hidden_id in state.take_hidden_by_phone() {
                             if let Some(entry) = notice_history.iter_mut().find(|e| e.id == hidden_id) {
                                 entry.hidden = true;
+                            }
+                        }
+
+                        // only the last station: turning the dial on the phone gives many. A Play with it is no wish of its own.
+                        let mut wishes = state.take_radio_commands();
+                        let last = wishes.iter().rposition(|w| !matches!(w, RadioCommand::Play | RadioCommand::Source(_))).or(wishes.len().checked_sub(1));
+                        if let Some(wish) = last.map(|n| wishes.swap_remove(n)) {
+                            let now = Instant::now();
+                            let ask = if radio_may_tune(RADIO_ON) { fm.wish(&wish, now) } else { Err("read-only") };
+                            match ask {
+                                Ok(go) => {
+                                    if go == radio::Go::Pause {
+                                        if let Some(&step) = vol_list.get(28).filter(|s| (1..=volume::STEPS).contains(*s)) {
+                                            // first the file: the volume must not stay at 0 for good
+                                            let kept = replace(RADIO_PAUSED, step.to_string().as_bytes());
+                                            vs_log!("[iap2vs] {} radio: pause, media volume {step} -> 0 ({kept:?})", uptime());
+                                            if kept.is_ok() {
+                                                let _ = vol_set_tx.send((144, 0));
+                                                fm_silent = Some((step, now));
+                                                fm.paused = true;
+                                            }
+                                        }
+                                    } else {
+                                        // Play, or another station: the sound is wanted
+                                        fm.paused = false;
+                                    }
+                                    match (&go, fm_going.as_mut()) {
+                                        (radio::Go::Start(radio::FM, Some(s)), Some(going)) if going.starts() => {
+                                            going.instead(*s);
+                                            let _ = radio_tx.send(go);
+                                        }
+                                        (radio::Go::Start(source, s), _) => {
+                                            fm_going = Some(radio::Going::new(*source, *s, now));
+                                            let _ = radio_tx.send(go);
+                                        }
+                                        (radio::Go::Tune(s), _) => {
+                                            fm_going = Some(radio::Going::tuning(*s, now));
+                                            let _ = radio_tx.send(go);
+                                        }
+                                        (radio::Go::NextDab, _) => {
+                                            let _ = radio_tx.send(go);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                Err(why) => vs_log!("[iap2vs] {} radio: phone asked for {wish:?} - nothing sent ({why})", uptime()),
                             }
                         }
 
@@ -2395,6 +2562,45 @@ fn run(
             }
         }
 
+        // the end of a pause
+        let media = vol_list.get(28).copied();
+        if let Some((step, since)) = fm_silent {
+            let settled = now.saturating_duration_since(since) >= Duration::from_secs(2);
+            let radio_plays = matches!(fm.source(), Some(radio::FM | radio::DAB));
+            let knob = settled && media.is_some_and(|m| m > 0);
+            if knob || !fm.paused || !radio_plays {
+                if !knob {
+                    let _ = vol_set_tx.send((144, step));
+                }
+                vs_log!("[iap2vs] {} radio: end of the pause{}", uptime(), if knob { ", volume changed in the car" } else { "" });
+                fm.paused = false;
+                fm_silent = None;
+                let _ = std::fs::remove_file(RADIO_PAUSED);
+            }
+        } else if let (Some(step), Some(m)) = (fm_left_silent, media) {
+            // this program or the car went off during a pause
+            if m == 0 {
+                vs_log!("[iap2vs] {} radio: media volume back to {step} after a pause", uptime());
+                let _ = vol_set_tx.send((144, step.min(volume::STEPS)));
+            }
+            fm_left_silent = None;
+            let _ = std::fs::remove_file(RADIO_PAUSED);
+        }
+
+        if Path::new(RADIO_ON).exists() && let Some(want) = fm.want(now) {
+            let _ = logo_tx.send(want);
+        }
+        if now >= fm_keep_at {
+            fm_keep_at = now + Duration::from_secs(60);
+            let text = fm.keep();
+            if !text.is_empty() && text != fm_kept {
+                if let Err(e) = replace(RADIO_KEPT, text.as_bytes()) {
+                    vs_log!("[iap2vs] {} radio: {RADIO_KEPT}: {e}", uptime());
+                }
+                fm_kept = text;
+            }
+        }
+
         if let Some(tag) = session {
             if drag_quiet_until.is_some_and(|until| now >= until) {
                 drag_quiet_until = None;
@@ -2409,6 +2615,37 @@ fn run(
             if notice_hide_at.is_some_and(|until| now >= until) {
                 notice_hide_at = None;
                 answers.extend(state.hide_notice());
+            }
+
+            if let Some(step) = fm_going.as_mut().map(|s| s.step(&fm, now)).filter(|s| *s != radio::Step::Wait) {
+                match step {
+                    // still on the way: the next step looks whether the tuner followed
+                    radio::Step::Tune(s) => {
+                        let _ = radio_tx.send(radio::Go::Tune(s));
+                    }
+                    radio::Step::NoSound => {
+                        vs_log!("[iap2vs] {} radio: the car did not start it (source {:?})", uptime(), fm.source());
+                        let notice = fm_off_notice(active_profile.lang);
+                        answers.extend(push_notice(&mut notice_history, &mut state, notice, &mut notice_hide_at));
+                    }
+                    radio::Step::NoStation => vs_log!("[iap2vs] {} radio: the tuner did not follow", uptime()),
+                    _ => {}
+                }
+                if !matches!(step, radio::Step::Tune(_)) {
+                    fm_going = None;
+                }
+            }
+
+            if active_profile.radio && now.saturating_duration_since(fm_viewed) >= Duration::from_millis(250) {
+                fm_viewed = now;
+                let now_fm = fm.view(now);
+                if now_fm != fm_told {
+                    if now_fm.fm.stations.len() != fm_told.fm.stations.len() || now_fm.frequency != fm_told.frequency {
+                        vs_log!("[iap2vs] {} radio: {} stations, FM {}", uptime(), now_fm.fm.stations.len(), if now_fm.playing && now_fm.band == vehicle_state::RadioBand::Fm { "on" } else { "off" });
+                    }
+                    answers.extend(state.set_radio(&now_fm));
+                    fm_told = now_fm;
+                }
             }
 
             // Reconcile Car Page telemetry lines and gauges
@@ -2736,6 +2973,12 @@ fn main() {
                 }
             }
         }
+        ["tune", on, khz, pi] => {
+            if let Err(e) = radio::tune_here(on, khz, pi) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         ["ask-initial"] => {
             #[cfg(unix)]
             if let Err(e) = climate_cmd::bus::ask_initial() {
@@ -2819,6 +3062,7 @@ mod tests {
             seats: [6, 6],
             rear_seats: [0, 0],
             cmd_all: true,
+            radio: false,
             precond_script: Some("/rw_data/ioniqapp/bin/ioniq-precond.sh".into()),
             sli_script: Some("/rw_data/ioniqapp/bin/ioniq-sli.sh".into()),
             tools_script: Some("/rw_data/ioniqapp/bin/ioniq-starkey.sh".into()),
@@ -2959,6 +3203,7 @@ mod tests {
             seats: [6, 6],
             rear_seats: [0, 0],
             cmd_all: true,
+            radio: false,
             precond_script: None,
             sli_script: None,
             tools_script: None,
@@ -3054,6 +3299,7 @@ mod tests {
                 seats: [0, 0],
                 rear_seats: [0, 0],
                 cmd_all: true,
+                radio: false,
                 precond_script: None,
                 sli_script: None,
                 tools_script: None,
@@ -3107,6 +3353,7 @@ mod tests {
                 seats: [0, 0],
                 rear_seats: [0, 0],
                 cmd_all: false,
+                radio: false,
                 precond_script: None,
                 sli_script: None,
                 tools_script: None,
@@ -3206,6 +3453,44 @@ mod tests {
         assert_eq!(parse_hex_frame("04CA08"), None);
     }
 
+    #[test]
+    fn radio_tunes_only_in_full_mode() {
+        let f = std::env::temp_dir().join(format!("vs_radio.{}", std::process::id()));
+        let may = |s: &str| {
+            std::fs::write(&f, s).unwrap();
+            radio_may_tune(f.to_str().unwrap())
+        };
+        assert!(may("") && may("all\n") && !may("read\n"));
+        std::fs::remove_file(&f).unwrap();
+        assert!(!radio_may_tune(f.to_str().unwrap()));
+    }
+
+    #[test]
+    fn radio_is_described_only_when_switched_on() {
+        let off = full_profile();
+        let on = Profile { radio: true, ..off.clone() };
+        let has = |p: &Profile, iid: i64| format!("{:?}", build_car(p).info_entry().1).contains(&format!("\"iid\", Int({iid})"));
+        // DAB source, FM source, its frequency, what is playing, the command to tune
+        for iid in [4097, 4112, 4117, 4120, 4353, 4364] {
+            assert!(!has(&off, iid) && has(&on, iid), "{iid}");
+        }
+        // each number once, the notifiers too
+        let all = format!("{:?}", build_car(&on).info_entry().1);
+        for iid in [4120, 4121] {
+            assert_eq!(all.matches(&format!("Int({iid})")).count(), 1, "{iid}");
+        }
+
+        let mut car = build_car(&on);
+        let mut fm = radio::Fm::default();
+        let t = Instant::now();
+        let mut station = vec![1, 0, 0x23, 0x32, 30, 0x10, 0x01, 10, 0x40];
+        station.extend(b"TEST    ");
+        assert!(fm.take(&station, t));
+        car.set_radio(&fm.view(t));
+        // without the accessory nothing is kept and nothing breaks
+        assert!(build_car(&off).set_radio(&fm.view(t)).is_empty());
+    }
+
     fn full_profile() -> Profile {
         Profile {
             vehicle_name: "IONIQ 6".into(),
@@ -3218,6 +3503,7 @@ mod tests {
             seats: [6, 6],
             rear_seats: [0, 0],
             cmd_all: true,
+            radio: false,
             precond_script: Some("p".into()),
             sli_script: Some("s".into()),
             tools_script: Some("t".into()),
