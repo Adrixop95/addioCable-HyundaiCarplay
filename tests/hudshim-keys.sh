@@ -2,7 +2,7 @@
 # tests/hudshim-keys.sh - portable host unit test for libhudshim.so RX key hooks (Issues #80 / #81):
 #   - SWRC 0x08 <-> 0x09 swap (short/long press & release) with valid XOR
 #   - Split UART reads mid-frame (3 + 5 bytes) across EAGAIN
-#   - FrontPannel MAP (0x12, 2B & 3B) / NAV (0x15) and SWRC MODE (0x01) suppression + FIFO notify
+#   - FrontPannel MAP (0x15), NAV (0x16), MEDIA (0x12) and SWRC MODE (0x01) suppression + FIFO notify
 #   - Never returns 0 EOF when a frame is suppressed on O_NONBLOCK
 #   - "off"/empty mode files and hudshim.off disable hooks; non-key CAN payloads pass byte-identical
 set -eu
@@ -35,15 +35,19 @@ cat > "$TMP/t.c" <<'EOF'
 #define RX_SWRC_SWAP 1
 #define RX_MAP_INT   2
 #define RX_MODE_INT  4
+#define RX_NAV_INT   8
+#define RX_MEDIA_INT 16
 #define EXPORT
 
 static int active = 1;
 static dev_t tty_rdev = 42;
-static unsigned long swrc_swapped, map_dropped, mode_dropped;
+static unsigned long swrc_swapped, map_dropped, nav_dropped, media_dropped, mode_dropped;
 static const char *shim_off_path = "hudshim.off";
 static const char *swrc_swap_a_path = "swrc_swap_a";
 static const char *swrc_swap_b_path = "swrc_swap_b";
 static const char *mapkey_mode_path = "mapkey_mode";
+static const char *navkey_mode_path = "navkey_mode";
+static const char *mediakey_mode_path = "mediakey_mode";
 static const char *modekey_mode_path = "modekey_mode";
 static const char *hwkey_fifo_path = "hwkey.fifo";
 static uint64_t rx_cfg_cache_ms = 0;
@@ -164,7 +168,7 @@ int main(void) {
     char fbuf[128];
 
     /* 1. All flags off -> fast pass-through untouched */
-    unlink("swrc_swap_a"); unlink("swrc_swap_b"); unlink("mapkey_mode"); unlink("modekey_mode"); unlink("hudshim.off");
+    unlink("swrc_swap_a"); unlink("swrc_swap_b"); unlink("mapkey_mode"); unlink("navkey_mode"); unlink("mediakey_mode"); unlink("modekey_mode"); unlink("hudshim.off");
     q_reset();
     uint8_t pl_08[3] = {0x08, 0x01, 0x00};
     size_t n = mkframe(f, 0x83, 0x73, pl_08, 3);
@@ -200,27 +204,46 @@ int main(void) {
     CHECK(r == (ssize_t)n && buf[4] == 0x09 && xor_ok(buf, (size_t)r),
           "split 3+5 byte frame reassembled and swapped cleanly");
 
-    /* 4. MAP (0x12, both 2B & 3B) + NAV (0x15) + MODE (0x01) suppression + FIFO notify */
+    /* 4. Independent MAP (0x15), NAV (0x16), MEDIA (0x12), and SWRC MODE (0x01) suppression + FIFO notify */
     wr_file("mapkey_mode", "carplay_maps\n");
+    wr_file("navkey_mode", "carplay_home\n");
+    wr_file("mediakey_mode", "carplay_nowplaying\n");
     wr_file("modekey_mode", "climate\n");
     q_reset();
-    uint8_t m12_2b[2] = {0x12, 0x01};
+    uint8_t m15_3b[3] = {0x15, 0x01, 0x00}; /* MAP */
+    uint8_t m15_rel[3] = {0x15, 0x02, 0x00};
+    uint8_t m16_2b[2] = {0x16, 0x01};       /* NAV */
+    uint8_t m16_lng[2] = {0x16, 0x03};
+    uint8_t m12_2b[2] = {0x12, 0x01};       /* MEDIA */
     uint8_t m12_rel[2] = {0x12, 0x02};
-    uint8_t m15_3b[3] = {0x15, 0x01, 0x00};
-    uint8_t m15_lng[3] = {0x15, 0x03, 0x00};
-    uint8_t md_p[3] = {0x01, 0x01, 0x00};
+    uint8_t md_p[3] = {0x01, 0x01, 0x00};   /* MODE */
     uint8_t md_r[3] = {0x01, 0x02, 0x00};
+    q_push(f, mkframe(f, 0x83, 0x70, m15_3b, 3));
+    q_push(f, mkframe(f, 0x83, 0x70, m15_rel, 3));
+    q_push(f, mkframe(f, 0x83, 0x70, m16_2b, 2));
+    q_push(f, mkframe(f, 0x83, 0x70, m16_lng, 2));
     q_push(f, mkframe(f, 0x83, 0x70, m12_2b, 2));
     q_push(f, mkframe(f, 0x83, 0x70, m12_rel, 2));
-    q_push(f, mkframe(f, 0x83, 0x70, m15_3b, 3));
-    q_push(f, mkframe(f, 0x83, 0x70, m15_lng, 3));
     q_push(f, mkframe(f, 0x83, 0x73, md_p, 3));
     q_push(f, mkframe(f, 0x83, 0x73, md_r, 3));
     r = shim_read(99, buf, sizeof buf);
     /* All frames dropped -> must return -1/EAGAIN, NEVER 0 EOF! */
     CHECK(r == -1 && errno == EAGAIN, "suppressed key frames never return 0 EOF");
     drain_fifo(fifo_rd, fbuf, sizeof fbuf);
-    CHECK(strcmp(fbuf, "map\nmap\nmode\n") == 0, "FIFO received exact press-only map/map/mode events");
+    CHECK(strcmp(fbuf, "map\nnav\nmedia\nmode\n") == 0, "FIFO received exact press-only map/nav/media/mode events");
+
+    /* 4b. Independent gating: turning off mapkey_mode passes MAP (0x15) while NAV (0x16) & MEDIA (0x12) stay intercepted */
+    wr_file("mapkey_mode", "off\n");
+    q_reset();
+    size_t n_m15 = mkframe(f, 0x83, 0x70, m15_3b, 3);
+    q_push(f, n_m15);
+    q_push(f2, mkframe(f2, 0x83, 0x70, m16_2b, 2));
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == (ssize_t)n_m15 && memcmp(buf, f, n_m15) == 0, "mapkey_mode=off passes MAP (0x15) untouched");
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == -1 && errno == EAGAIN, "NAV (0x16) still intercepted while mapkey_mode=off");
+    drain_fifo(fifo_rd, fbuf, sizeof fbuf);
+    CHECK(strcmp(fbuf, "nav\n") == 0, "FIFO received nav while map passed through");
 
     /* 5. Non-key CAN RX frame containing fake AA 83 73 03 08 01 00 inside payload passes byte-identical */
     q_reset();
@@ -236,13 +259,14 @@ int main(void) {
     CHECK(r == (ssize_t)n_star && memcmp(buf, f2, n_star) == 0, "FrontPannel Star (0x17) passes untouched");
 
     /* 6. "off" / empty mode files and hudshim.off disable hooks */
-    wr_file("mapkey_mode", "off\n");
+    wr_file("mediakey_mode", "off\n");
+    wr_file("navkey_mode", "  \n");
     wr_file("modekey_mode", "  \n");
     q_reset();
     size_t n_m12 = mkframe(f, 0x83, 0x70, m12_2b, 2);
     q_push(f, n_m12);
     r = shim_read(99, buf, sizeof buf);
-    CHECK(r == (ssize_t)n_m12 && memcmp(buf, f, n_m12) == 0, "mapkey_mode=off passes MAP untouched");
+    CHECK(r == (ssize_t)n_m12 && memcmp(buf, f, n_m12) == 0, "mediakey_mode=off passes MEDIA (0x12) untouched");
 
     wr_file("mapkey_mode", "carplay_maps\n");
     wr_file("hudshim.off", "1\n");

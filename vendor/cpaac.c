@@ -6880,16 +6880,26 @@ static void *cp_ctrl_thread(void *arg)
 	L("cp_ctrl: listening on %s", CPAAC_CTRL_SOCK);
 	int open_request = 0;
 	double slow = 0;
+	double want_ms = 0;
 	for (;;) {
 		struct pollfd lpf = { sfd, POLLIN, 0 };
-		int pr = poll(&lpf, 1, open_request ? 250 : 500);
-		if (mono_ms() - slow >= 900.0) {	/* these need no more than once a second */
-			slow = mono_ms();
+		/* 100 ms sub-ticks so physical button triggers (/run/iap2bt/cpaac.requi) fire in
+		 * <100 ms, while screen-wanted / theme / hot_cfg stay on their existing cadences. */
+		int pr = poll(&lpf, 1, 100);
+		double now = mono_ms();
+		if (now - slow >= 900.0) {	/* these need no more than once a second */
+			slow = now;
 			hot_cfg_refresh();
 			poll_vehicle_gui_theme();
 		}
-		poll_screen_owner();
-		open_request = poll_screen_wanted();
+		if (now - want_ms >= (open_request ? 250.0 : 500.0)) {
+			want_ms = now;
+			poll_screen_owner();
+			open_request = poll_screen_wanted();
+		} else {
+			if (poll_requi(now))
+				open_request = 1;
+		}
 		if (pr <= 0 || !(lpf.revents & POLLIN)) continue;
 		int cfd = accept4(sfd, NULL, NULL, SOCK_CLOEXEC);
 		if (cfd < 0) {

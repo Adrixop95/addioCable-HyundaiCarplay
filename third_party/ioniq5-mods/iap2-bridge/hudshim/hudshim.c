@@ -57,6 +57,12 @@
 #ifndef MAPKEY_MODE
 #define MAPKEY_MODE "/rw_data/ioniqapp/mapkey_mode"
 #endif
+#ifndef NAVKEY_MODE
+#define NAVKEY_MODE "/rw_data/ioniqapp/navkey_mode"
+#endif
+#ifndef MEDIAKEY_MODE
+#define MEDIAKEY_MODE "/rw_data/ioniqapp/mediakey_mode"
+#endif
 #ifndef MODEKEY_MODE
 #define MODEKEY_MODE "/rw_data/ioniqapp/modekey_mode"
 #endif
@@ -72,6 +78,8 @@
 #define RX_SWRC_SWAP 1
 #define RX_MAP_INT   2
 #define RX_MODE_INT  4
+#define RX_NAV_INT   8
+#define RX_MEDIA_INT 16
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -84,7 +92,7 @@ static dev_t tty_rdev;
 static int logfd = -1;
 static unsigned shown, unparsed, owned_now, precond_owned_now;
 static unsigned long dropped, passed, precond_dropped;
-static unsigned long swrc_swapped, map_dropped, mode_dropped;
+static unsigned long swrc_swapped, map_dropped, nav_dropped, media_dropped, mode_dropped;
 static time_t last_summary;
 static int last_tz_min = -99999;
 static const char *shim_off_path = SHIM_OFF;
@@ -92,6 +100,8 @@ static const char *precond_flag_path = PRECOND_FLAG;
 static const char *swrc_swap_a_path = SWRC_SWAP_A;
 static const char *swrc_swap_b_path = SWRC_SWAP_B;
 static const char *mapkey_mode_path = MAPKEY_MODE;
+static const char *navkey_mode_path = NAVKEY_MODE;
+static const char *mediakey_mode_path = MEDIAKEY_MODE;
 static const char *modekey_mode_path = MODEKEY_MODE;
 static const char *hwkey_fifo_path = HWKEY_FIFO;
 static uint64_t rx_cfg_cache_ms = 500ull;
@@ -244,6 +254,10 @@ __attribute__((constructor)) static void init(void) {
             swrc_swap_b_path = v;
         if ((v = getenv("OM_MAPKEY_MODE")) && v[0])
             mapkey_mode_path = v;
+        if ((v = getenv("OM_NAVKEY_MODE")) && v[0])
+            navkey_mode_path = v;
+        if ((v = getenv("OM_MEDIAKEY_MODE")) && v[0])
+            mediakey_mode_path = v;
         if ((v = getenv("OM_MODEKEY_MODE")) && v[0])
             modekey_mode_path = v;
         if ((v = getenv("OM_HWKEY_FIFO")) && v[0])
@@ -544,6 +558,10 @@ static int rx_cfg_get(void) {
             mask |= RX_SWRC_SWAP;
         if (mode_file_active(mapkey_mode_path))
             mask |= RX_MAP_INT;
+        if (mode_file_active(navkey_mode_path))
+            mask |= RX_NAV_INT;
+        if (mode_file_active(mediakey_mode_path))
+            mask |= RX_MEDIA_INT;
         if (mode_file_active(modekey_mode_path))
             mask |= RX_MODE_INT;
     }
@@ -551,16 +569,24 @@ static int rx_cfg_get(void) {
     __atomic_store_n(&cache_ms, now_m ? now_m : 1ull, __ATOMIC_RELEASE);
     int prev_log = __atomic_exchange_n(&logged_mask, mask, __ATOMIC_ACQ_REL);
     if (prev_log != mask && (prev_log != -1 || mask != 0)) {
-        lg("rx key hooks: swrc_swap=%d map_intercept=%d mode_intercept=%d",
-           (mask & RX_SWRC_SWAP) != 0, (mask & RX_MAP_INT) != 0, (mask & RX_MODE_INT) != 0);
+        lg("rx key hooks: swrc_swap=%d map=%d nav=%d media=%d mode=%d",
+           (mask & RX_SWRC_SWAP) != 0, (mask & RX_MAP_INT) != 0,
+           (mask & RX_NAV_INT) != 0, (mask & RX_MEDIA_INT) != 0,
+           (mask & RX_MODE_INT) != 0);
     }
     return mask;
 }
 
 static void notify_hwkeys(const char *evs, size_t ev_n) {
     for (size_t i = 0; i < ev_n; i++) {
-        const char *msg = evs[i] == 'M' ? "map\n" : "mode\n";
-        size_t mlen = evs[i] == 'M' ? 4 : 5;
+        const char *msg;
+        size_t mlen;
+        switch (evs[i]) {
+        case 'M': msg = "map\n";   mlen = 4; break;
+        case 'N': msg = "nav\n";   mlen = 4; break;
+        case 'E': msg = "media\n"; mlen = 6; break;
+        default:  msg = "mode\n";  mlen = 5; break;
+        }
         int ffd = open(hwkey_fifo_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
         if (ffd >= 0) {
             (void)syscall(SYS_write, ffd, msg, mlen);
@@ -651,14 +677,32 @@ static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
                 continue;
             }
         }
-        /* FrontPannel frame: AA 83 70 <len>=2 <key_id> <status> [<extra>...] <xor> */
+        /* FrontPannel frame: AA 83 70 <len>=2 <key_id> <status> [<extra>...] <xor>
+         * Verified against ApplicationManager 0x30c8a0 / AppEngineerMode_HWKeyPressTest.qml
+         * and live 2023 IONIQ 6 hardware: 0x12 = MEDIA, 0x15 = MAP, 0x16 = NAV. */
         if (f[1] == 0x83 && f[2] == 0x70 && plen >= 2) {
             uint8_t key = f[4], status = f[5];
-            if ((cfg & RX_MAP_INT) && (key == 0x12 || key == 0x15)) {
+            if ((cfg & RX_MAP_INT) && key == 0x15) {
                 if (status == 0x01 && *ev_n < ev_max)
                     evs[(*ev_n)++] = 'M';
                 if (__atomic_fetch_add(&map_dropped, 1ul, __ATOMIC_RELAXED) < 20)
-                    lg("rx: intercepted FrontPannel 0x%02x (status=0x%02x)", key, status);
+                    lg("rx: intercepted FrontPannel MAP (0x15 status=0x%02x)", status);
+                pos += flen;
+                continue;
+            }
+            if ((cfg & RX_NAV_INT) && key == 0x16) {
+                if (status == 0x01 && *ev_n < ev_max)
+                    evs[(*ev_n)++] = 'N';
+                if (__atomic_fetch_add(&nav_dropped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: intercepted FrontPannel NAV (0x16 status=0x%02x)", status);
+                pos += flen;
+                continue;
+            }
+            if ((cfg & RX_MEDIA_INT) && key == 0x12) {
+                if (status == 0x01 && *ev_n < ev_max)
+                    evs[(*ev_n)++] = 'E';
+                if (__atomic_fetch_add(&media_dropped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: intercepted FrontPannel MEDIA (0x12 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }

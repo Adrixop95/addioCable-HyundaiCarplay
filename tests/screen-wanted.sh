@@ -318,6 +318,12 @@ int main(void)
 	run(0.25);
 	CHECK(cms == 0 && ui_any == 1 && strcmp(last_ui_url, "nowplaying:") == 0,
 	      "requi nowplaying: when CUR==1 skips Untake and calls RequestUI('nowplaying:')");
+	/* 1-byte "\n" file -> CarPlay Home ("") */
+	fresh(); CUR = 1; ui_any = 0; last_ui_url[0] = 'X';
+	{ FILE *f = fopen("cpaac.requi", "w"); fputs("\n", f); fclose(f); }
+	run(0.25);
+	CHECK(cms == 0 && ui_any == 1 && strcmp(last_ui_url, "") == 0,
+	      "requi 1-byte newline calls RequestUI('') for CarPlay Home");
 	/* invalid URL rejected */
 	fresh(); ui_any = 0; last_ui_url[0] = '\0';
 	{ FILE *f = fopen("cpaac.requi", "w"); fputs("waze://evil\n", f); fclose(f); }
