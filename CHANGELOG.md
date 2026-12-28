@@ -4,6 +4,20 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.85 — 2026-12-28 — Split-Screen EV Dashboard Next-Stop ETA, Preconditioning Timing Advisor & 1-Tap Start/Stop Button + Bundled `IONIQ Tools v2.8.53` (`ioniqApp#59`)
+
+- **Next-Stop ETA, Preconditioning Timing Advisor & 1-Tap Start/Stop in the Split-Screen EV Dashboard (`ioniqApp#59`, bundled [`IONIQ Tools v2.8.53`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.53)):**
+  - Tapping the upper display of the Split-Screen EV Dashboard (or selecting **`Power` / `Consumption` / `Next Stop`** in **`IONIQ Control -> Vehicle & Controls`**) now shows your remaining driving time & distance to the next stop in **Apple CarPlay** or **Android Auto**, a live temperature- and BMS-cutoff-aware recommendation (**`Start in X min`**, **`Start now`**, or **`No preconditioning needed`**, factoring in your configured `17%` / `20%` `Min SoC` cutoff, the battery heater's ~4.8 kW energy draw, and estimated **`Saves ~N min`** fast-charging time gain), plus a direct **Start / Stop battery preconditioning** button without leaving your map.
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniq5-mods/iap2-bridge/src/{hud,main}.rs`, `templates/iap2_bridge.sh.in` (`66bd060`): adds `Hud::active_leg_eta()` (`NavEta`) across Android Auto multi-stop `0x8006`/`0x8007` (`aa_next_stop_s`/`aa_next_stop_m`) and CarPlay `0x5201` (working identically with `tbt_onboard` ON or OFF) plus atomic `NavEtaWriter` exporting `/run/iap2bt/nav-eta` (`0644`, Smack `*`, pure tmpfs RAM, immediate unlink on cancel/arrival/shutdown/bridge stop); 163 Rust unit tests passing.
+- `third_party/ioniqapp.env`, `docs/SETTINGS-GUIDE.md`: pins `IONIQAPP_VERSION=v2.8.53` (`715e3ee137c88ad913ed3309eac16fca78613e69`), adding `ioniq-evpanel.sh` `hd=0|1|2` + `pc_toggle.png` file-dropbox IPC (zero HTTP/`libssl` inside `AppNavi`), `IoniqSplitPanel.qml`, 9-language i18n, and `tests/evpanel-nav.sh`.
+</details>
+
+---
+
 ## v1.2.84 — 2026-12-28 — Kia Blue Theme Option (Home Icons, Kia Control & Split-Screen EV Dashboard), Resilient Built-in Wi-Fi USB Checksums & Bundled `IONIQ Tools v2.8.52` (`ioniqApp#95`, `#161`)
 
 - **New Kia Blue Theme Option & Automatic EV6 Detection (`ioniqApp#95`, bundled [`IONIQ Tools v2.8.52`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.52)):**
