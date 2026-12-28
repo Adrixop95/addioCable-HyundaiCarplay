@@ -2413,12 +2413,15 @@ static void *tun_down_thread(void *arg)
 		unsigned char h[4];
 		if (read_full(fd, h, 4)) { sleep(1); continue; }
 		uint32_t n = (uint32_t)h[0] << 24 | (uint32_t)h[1] << 16 | (uint32_t)h[2] << 8 | h[3];
-		if (n > TUN_MAX || read_full(fd, buf, n)) {
-			L("tunnel: bad record from the bridge (%u bytes) - direction off", n);
-			free(buf);
-			close(fd);
-			return NULL;
+		if (n > TUN_MAX) {
+			/* iap2bt died in the middle of a record: without what is in the pipe the next one starts clean */
+			struct pollfd pf = {fd, POLLIN, 0};
+			ssize_t r = 1;
+			while (r > 0 && poll(&pf, 1, 0) > 0) r = read(fd, buf, TUN_MAX);
+			L("tunnel: bad record from the bridge (%u bytes) - dropped what was in the pipe", n);
+			continue;
 		}
+		if (read_full(fd, buf, n)) { sleep(1); continue; }
 		void *d = mk(NULL, buf, n);
 		int32_t st = -1;
 		int had_session = 0;
@@ -2469,6 +2472,8 @@ static void tun_open(void)
 	L("tunnel: FIFOs open - iAP2 inside the CarPlay session on");
 }
 
+static size_t g_tun_owed;	/* under g_tun_mu: bytes of a cut-off record that are still to come */
+
 /* phone/session -> bridge; never blocks the AirPlay thread for long */
 static int tun_send(uint8_t kind, const void *data, uint32_t n)
 {
@@ -2487,17 +2492,30 @@ static int tun_send(uint8_t kind, const void *data, uint32_t n)
 	size_t lens[2] = {5, n};
 	int ok = 0, waited = 0;
 	pthread_mutex_lock(&g_tun_mu);
+	/* The end of a record that was cut off when the bridge did not read: the bridge still counts on these bytes
+	 * and would take the next record for them. The iAP2 checksum rejects that packet. */
+	while (g_tun_owed > 0 && waited < 1000) {
+		static const unsigned char zero[512];
+		ssize_t w = write(g_tun_up, zero, g_tun_owed < sizeof zero ? g_tun_owed : sizeof zero);
+		if (w > 0) { g_tun_owed -= (size_t)w; continue; }
+		if (w < 0 && errno != EAGAIN && errno != EINTR) { waited = 1000; break; }
+		struct pollfd pf = {g_tun_up, POLLOUT, 0};
+		poll(&pf, 1, 50), waited += 50;
+	}
+	size_t sent = 0;
 	for (int i = 0; i < 2 && waited < 1000; i++) {
 		size_t off = 0;
 		while (off < lens[i] && waited < 1000) {
 			ssize_t w = write(g_tun_up, parts[i] + off, lens[i] - off);
-			if (w > 0) { off += (size_t)w; continue; }
+			if (w > 0) { off += (size_t)w; sent += (size_t)w; continue; }
 			if (w < 0 && errno != EAGAIN && errno != EINTR) { waited = 1000; break; }
 			struct pollfd pf = {g_tun_up, POLLOUT, 0};
 			poll(&pf, 1, 50), waited += 50;
 		}
 		ok = off == lens[i];
 	}
+	if (sent > 0 && sent < lens[0] + lens[1]) g_tun_owed = lens[0] + lens[1] - sent;
+	if (sent < lens[0] + lens[1]) ok = 0;
 	pthread_mutex_unlock(&g_tun_mu);
 	if (!ok) L("tunnel: bridge not reading - %u bytes (kind %u) lost", n, kind);
 	return ok ? 0 : -1;
@@ -3075,7 +3093,7 @@ EXPORT int32_t _Z28CarPlayAppFrameworkRequestUIP26CarPlayAppFrameworkPrivatePKc(
 #define WANT_AUTO_MS 300	/* by the times in the log; seen: 14 to 76 ms */
 #define WANT_TOLD_MS 8000.0	/* how long the screen says that the phone did not answer */
 #define LEFT_MS 3000.0	/* the phone may still have the screen for a moment after the driver opened something else */
-#define LOST_TOLD_MS 45000.0	/* a phone that is still there is back after 8 to 20 s */
+#define LOST_TOLD_MS 120000.0	/* a phone that is still there is back after 8 to 20 s, in a bad moment after 83 s */
 #define OPENING_FILE CPAAC_RUNDIR "/cpaac.opening"
 #define WANT_CHAIN 3
 
@@ -6871,6 +6889,17 @@ static int16_t clamp_i16(int64_t v)
 	return (int16_t)v;
 }
 
+/* The device failed after a part: how much of the input it has played, without the `lost` output frames */
+static alsa_sframes_t pcm_conv_cut(snd_pcm_t *pcm, const int16_t *src, unsigned int s_ch, alsa_uframes_t in_done,
+                                   alsa_uframes_t lost, uint32_t step_fp, uint32_t phase_fp)
+{
+	alsa_uframes_t back = (alsa_uframes_t)(((uint64_t)lost * step_fp + 0xFFFFu) >> 16);
+	alsa_uframes_t done = in_done > back ? in_done - back : 1;
+	const int16_t *last = src + (done - 1) * s_ch;
+	pcm_conv_commit(pcm, phase_fp & 0xFFFFu, last[0], s_ch == 2 ? last[1] : last[0], 1);
+	return (alsa_sframes_t)done;
+}
+
 static alsa_sframes_t write_converted_pcm(WriteiFn fn, snd_pcm_t *pcm, const void *buf,
                                           alsa_uframes_t size, const PcmConvSlot *cfg)
 {
@@ -6912,6 +6941,7 @@ static alsa_sframes_t write_converted_pcm(WriteiFn fn, snd_pcm_t *pcm, const voi
 	int16_t out_buf[1024 * 2];
 	alsa_uframes_t out_fill = 0;
 	alsa_uframes_t in_done = 0;
+	alsa_uframes_t taken = 0;	/* what the device has taken: nothing and an error is an error, the caller repairs it */
 
 	for (alsa_uframes_t i = 0; i < size; i++) {
 		int16_t cur_l = (s_ch == 2) ? src[2 * i] : src[i];
@@ -6940,9 +6970,10 @@ static alsa_sframes_t write_converted_pcm(WriteiFn fn, snd_pcm_t *pcm, const voi
 				alsa_sframes_t wr = write_all_alsa_frames(fn, pcm, out_buf, out_fill, a_ch);
 				out_fill = 0;
 				if (wr < 0) {
-					pcm_conv_commit(pcm, phase_fp, prev_l, prev_r, has_prev);
-					return in_done > 0 ? (alsa_sframes_t)in_done : wr;
+					if (taken == 0) return wr;
+					return pcm_conv_cut(pcm, src, s_ch, in_done, 1024, step_fp, phase_fp);
 				}
+				taken += (alsa_uframes_t)wr;
 			}
 		}
 		phase_fp -= 0x10000u;
@@ -6953,8 +6984,8 @@ static alsa_sframes_t write_converted_pcm(WriteiFn fn, snd_pcm_t *pcm, const voi
 	if (out_fill > 0) {
 		alsa_sframes_t wr = write_all_alsa_frames(fn, pcm, out_buf, out_fill, a_ch);
 		if (wr < 0) {
-			pcm_conv_commit(pcm, phase_fp, prev_l, prev_r, has_prev);
-			return in_done > 0 ? (alsa_sframes_t)in_done : wr;
+			if (taken == 0) return wr;
+			return pcm_conv_cut(pcm, src, s_ch, in_done, out_fill, step_fp, phase_fp);
 		}
 	}
 	pcm_conv_commit(pcm, phase_fp, prev_l, prev_r, has_prev);

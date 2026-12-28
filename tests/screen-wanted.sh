@@ -105,7 +105,7 @@ static void replace(const char *s, int by, int with_gap)
 }
 static int phase(void) { int p = 0; FILE *f = fopen("cpaac.opening", "r"); if (f) { if (fscanf(f, "%d", &p) != 1) p = -1; fclose(f); } return p; }
 static void run(double s) { for (; s > 0; s -= 0.25) { clk += 250; poll_screen_wanted(); } }
-static void fresh(void) { add(HOME); run(12); clk += 60000; run(1); cms = uis = 0; gets_screen = 0; CUR = 2; BORROW = 0; g_session = &wireless; wireless = 1; cpaac_reset_screen_take_state(); }
+static void fresh(void) { add(HOME); run(12); clk += 60000; g_lost_ms = 0; run(1); cms = uis = 0; gets_screen = 0; CUR = 2; BORROW = 0; g_session = &wireless; wireless = 1; cpaac_reset_screen_take_state(); }
 /* a tap on the tile, as AppProjection handles it */
 static void tap(void) { add(TILE); request_ui(); }
 
@@ -272,7 +272,7 @@ int main(void)
 	fresh(); add(CP); CUR = 1; run(5); g_front.meant = 1; next_session(&other); CUR = 2; run(2); CHECK(phase() == 0, "ended by us, and the next one is there");
 	fresh(); add(CP); CUR = 1; run(5); g_session = NULL; g_front.meant = 1; run(2); CHECK(phase() == 0, "ended by us");
 	g_session = &wireless; CUR = 1; run(1); g_session = NULL; run(1); CHECK(phase() == 3, "and the next one that breaks off");
-	fresh(); CUR = 1; run(1); g_session = NULL; CUR = 2; run(47); CHECK(phase() == 0, "told for too long that it broke off");
+	fresh(); CUR = 1; run(1); g_session = NULL; CUR = 2; run(100); CHECK(phase() == 3, "a slow return, 83 s in the car, is too late"); run(22); CHECK(phase() == 0, "told for too long that it broke off");
 
 	/* a line with a NUL, one written in two parts, and a log that starts again */
 	fresh(); { FILE *f = fopen("am.log", "a"); fwrite("x\0y\n", 1, 4, f); fclose(f); }
