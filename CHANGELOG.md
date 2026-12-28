@@ -2,6 +2,11 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.97 (2026-12-28)
+
+- Recovers stuck wireless CarPlay states automatically (`#179`): adds slow 60-second Bluetooth retries for known phones when idle, tears down orphaned replaced tunnels on setup failure, preserves pending tunnel padding across partial sends, propagates ALSA conversion errors, confirms radio volume restoration before clearing `vs_radio_paused`, and resets calm `ap_keeper` restart budgets after 10 quiet minutes.
+- Bundles `IONIQ Tools v2.8.64`: adds **Lane Safety on Ignition** (`Stock`, `Warning Only`, `Off`) across all 9 languages (`ioniqApp#116`), plus automatic CarPlay foreground camera/dismiss guards and a tmpfs helper watchdog (`ioniqApp#117`).
+
 ## v1.2.96 (2026-12-28)
 
 - Tunes automatic fast-charger battery preconditioning lead time in `precond.rs` (`#178`, `ioniqApp#59`) from `(21 - T) * 2.5 + 1` to `((21 - T) * 3.3 + 5.0).clamp(10.0, 60.0)` minutes based on measured IONIQ 6 CAN warm-up traces (~5 min coolant lag before the coldest cell rises, then ~1 C per 3.3 min), and logs a throttled waiting summary every 5 minutes while approaching a fast charger.
