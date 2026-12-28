@@ -19,7 +19,7 @@ echo '{"Default Device Name": "Elantra", "Device Name": "", "Device Address": "0
 echo 02:00:00:44:55:66 > "$WLAN_ADDR_FILE"
 for fn in vbt_name vbt_custom_name vbt_model_ssid refresh_vbt_name p2p_disabled_wanted band_24_wanted no_vht_wanted \
           ht40_only_wanted ap_idle_opt ap_conf_plain ap_start cpie_wanted cpie_str_hex carplay_ie_meta carplay_ie_subtlvs \
-          carplay_ap_vendor_elems vehicular_ie_wanted mode_of cpie_plain mac_hex conf_24 conf_5 wireless_mode ap_up_saved; do
+          carplay_ap_vendor_elems vehicular_ie_wanted mode_of cpie_plain mac_hex conf_24 conf_5 wireless_mode ap_up_saved trial_read trial_write band_note try_5g_again; do
     awk -v n="$fn" 'index($0, n "(){") == 1 { on = 1 } on { print } on && /}[[:space:]]*$/ && (/^}/ || index($0, n "(){") == 1) { exit }' "$SRC"
 done | sed "s|/usr/sbin/wpa_supplicant|$TMP/wpa|" > "$TMP/fns.sh"
 L() { :; }; R_() { :; }; usb_mounts() { :; }; ap_pids() { :; }; ip() { :; }; wl() { echo ok; }
@@ -118,4 +118,21 @@ awk '/^ap_brief\(\)\{/{on=1} on{print} on && /^\}/{exit}' "$SRC" > "$TMP/ap_brie
     case "$out2" in *"ch=36 iw=AP") ;; *) echo "got2: $out2" >&2; exit 12 ;; esac
     case "$out2" in *iw_mhz=*) echo "unexpected iw_mhz: $out2" >&2; exit 13 ;; esac
 ) || fail "ap_brief iw_mhz check failed (rc=$?)"
+# One start without 5 GHz does not mean 2.4 GHz for good: two more tries, unless 2.4 GHz is what is wanted.
+sync() { :; }
+rm -f "$OM/iap2/band_24" "$BOOTAP".*
+again() { if ap_up_saved; then echo saved; else echo looks; fi; }
+two4() { printf 'network={\n    frequency=2437\n}\n' > "$BOOTAP"; }
+two4; FELL_24=""; band_note
+[ "$(again)" = saved ] || fail "2.4 GHz by choice (band=2.4 on the stick) is looked at again"
+FELL_24=1; band_note
+[ "$(again) $(again) $(again) $(again)" = "looks looks saved saved" ] || fail "after a fallback"
+band_note; [ "$(again)" = saved ] || fail "a new fallback starts the tries again"
+printf 'network={\n    frequency=5180\n}\n' > "$BOOTAP"; band_note
+[ ! -f "$BOOTAP.fell24" ] || fail "5 GHz works again: the note stays"
+two4; band_note; : > "$OM/iap2/band_24"
+[ "$(again)" = saved ] || fail "band_24"
+rm -f "$OM/iap2/band_24"; FELL_24=""
+# ap_up says so in both places where it gives up on 5 GHz
+[ "$(grep -c 'FELL_24=1; ' "$SRC")" = 2 ] || fail "FELL_24 is not set twice"
 echo "ap-conf: ok ($n configurations)"

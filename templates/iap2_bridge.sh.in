@@ -1278,6 +1278,7 @@ ap_up(){
     evict_oem_wifi
     L "evicted the OEM station stack (supplicantmanager runtime-masked)"
   fi
+  FELL_24=""
   # band: 5 GHz by default in this build; band_24 marker or band=2.4 in iap2_ap.txt keeps 2.4 GHz
   BAND=5
   band_24_wanted && BAND=2.4
@@ -1307,7 +1308,7 @@ ap_up(){
         F5=$(pick_5g); [ -n "${F5% }" ] && { AP_COUNTRY=$cc; L "country $cc: 5 GHz candidates $F5"; break; }
       done
     fi
-    [ -n "${F5% }" ] || L "no usable 5 GHz channel - staying on 2.4 GHz"
+    [ -n "${F5% }" ] || { FELL_24=1; L "no usable 5 GHz channel - staying on 2.4 GHz"; }
   fi
   ON5=""
   : > "$WPA5"
@@ -1331,7 +1332,7 @@ ap_up(){
   done
   if [ -n "$F5" ]; then
     if [ -z "$ON5" ]; then
-      conf_24 > "$R/ap_conf"; L "falling back to 2.4 GHz ($(conf_24))"
+      FELL_24=1; conf_24 > "$R/ap_conf"; L "falling back to 2.4 GHz ($(conf_24))"
       ap_start >> "$LOG" 2>&1
       wait_ap 20 && L "AP on air: $(ap_brief)" || L "AP FAILED to come up: $(ap_brief) - the phone cannot join Wi-Fi"
     fi
@@ -2334,6 +2335,21 @@ boot_cache_save(){
   fi
   c=$(cat "$R/ap_conf" 2>/dev/null); [ -f "$c" ] && cp "$c" "$BOOTAP" 2>/dev/null
   chmod 600 "$BOOTC" "$BOOTAP" 2>/dev/null; trial_write "$TRIAL" 0
+  band_note
+}
+# 5 GHz was wanted but only 2.4 GHz came up (FELL_24, from ap_up). The next starts take the saved 2.4 GHz
+# without looking, so one bad start would mean 2.4 GHz for good: $BOOTAP.fell24 has how often 5 GHz was
+# tried again since then.
+band_note(){
+  if grep -q '^[[:space:]]*frequency=5' "$BOOTAP" 2>/dev/null; then rm -f "$BOOTAP.fell24"
+  elif [ -n "${FELL_24:-}" ] && [ ! -f "$BOOTAP.fell24" ]; then trial_write "$BOOTAP.fell24" 0; fi
+}
+# Twice only: where 5 GHz never works, looking for it costs up to a minute.
+try_5g_again(){
+  [ -f "$BOOTAP.fell24" ] && ! band_24_wanted || return 1
+  _t5=$(trial_read "$BOOTAP.fell24"); [ "$_t5" -lt 2 ] || return 1
+  trial_write "$BOOTAP.fell24" "$((_t5+1))" || return 1
+  L "the saved AP is a 2.4 GHz one that was only taken because 5 GHz failed - trying 5 GHz again ($((_t5+1)) of 2)"
 }
 # vbtd is actually running the patched image (verify running exe sha, not path/inode equality)
 vbtd_patched(){ p=$(vbtd_pid); [ -n "$p" ] && [ -n "${VBTD_PATCHED_SHA:-}" ] && [ "$(sha "/proc/$p/exe")" = "$VBTD_PATCHED_SHA" ]; }
@@ -2355,6 +2371,7 @@ ap_up_saved(){
     band_24_wanted && { L "band_24 requested - skipping cached 5 GHz boot-ap.conf"; return 1; }
     c=$R/5g-wpa_ap.conf
   else
+    ! try_5g_again || return 1
     c=$R/wpa_ap.conf
   fi
   cp "$BOOTAP" "$c"
