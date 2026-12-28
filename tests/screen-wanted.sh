@@ -343,6 +343,33 @@ int main(void)
 	{ FILE *f = fopen("cpaac.requi", "w"); fputs("phone:\n", f); fclose(f); }
 	run(16.0); g_session = &wireless; run(0.5);
 	CHECK(cms == 0 && ui_any == 0, "requi expires after 15 s TTL");
+	/* the driver opens another screen while it waits for the phone: that one stays. What the car itself shows after a
+	 * camera or the start screen is no choice, and nothing opens over these two (car logs: 12, 25, then 11 or 110
+	 * with reason 800; 10, then 11 with reason 12) */
+	{
+		static const struct { const char *before, *then, *after; int at_once, want; const char *what; } c[] = {
+			{0, SHOW("APP_RADIO", "1", "30"), 0, 0, 0, "requi: radio after the key"},
+			{0, HOME, 0, 0, 0, "requi: Home after the key"},
+			{0, HOME, 0, 1, 1, "requi: Home that comes with the key itself"},
+			{0, SHOW("APP_CAMERA", "25", "800"), 0, 0, 0, "requi: not over the camera"},
+			{0, SHOW("APP_CAMERA", "25", "800"), SHOW("APP_HOME", "11", "800"), 0, 1, "requi: after the camera"},
+			{SHOW("APP_CAMERA", "12", "800"), SHOW("APP_HOME", "11", "800"), 0, 0, 1, "requi: key during the camera"},
+			{SHOW("APP_STANDBY", "10", "10"), SHOW("APP_HOME", "11", "12"), 0, 0, 1, "requi: key on the start screen"},
+			{SHOW("APP_CAMERA", "12", "800"), SHOW("APP_HOME", "11", "800"), SHOW("APP_RADIO", "1", "30"), 0, 0, "requi: camera, Home, then radio"},
+			{0, 0, 0, 0, 1, "requi: no other screen"},
+		};
+		for (unsigned i = 0; i < sizeof c / sizeof c[0]; i++) {
+			fresh(); g_session = NULL; ui_any = 0;
+			if (c[i].before) { add(c[i].before); run(1.0); }
+			{ FILE *f = fopen("cpaac.requi", "w"); fputs("maps:\n", f); fclose(f); }
+			run(c[i].at_once ? 0.5 : 3.0);
+			if (c[i].then) { add(c[i].then); run(3.0); }
+			if (c[i].after) { add(c[i].after); run(1.0); }
+			g_session = &wireless; run(1.0);
+			CHECK(ui_any == c[i].want && cms == c[i].want, c[i].what);
+			add(HOME); run(16.0);
+		}
+	}
 	/* wired session: never calls RequestUI */
 	fresh(); wireless = 0; ui_any = 0; last_ui_url[0] = '\0';
 	{ FILE *f = fopen("cpaac.requi", "w"); fputs("maps:\n", f); fclose(f); }

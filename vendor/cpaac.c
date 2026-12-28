@@ -2951,7 +2951,19 @@ static struct {
 	int meant;	/* we ended the session ourselves, for example for Android Auto; under g_sess_mu */
 } g_front;
 
-enum { WANT_NONE, WANT_CARPLAY, WANT_HOME, WANT_CAMERA, WANT_OTHER, WANT_ROLLBACK };
+/* A CarPlay page that IONIQ Tools asked for (a key set to Maps, Music, ...), see poll_requi() */
+#define REQUI_FILE CPAAC_RUNDIR "/cpaac.requi"
+#define REQUI_TTL_MS 15000.0
+#define REQUI_SAME_MS 2000.0	/* a screen change this soon after the key belongs to the key */
+static struct {			/* only cp_ctrl_thread uses it */
+	int pending;
+	double since;
+	char url[24];
+} g_requi;
+enum { SCR_UNKNOWN, SCR_NORMAL, SCR_PASSING };
+static int g_screen;	/* SCR_PASSING = a camera or the start screen, which goes away without the driver */
+
+enum { WANT_NONE, WANT_CARPLAY, WANT_HOME, WANT_CAMERA, WANT_START, WANT_OTHER, WANT_ROLLBACK };
 
 static int want_line(const char *s)
 {
@@ -2961,7 +2973,8 @@ static int want_line(const char *s)
 	p = strstr(p, "][");
 	if (!p) return WANT_NONE;
 	long app = strtol(p + 2, NULL, 10);
-	return app == 110 ? WANT_CARPLAY : app == 11 ? WANT_HOME : app == 12 || app == 25 ? WANT_CAMERA : WANT_OTHER;
+	return app == 110 ? WANT_CARPLAY : app == 11 ? WANT_HOME : app == 12 || app == 25 ? WANT_CAMERA
+	       : app == 10 ? WANT_START : WANT_OTHER;
 }
 
 /* "... | (2026-12-27)19:18:18.062 " -> ms of the day, -1 = no time in the line */
@@ -2983,8 +2996,23 @@ static long long want_stamp(const char *s)
 	return ((y * 12LL + m) * 31 + d) * 86400000LL + at;
 }
 
+/* The driver went to another screen: a page that still waits for the phone must not take it away (what the car shows
+ * after a camera or the start screen is no choice of the driver). */
+static void requi_screen(int e, double now)
+{
+	if (e == WANT_NONE || e == WANT_ROLLBACK) return;
+	int passing = e == WANT_CAMERA || e == WANT_START;
+	if (g_requi.pending && !passing && e != WANT_CARPLAY && g_screen == SCR_NORMAL && now - g_requi.since > REQUI_SAME_MS) {
+		L("requi: the driver went to another screen - '%s' dropped", g_requi.url);
+		g_requi.pending = 0;
+	}
+	g_screen = passing ? SCR_PASSING : SCR_NORMAL;
+}
+
 static void want_event(int e, double now, long at, int with_phone)
 {
+	requi_screen(e, now);
+	if (e == WANT_START) e = WANT_OTHER;
 	if (e == WANT_ROLLBACK) {
 		if (g_want.chain > 0 && with_phone) g_want.blind = 1;
 		g_want.since = 0;
@@ -3204,14 +3232,6 @@ static int want_poll(double now)
 	return 1;
 }
 
-#define REQUI_FILE CPAAC_RUNDIR "/cpaac.requi"
-#define REQUI_TTL_MS 15000.0
-static struct {			/* only cp_ctrl_thread uses it */
-	int pending;
-	double since;
-	char url[24];
-} g_requi;
-
 static int requi_url_allowed(const char *s)
 {
 	return strcmp(s, "") == 0 ||
@@ -3223,7 +3243,7 @@ static int requi_url_allowed(const char *s)
 
 /* External CarPlay RequestUI trigger (Issue #81): IONIQ Tools writes a URL scheme ("maps:",
  * "nowplaying:", "music:", "phone:", or "") to /run/iap2bt/cpaac.requi. Queued up to 15 s if
- * the wireless CarPlay session is still connecting. */
+ * the wireless CarPlay session is still connecting, unless the driver opens another screen meanwhile. */
 static int poll_requi(double now)
 {
 	int fd = open(REQUI_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -3258,6 +3278,7 @@ static int poll_requi(double now)
 		g_requi.pending = 0;
 		return 0;
 	}
+	if (g_screen == SCR_PASSING) return 1;	/* not over a camera */
 	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
 	if (!priv) return 1;
 	if (*(const int32_t *)((const unsigned char *)priv + 0x1e8) > 0) return 1;
