@@ -38,10 +38,10 @@ and reports `bluetooth: vbtd-63 patch`. The bridge then runs the same path as
 `vbtd-51`: `patch_vbtd` installs the patched daemon at `/tmp/vbtd` (before
 `vbtd.service` starts on the fast boot path), and `iap2bt` reads the RX/TX FIFOs
 with Android Auto routed to the receiver socket. `unbind_vbtd` restores
-`/tmp/vbtd -> /app/bin/vbtd-63` on `off` and uninstall. Car-verified on a 260128
-PCB 12 EV6 with an Archer T3U through a USB hub (2026-12-23): wireless Android Auto
+`/tmp/vbtd -> /app/bin/vbtd-63` on `off` and uninstall. Car-verified on a 260128 PCB 12 EV6 with an Archer T3U (`2357:012d`, `88x2bu`) through a USB hub (2026-12-23): wireless Android Auto
 with media audio, wireless Apple CarPlay (iPhone XS, iOS 17), and a live `off` that
 restored the `/tmp/vbtd` symlink and restarted Bluetooth on the stock `vbtd-63` (`c56b68fd…`).
+Also car-verified on Kia EV6 (`260820` `vbtd-63`, `v1.2.90+`) with a TP-Link Archer T2U (`2357:011f`, `8821au`): 5 GHz Wireless Android Auto via `rtw_regd_src=0`.
 
 ## Kia EV6: connect the adapter through a USB hub
 
@@ -70,9 +70,11 @@ internal 8051 MAC/RF bring-up. A USB hub terminates the car's CDP link once on
 its upstream port and presents a clean, short-trace Standard Downstream Port
 (SDP) to the adapter.
 
-Put a USB hub between the car and the adapter (powered is best, and an
-unpowered passive hub also works because the `MAX20037` buck rail itself
-supplies up to 2.4 A). With the hub the EV6 came up every time. When the
+Put a USB hub between the car and the adapter (prefer a plain USB 2.0 data hub or a
+powered hub; some bus-powered USB 3.0 hubs whose downstream ports expose combo-PHY or
+BC1.2 charging handshakes can trigger the same cold-boot `2412 MHz` register wedge on
+`RTL88x2BU` adapters such as the Archer T3U / T3U Nano). With a clean USB 2.0 or powered
+hub the EV6 came up every time. When the
 adapter is connected directly and fails to bind, gets stuck on the wrong
 channel, or stays invisible on RF (`WifiConnectStatus` failure with 0
 associated stations), addioCable logs it and shows a pop-up ("Wi-Fi adapter

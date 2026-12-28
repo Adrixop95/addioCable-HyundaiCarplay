@@ -64,9 +64,9 @@ pub struct Precond {
     seen: Option<Instant>,
 }
 
-/// The coldest part gains about 0.4 C per minute, so a cold battery starts earlier.
+/// The coldest part gains about 0.4 C per minute, so a cold battery starts earlier (up to 60 min / 2 cycles).
 fn lead_secs(temp_c: f32) -> u64 {
-    (((TARGET_C - temp_c) * 2.5 + 1.0).clamp(10.0, 45.0) * 60.0) as u64
+    (((TARGET_C - temp_c) * 2.5 + 1.0).clamp(10.0, 60.0) * 60.0) as u64
 }
 
 fn parse_min_soc(raw: &str) -> Option<f64> {
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn starts_when_near_enough_for_the_temperature() {
-        assert_eq!([-5.0, 6.0, 15.0, 19.0].map(|t| lead_secs(t) / 60), [45, 38, 16, 10]);
+        assert_eq!([-15.0, -5.0, 6.0, 15.0, 19.0].map(|t| lead_secs(t) / 60), [60, 60, 38, 16, 10]);
         let c = |kw, min: u64| Charger { kw, secs: Some(min * 60) };
         assert!(due(c(300, 38), Some(60.0), Some(6.0), DEFAULT_MIN_SOC));
         assert!(!due(c(300, 39), Some(60.0), Some(6.0), DEFAULT_MIN_SOC));

@@ -2,6 +2,15 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.92 (2026-12-28)
+
+- Adds opt-in Pause CarPlay Playback While Muted (`#170`, `ioniqApp#58`): when `/rw_data/om/iap2/mute_pause` is enabled, `iap2bt` watches AudioManager `SinkMuteStateChanged` and sends an explicit HID Consumer `Pause` (`0xB1`, added to the wireless CarPlay HID descriptor) on mute and `Play` (`0xB0`) on unmute only if our mute paused it and no call, Siri mic activity, manual change, or car audio takeover occurred in between.
+- Fixes Broadcom CYW88359 5 GHz bandwidth cap ordering in `apply_wl_ap_pre()` (`#34`): writes `vhtmode`, then `mimo_bw_cap` (`0` for 20 MHz, `1` for 40/80 MHz), and `bw_cap 5g` last so legacy `mimo_bw_cap 1` never resets `bw_cap 5g 0x3` back to `0x7`, and adds live `iap2_bridge.sh reload-ap` for on-screen hotspot band/width switching without rebooting.
+- Improves USB Wi-Fi cold-boot failure detection and replug recovery (`#168`, `#169`): aborts stuck-channel `wait_ap` waits after 10 s instead of ~54 s, logs USB hub topology (`usb-wifi.sh where`) and redacted kernel USB/Wi-Fi lines once per boot, waits up to 10 min for an adapter replug, refreshes DHCP + `iap2bt` credentials on the new `wlan0`, and documents TP-Link Archer T2U (`2357:011f`, `8821au`, `ioniqApp#61`) and plain USB 2.0 / powered hub guidance in `docs/USB-WIFI.md` and `docs/SUPPORTED.md`.
+- Adds opt-in CarPlay Display Scale separately for Classic and CarPlay Ultra (`#171`): `/rw_data/om/iap2/scale.conf` (`classic=` / `ultra=` percent) scales reported physical panel dimensions in mm while preserving native pixel resolution, view areas, corners, and 1:1 touch coordinates (yields to explicit `display.conf` or `display_stock`).
+- Raises automatic DC fast-charger battery preconditioning cold-weather lead-time ceiling from 45 min to 60 min in `src/precond.rs` (`ioniqApp#109`, matching the two-cycle 2 x 30 min heating budget for -5 C to -15 C winter drives while leaving mild temperatures unchanged).
+- Bundles `IONIQ Tools v2.8.61`.
+
 ## v1.2.91 (2026-12-28)
 
 - Extends synchronized Day/Night theme support (`#166`) across both CarPlay and Android Auto (wired and wireless): hooks `CAndroidAutoInterface::sendNightModeData(bool)` via GOT in `vendor/aawireless.c` alongside `vendor/cpaac.c`, sharing `cpaac_resolve_night_mode()` and `/run/iap2bt/cpaac.theme` with live 1 s polling serialized against `deinit()` / teardown.

@@ -839,14 +839,15 @@ apply_wl_ap_pre(){   # apply_wl_ap_pre <is_5g: 1|0>
     "$_wlc" -i wlan0 down >/dev/null 2>&1 || true
     "$_wlc" -i wlan0 mpc 0 >/dev/null 2>&1 || true
     if [ "$_is5" = "1" ]; then
-      # Set vhtmode BEFORE bw_cap so CYW88359 (wlbga5g80=1) accepts narrower 20/40 MHz caps (#34).
+      # Set vhtmode and legacy mimo_bw_cap BEFORE bw_cap 5g: on CYW88359 (wlbga5g80=1),
+      # mimo_bw_cap 1 resets bw_cap 5g back to 0x7, so bw_cap 5g must be written last (#34).
       _r2=$("$_wlc" -i wlan0 vhtmode "$_vm" 2>&1 || true)
-      _r1=$("$_wlc" -i wlan0 bw_cap 5g "$_bw" 2>&1 || true)
       if [ "$_bw" = "0x1" ]; then
         "$_wlc" -i wlan0 mimo_bw_cap 0 >/dev/null 2>&1 || true
-      elif [ "$_bw" = "0x3" ]; then
+      else
         "$_wlc" -i wlan0 mimo_bw_cap 1 >/dev/null 2>&1 || true
       fi
+      _r1=$("$_wlc" -i wlan0 bw_cap 5g "$_bw" 2>&1 || true)
     fi
     "$_wlc" -i wlan0 wme_apsd "$_apsd" >/dev/null 2>&1 || true
     "$_wlc" -i wlan0 scansuppress 1 >/dev/null 2>&1 || true
@@ -2599,7 +2600,7 @@ dlt_keeper(){
 }
 
 LOG=$OM/iap2-bridge-$MODE.log     # one log per mode, so `off` never overwrites the status capture
-case "$MODE" in usbboot|apkeeper|dltkeeper|chanmon|boot|bootrun|uninstall|hudshimearly|hudshimwait|vs-start|vs-stop|ap-restore|reset-fuse) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
+case "$MODE" in usbboot|apkeeper|dltkeeper|chanmon|boot|bootrun|uninstall|hudshimearly|hudshimwait|vs-start|vs-stop|ap-restore|reload-ap|reset-fuse) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
 
 # extra iap2bt settings for the runtime config (persistent or stick), e.g. hud_tty=/dev/ttyS1
 append_extra_boot(){
@@ -3125,6 +3126,31 @@ ap-restore)
   ensure_ll6
   dhcp_up
   iap2bt_back
+  exit 0
+  ;;
+reload-ap)
+  UP=1; LOG=$APLOG
+  rm -f "$BOOTAP" "$BOOTAP.fell24"
+  if [ -f "$R/disabled" ] || [ ! -d "$R" ] || [ -z "$(ap_pids)" ]; then
+    L "reload-ap: cleared boot-ap.conf (AP not active; new band/width applies on next start)"
+    exit 0
+  fi
+  L "reload-ap: reloading SoftAP on updated band/width"
+  AP_SSID=""; AP_PSK=""
+  kill_pidfile "$R/apkeeper.pid" apkeeper
+  for p in $(ap_pids); do kill "$p" 2>/dev/null; done; sleep 0.5
+  if ap_up; then
+    c=$(cat "$R/ap_conf" 2>/dev/null)
+    if [ -f "$c" ] && ap_on_air; then
+      cp "$c" "$BOOTAP" 2>/dev/null && chmod 600 "$BOOTAP" 2>/dev/null || true
+      band_note
+      _rch=$(ap_chan)
+      if [ -n "$_rch" ] && [ -s "$BOOTC" ]; then
+        sed "s/^channel=.*/channel=$_rch/" "$BOOTC" > "$BOOTC.tmp" 2>/dev/null && mv -f "$BOOTC.tmp" "$BOOTC" && chmod 600 "$BOOTC" 2>/dev/null || rm -f "$BOOTC.tmp"
+      fi
+      [ ! -d "$USB_WIFI" ] || start_ap_keeper
+    fi
+  fi
   exit 0
   ;;
 reset-fuse)

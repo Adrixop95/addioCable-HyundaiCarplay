@@ -26,7 +26,7 @@ Check **Software Version**:
 | **Hyundai Tucson (`NX4` ICE & HEV, EU)** | `260820` (`260128` supported) | Verified | Verified | Cluster TBT verified (CarPlay & Android Auto; IONIQ Tools verified on `NX4AS.S5BLC.ARU`) | **Verified** |
 | **Other Linux Gen5W_L cars** with matching software & Wi-Fi chip | `260128` / `260820` | Supported | Supported | Auto-detected (`2d` vs `3gen` via `CANService`) | Allowed by safety check |
 | **Older or newer Gen5W_L builds** (not `260128` / `260820`) | Other | — | — | — | **Blocked by safety check** *(update car firmware or port via `docs/REPRODUCE.md`)* |
-| **[USB Wi-Fi fallback](USB-WIFI.md)** *(e.g. non-Wi-Fi Kia EV6)* | Matching pair (`260128` or `260820`) and active `vbtd-51` or `vbtd-63` | Car-verified (EV6, 260128, iPhone XS iOS 17) | Car-verified (EV6, 260128, Archer T3U through a USB hub) | Early HUD filter skipped | **Experimental (EV6 260128 car-verified; 260820 `vbtd-63` supported)**. See [vbtd-63 receive-tap patch](USB-WIFI.md#vbtd-63-receive-tap-patch-ev6). |
+| **[USB Wi-Fi fallback](USB-WIFI.md)** *(e.g. non-Wi-Fi Kia EV6)* | Matching pair (`260128` or `260820`) and active `vbtd-51` or `vbtd-63` | Car-verified (EV6, 260128, iPhone XS iOS 17) | Car-verified (EV6 260128 Archer T3U `88x2bu`; EV6 260820 Archer T2U `2357:011f` `8821au` `v1.2.90+` through a USB hub) | Early HUD filter skipped | **Experimental (EV6 260128 & 260820 `vbtd-63` car-verified)**. See [vbtd-63 receive-tap patch](USB-WIFI.md#vbtd-63-receive-tap-patch-ev6). |
 | **Android-based Gen5W** or **ccNC** head units | Any | — | — | — | **Not supported** *(completely different OS/hardware)* |
 
 ---
