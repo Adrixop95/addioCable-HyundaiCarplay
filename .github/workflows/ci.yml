@@ -137,6 +137,7 @@ jobs:
           sh tests/display-layout.sh
           sh tests/session-lock.sh
           sh tests/screen-wanted.sh
+          sh tests/session-end.sh
           sh tests/dual-nav.sh
           sh tests/aa-dpi.sh
           sh tests/aa-split.sh
