@@ -68,4 +68,44 @@ stick 0; run IONIQAIO_FROM_IQ=1; got=$(seen)
 # no marker: nothing on the screen
 stick 0; mv "$tmp/usb/deploy" "$tmp/usb/deploy.done"; run A=1; got=$(seen)
 [ -z "$got" ] || fail "without a marker: $got"
+
+# --- a setting on the same stick: both are done, with one insert ---
+installed() { [ -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] && [ -f "$tmp/usb/deploy.done" ]; }
+for m in lang-pl diag-on frames-on delay-on margin-on smooth-off altopus48-on alertpcm-on aa-precond-on lane-info; do
+	stick 0; : > "$tmp/usb/$m"; run A=1
+	installed || fail "deploy + $m: not installed: $(cat "$tmp/usb/CONTROL.log")"
+	case "$m" in
+	lane-info) [ -f "$tmp/usb/$m" ] || fail "deploy + $m: the marker is for the next insert" ;;
+	*) [ -f "$tmp/usb/$m.done" ] || fail "deploy + $m: the setting was left out" ;;
+	esac
+	[ "$m" != alertpcm-on ] || [ -f "$tmp/rw/om/iap2/alertpcm" ] || fail "alertpcm-on is lost in the install"
+done
+stick 0; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/rw/om/iap2/alertpcm"; run A=1
+installed && [ ! -f "$tmp/rw/om/iap2/alertpcm" ] || fail "an old alertpcm must go with an install"
+
+# a setting alone: no install
+stick 0; rm "$tmp/usb/deploy"; : > "$tmp/usb/margin-on"; run A=1
+[ -f "$tmp/usb/margin-on.done" ] && [ ! -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] || fail "margin-on alone"
+
+# flight-box stays on the stick: the other markers still count
+for m in lang-pl logs frames-on margin-off aa-dpi-160; do
+	stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/usb/flight-box"; : > "$tmp/usb/$m"; run A=1
+	[ ! -f "$tmp/usb/$m" ] || fail "flight-box + $m: ignored"
+done
+# every marker that payload.sh asks for is in the list of the flight-box
+list=" $(sed -n 's/^	for _m in \(deploy deploy-all .*\); do$/\1/p' usb-control/payload.sh) "
+for m in $(grep -o 'has_marker [a-z][a-z0-9-]*' usb-control/payload.sh | sed 's/has_marker //' | sort -u); do
+	case "$m" in uninstall*) continue ;; esac	# comes before it
+	case "$list" in *" $m "*) ;; *) fail "$m is not in the list of the flight-box" ;; esac
+done
+
+# off means off for IONIQ Tools too, which restores its own copy at every start
+stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om" "$tmp/rw/ioniqapp"
+: > "$tmp/rw/om/aa-precond"; echo 1 > "$tmp/rw/ioniqapp/auto_precond"; : > "$tmp/usb/aa-precond-off"; run A=1
+[ ! -f "$tmp/rw/om/aa-precond" ] && [ ! -f "$tmp/rw/ioniqapp/auto_precond" ] || fail "aa-precond-off comes back"
+
+# uninstall leaves nothing
+stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/rw/om/aa-precond"; : > "$tmp/rw/om/iap2-udp.pcap"; : > "$tmp/rw/om/ev-soc"
+: > "$tmp/usb/uninstall-carplay"; run A=1
+[ ! -e "$tmp/rw/om" ] || fail "uninstall leaves $(ls "$tmp/rw/om")"
 echo "install-popup: ok"

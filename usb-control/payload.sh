@@ -151,6 +151,8 @@ find_marker() {
 	return 1
 }
 has_marker() { [ -n "$(find_marker "$1")" ]; }
+# After a setting: an install on the same stick still has to run.
+end_unless_deploy() { has_marker deploy || has_marker deploy-all || exit 0; }
 MARKER_RO=0
 # The wireless mode, written whole or not at all, with a line on who changed it and when: a car that
 # starts only Android Auto looks like a broken CarPlay. IONIQ Tools writes the same file.
@@ -265,7 +267,7 @@ if has_marker uninstall-carplay || has_marker uninstall-all || has_marker uninst
 	umount -l /app/lib/libCarPlayAppFramework.so 2>/dev/null || true
 	umount -l /usr/lib/libdlt.so.2.17.0 2>/dev/null || true
 	rm -rf /rw_data/om/iap2 /rw_data/om/a /rw_data/om/b /rw_data/om/mm /rw_data/om/audio /rw_data/om/history /rw_data/om/flight-last-session
-	rm -f /rw_data/om/mode-changes.log /rw_data/om/deploy.running
+	rm -f /rw_data/om/mode-changes.log /rw_data/om/deploy.running /rw_data/om/aa-precond /rw_data/om/iap2-udp.pcap
 	rm -f /rw_data/om/ev-soc /rw_data/om/ev-soh /rw_data/om/vbt-capture.log /rw_data/om/cpaac-live.log /rw_data/om/iap2bt.log /rw_data/om/flight-recorder.log /rw_data/om/iap2-*.log
 	rmdir /rw_data/om 2>/dev/null || true
 	rm -f "$usb_root/deploy" "$usb_root/deploy-all" "$usb_root/collect" "$usb_root/collect-keep" "$usb_root/flight-box" 2>/dev/null
@@ -344,8 +346,11 @@ if [ -f "$usb_root/flight-box" ]; then
 		log "flight-box: snapshot saved -> ${snap:-flight-logs} (stays armed, no reboot)"
 	fi
 	_more=0
-	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light; do
+	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
 		has_marker "$_m" && { _more=1; break; }
+	done
+	for _m in "$usb_root"/aa-dpi-[0-9]*; do
+		case "$_m" in *.done) ;; *) [ ! -f "$_m" ] || _more=1 ;; esac
 	done
 	[ "$_more" -eq 1 ] || exit 0
 fi
@@ -551,7 +556,7 @@ if [ -f "$usb_root/rt-on" ] || [ -f "$usb_root/rt-off" ]; then
 		mv "$usb_root/rt-off" "$usb_root/rt-off.done" 2>/dev/null
 		[ -f "$usb_root/rt-on.done" ] && printf '1\n' > "$usb_root/collect" && log "rt: collect armed for next insert"
 	fi
-	exit 0
+	end_unless_deploy
 fi
 
 if [ -f "$usb_root/frames-on" ] || [ -f "$usb_root/frames-off" ]; then
@@ -563,7 +568,7 @@ if [ -f "$usb_root/frames-on" ] || [ -f "$usb_root/frames-off" ]; then
 	open_smack /run/iap2bt/cpaac.smooth
 	log "frames: $FV written live (run + persistent)"
 	for m in frames-on frames-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
+	end_unless_deploy
 fi
 
 if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
@@ -575,7 +580,7 @@ if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	open_smack /run/iap2bt/cpaac.delay
 	log "delay: ema_ms=$DV written live (run + persistent)"
 	for m in delay-off delay-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
+	end_unless_deploy
 fi
 
 if has_marker aa-precond-on || has_marker aa-precond-off; then
@@ -583,11 +588,11 @@ if has_marker aa-precond-on || has_marker aa-precond-off; then
 		mkdir -p /rw_data/om; : > /rw_data/om/aa-precond; open_smack /rw_data/om/aa-precond
 		log "aa-precond: on (needs IONIQ Tools)"
 	else
-		rm -f /rw_data/om/aa-precond
+		rm -f /rw_data/om/aa-precond /rw_data/ioniqapp/auto_precond	# or IONIQ Tools switches it on again at the next start
 		log "aa-precond: off"
 	fi
 	consume_marker aa-precond-on; consume_marker aa-precond-off
-	has_marker deploy || has_marker deploy-all || exit 0
+	end_unless_deploy
 fi
 
 if has_marker swrc-swap-on || has_marker swrc-swap-off; then
@@ -599,7 +604,7 @@ if has_marker swrc-swap-on || has_marker swrc-swap-off; then
 		log "swrc-swap: off (live in <500 ms, no reboot)"
 	fi
 	consume_marker swrc-swap-on; consume_marker swrc-swap-off
-	has_marker deploy || has_marker deploy-all || exit 0
+	end_unless_deploy
 fi
 
 if has_marker dual-nav-on || has_marker dual-nav-off; then
@@ -613,7 +618,7 @@ if has_marker dual-nav-on || has_marker dual-nav-off; then
 		log "dual-nav: off (live in <=1 s, no reboot)"
 	fi
 	consume_marker dual-nav-on; consume_marker dual-nav-off
-	has_marker deploy || has_marker deploy-all || exit 0
+	end_unless_deploy
 fi
 
 if has_marker tbt-onboard || has_marker tbt-phone; then
@@ -627,7 +632,7 @@ if has_marker tbt-onboard || has_marker tbt-phone; then
 		log "tbt-source: phone CarPlay/AA (live in <=500 ms, no reboot)"
 	fi
 	consume_marker tbt-onboard; consume_marker tbt-phone
-	has_marker deploy || has_marker deploy-all || exit 0
+	end_unless_deploy
 fi
 
 # Android Auto display DPI override (#148): aa-dpi-stock / aa-dpi-default / aa-dpi-off,
@@ -696,7 +701,7 @@ if [ -n "$_aadpi_action" ]; then
 	if [ -n "$_aadpi_dyn" ] && [ -f "$_aadpi_dyn" ]; then
 		mv "$_aadpi_dyn" "${_aadpi_dyn}.done" 2>/dev/null || rm -f "$_aadpi_dyn" 2>/dev/null || true
 	fi
-	has_marker deploy || has_marker deploy-all || exit 0
+	end_unless_deploy
 fi
 
 # Vehicle state and CarPlay dock, standalone (with deploy it is handled in the deploy block): kept in
@@ -823,7 +828,7 @@ if [ -f "$usb_root/smooth-off" ] || [ -f "$usb_root/smooth-max3" ] || [ -f "$usb
 	open_smack /run/iap2bt/cpaac.smooth
 	log "smooth: max_ms=$SMV written live (run + persistent)"
 	for m in smooth-off smooth-max3 smooth-max6 smooth-max15; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
+	end_unless_deploy
 fi
 
 if [ -f "$usb_root/margin-off" ] || [ -f "$usb_root/margin-on" ]; then
@@ -835,13 +840,14 @@ if [ -f "$usb_root/margin-off" ] || [ -f "$usb_root/margin-on" ]; then
 	open_smack /run/iap2bt/cpaac.margin
 	log "margin: extra_ms=$MV written live (run + persistent)"
 	for m in margin-off margin-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
+	end_unless_deploy
 fi
 
 if [ -f "$usb_root/alertpcm-on" ] || [ -f "$usb_root/alertpcm-off" ]; then
 	mkdir -p /rw_data/om/iap2 /run/iap2bt
 	if [ -f "$usb_root/alertpcm-on" ]; then
 		rm -f /rw_data/om/iap2/altopus48 /run/iap2bt/cpaac.altopus48
+		_alertpcm_now=1	# the marker is used up when a deploy on the same stick looks for it
 		: > /rw_data/om/iap2/alertpcm
 		: > /run/iap2bt/cpaac.alertpcm
 		open_smack /rw_data/om/iap2/alertpcm
@@ -852,7 +858,7 @@ if [ -f "$usb_root/alertpcm-on" ] || [ -f "$usb_root/alertpcm-off" ]; then
 		log "alertpcm-off: restored default Opus advertisement on 100/alert + 101/default"
 	fi
 	for m in alertpcm-on alertpcm-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
+	end_unless_deploy
 fi
 
 # CarPlay's rounded display corners (docs/CORNERS.md). Live and persistent: the shim reads
@@ -943,7 +949,7 @@ if [ -f "$usb_root/altopus48-on" ] || [ -f "$usb_root/altopus48-off" ]; then
 		log "altopus48-off: restored default Opus advertisement on 100/alert + 101/default"
 	fi
 	for m in altopus48-on altopus48-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
+	end_unless_deploy
 fi
 
 if [ -f "$usb_root/diag-on" ] || [ -f "$usb_root/diag-off" ]; then
@@ -959,7 +965,7 @@ if [ -f "$usb_root/diag-on" ] || [ -f "$usb_root/diag-off" ]; then
 		mv "$usb_root/diag-off" "$usb_root/diag-off.done" 2>/dev/null
 		log "diag-off: disabled"
 	fi
-	exit 0
+	end_unless_deploy
 fi
 
 # ---- Finalize: normalize persistent config to compiled defaults ----------------------------
@@ -1016,7 +1022,7 @@ if [ -n "$LANE_N" ]; then
 		rm -f /tmp/AppHomeScreen
 		mv "$LANE_MARK" "$LANE_MARK.done" 2>/dev/null
 	fi
-	exit 0
+	end_unless_deploy
 fi
 
 # ---- Deploy (preflight-gated, integrity-checked) -------------------------------------------
@@ -1124,7 +1130,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	fi
 	# Clear legacy alertpcm/altopus48 diagnostic flags on fresh deploy unless explicitly requested on the stick;
 	# v1.2.4+ defaults 100/alert + 101/default to 48 kHz Opus with mono->stereo ALSA upmixing.
-	if [ ! -f "$usb_root/iap2/alertpcm" ] && ! has_marker alertpcm-on; then
+	if [ ! -f "$usb_root/iap2/alertpcm" ] && [ -z "${_alertpcm_now:-}" ]; then
 		rm -f /rw_data/om/iap2/alertpcm /run/iap2bt/cpaac.alertpcm
 	fi
 	for f in mode.conf display.conf display_stock margin.conf alsa.conf extra.conf sniff nosniff diag chanim_on lane_default smooth.conf delay.conf corners.conf theme.conf nohudshim ht40 vht80 no_vht band_24 apsd_on p2p_on alertpcm altopus48 altopusall no_aa_ev aa_audio.conf aa_ping_log_ms model_ssid vspi.bplist; do
