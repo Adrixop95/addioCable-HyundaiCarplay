@@ -88,7 +88,7 @@ stick 0; rm "$tmp/usb/deploy"; : > "$tmp/usb/margin-on"; run A=1
 [ -f "$tmp/usb/margin-on.done" ] && [ ! -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] || fail "margin-on alone"
 
 # flight-box stays on the stick: the other markers still count
-for m in lang-pl logs frames-on margin-off aa-dpi-160; do
+for m in lang-pl logs frames-on margin-off aa-dpi-160 aa-precond-soc-17; do
 	stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/usb/flight-box"; : > "$tmp/usb/$m"; run A=1
 	[ ! -f "$tmp/usb/$m" ] || fail "flight-box + $m: ignored"
 done
@@ -104,8 +104,15 @@ stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om" "$tmp/rw/ioniqapp"
 : > "$tmp/rw/om/aa-precond"; echo 1 > "$tmp/rw/ioniqapp/auto_precond"; : > "$tmp/usb/aa-precond-off"; run A=1
 [ ! -f "$tmp/rw/om/aa-precond" ] && [ ! -f "$tmp/rw/ioniqapp/auto_precond" ] || fail "aa-precond-off comes back"
 
+# configurable auto-precond minimum SoC marker (#140)
+stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om" "$tmp/rw/ioniqapp"
+: > "$tmp/usb/aa-precond-soc-17"; run A=1
+[ "$(cat "$tmp/rw/om/aa-precond-min-soc" 2>/dev/null)" = "17" ] && \
+[ "$(cat "$tmp/rw/ioniqapp/auto_precond_min_soc" 2>/dev/null)" = "17" ] && \
+[ -f "$tmp/usb/aa-precond-soc-17.done" ] || fail "aa-precond-soc-17 failed"
+
 # uninstall leaves nothing
-stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/rw/om/aa-precond"; : > "$tmp/rw/om/iap2-udp.pcap"; : > "$tmp/rw/om/ev-soc"
+stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/rw/om/aa-precond"; : > "$tmp/rw/om/aa-precond-min-soc"; : > "$tmp/rw/om/iap2-udp.pcap"; : > "$tmp/rw/om/ev-soc"
 : > "$tmp/usb/uninstall-carplay"; run A=1
 [ ! -e "$tmp/rw/om" ] || fail "uninstall leaves $(ls "$tmp/rw/om")"
 echo "install-popup: ok"

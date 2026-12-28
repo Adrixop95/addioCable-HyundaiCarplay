@@ -33,7 +33,8 @@
 #   dock-default   back to the stock dock
 #   frames-on/off  live exact-frame playout timeline toggle (default: on)
 #   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
-#   aa-precond-on/off  live: battery preconditioning on the way to a fast charger in Google Maps (default: off)
+#   aa-precond-on/off  live: battery preconditioning on the way to a fast charger in Google Maps / Apple Maps EV Routing (default: off)
+#   aa-precond-soc-<10..50>  live: minimum SoC % for auto battery preconditioning (default: 20; e.g. aa-precond-soc-17)
 #   set-display    install custom iap2_display.conf -> reboot
 #   clear-display  remove display.conf/display_stock (restore panel default) -> reboot
 #   display-stock  opt into framework 243x91 default on 12.3" panels -> reboot
@@ -267,7 +268,7 @@ if has_marker uninstall-carplay || has_marker uninstall-all || has_marker uninst
 	umount -l /app/lib/libCarPlayAppFramework.so 2>/dev/null || true
 	umount -l /usr/lib/libdlt.so.2.17.0 2>/dev/null || true
 	rm -rf /rw_data/om/iap2 /rw_data/om/a /rw_data/om/b /rw_data/om/mm /rw_data/om/audio /rw_data/om/history /rw_data/om/flight-last-session
-	rm -f /rw_data/om/mode-changes.log /rw_data/om/deploy.running /rw_data/om/aa-precond /rw_data/om/iap2-udp.pcap
+	rm -f /rw_data/om/mode-changes.log /rw_data/om/deploy.running /rw_data/om/aa-precond /rw_data/om/aa-precond-min-soc /rw_data/om/iap2-udp.pcap
 	rm -f /rw_data/om/ev-soc /rw_data/om/ev-soh /rw_data/om/vbt-capture.log /rw_data/om/cpaac-live.log /rw_data/om/iap2bt.log /rw_data/om/flight-recorder.log /rw_data/om/iap2-*.log
 	rmdir /rw_data/om 2>/dev/null || true
 	rm -f "$usb_root/deploy" "$usb_root/deploy-all" "$usb_root/collect" "$usb_root/collect-keep" "$usb_root/flight-box" 2>/dev/null
@@ -349,7 +350,7 @@ if [ -f "$usb_root/flight-box" ]; then
 	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
 		has_marker "$_m" && { _more=1; break; }
 	done
-	for _m in "$usb_root"/aa-dpi-[0-9]*; do
+	for _m in "$usb_root"/aa-dpi-[0-9]* "$usb_root"/aa-precond-soc-[0-9]*; do
 		case "$_m" in *.done) ;; *) [ ! -f "$_m" ] || _more=1 ;; esac
 	done
 	[ "$_more" -eq 1 ] || exit 0
@@ -592,6 +593,43 @@ if has_marker aa-precond-on || has_marker aa-precond-off; then
 		log "aa-precond: off"
 	fi
 	consume_marker aa-precond-on; consume_marker aa-precond-off
+	end_unless_deploy
+fi
+
+# Configurable minimum SoC % for auto battery preconditioning (#140): aa-precond-soc-<10..50>
+_apsoc_val=""; _apsoc_dyn=""
+for _dir in "$usb_root/usb" "$usb_root"; do
+	[ -d "$_dir" ] || continue
+	for _p in "$_dir"/*; do
+		[ -f "$_p" ] || continue
+		_bn=$(basename "$_p" | tr 'A-Z' 'a-z')
+		case "$_bn" in
+			*.done) continue ;;
+			aa-precond-soc-*.txt) _num=${_bn#aa-precond-soc-}; _num=${_num%.txt} ;;
+			aa-precond-soc-*)     _num=${_bn#aa-precond-soc-} ;;
+			*) continue ;;
+		esac
+		case "$_num" in
+			''|*[!0-9]*) continue ;;
+		esac
+		if [ "$_num" -ge 10 ] 2>/dev/null && [ "$_num" -le 50 ] 2>/dev/null; then
+			_apsoc_val="$_num"; _apsoc_dyn="$_p"
+			break 2
+		else
+			log "aa-precond-soc: ignored out-of-range marker $_bn (valid: 10..50)"
+		fi
+	done
+done
+if [ -n "$_apsoc_val" ]; then
+	mkdir -p /rw_data/om
+	printf '%s\n' "$_apsoc_val" > /rw_data/om/aa-precond-min-soc
+	open_smack /rw_data/om/aa-precond-min-soc
+	if [ -d /rw_data/ioniqapp ]; then
+		printf '%s\n' "$_apsoc_val" > /rw_data/ioniqapp/auto_precond_min_soc
+		open_smack /rw_data/ioniqapp/auto_precond_min_soc
+	fi
+	[ -n "$_apsoc_dyn" ] && mv -f "$_apsoc_dyn" "${_apsoc_dyn}.done" 2>/dev/null
+	log "aa-precond-soc: minimum SoC set to ${_apsoc_val}% (live, no reboot)"
 	end_unless_deploy
 fi
 

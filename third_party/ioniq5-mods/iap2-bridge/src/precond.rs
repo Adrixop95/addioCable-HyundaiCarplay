@@ -10,12 +10,18 @@ use std::time::{Duration, Instant};
 use crate::log;
 
 const FLAG: &str = "/rw_data/om/aa-precond";
+const MIN_SOC_FILES: &[&str] = &[
+    "/rw_data/ioniqapp/auto_precond_min_soc",
+    "/rw_data/om/aa-precond-min-soc",
+];
 const SCRIPT: &str = "/rw_data/ioniqapp/bin/ioniq-precond.sh";
 /// There while the script runs, also after a start with the button.
 const RUNNING: &str = "/run/ioniqapp/precond.pid";
 
 const MIN_KW: i32 = 50;
-const MIN_SOC: f64 = 20.0;
+const DEFAULT_MIN_SOC: f64 = 20.0;
+const MIN_SOC_LOW: u32 = 10;
+const MIN_SOC_HIGH: u32 = 50;
 const SKIP_C: f32 = 20.0;
 const TARGET_C: f32 = 21.0;
 /// Google Maps can leave the charger out for a moment, for example while it calculates a new route.
@@ -60,11 +66,32 @@ fn lead_secs(temp_c: f32) -> u64 {
     (((TARGET_C - temp_c) * 2.5 + 1.0).clamp(10.0, 45.0) * 60.0) as u64
 }
 
-fn due(c: Charger, soc: Option<f64>, temp_c: Option<f32>) -> bool {
+fn parse_min_soc(raw: &str) -> Option<f64> {
+    let v = raw.trim().parse::<u32>().ok()?;
+    (MIN_SOC_LOW..=MIN_SOC_HIGH).contains(&v).then_some(v as f64)
+}
+
+fn min_soc_from(paths: &[&Path]) -> f64 {
+    for p in paths {
+        if let Ok(raw) = std::fs::read_to_string(p) {
+            if let Some(v) = parse_min_soc(&raw) {
+                return v;
+            }
+        }
+    }
+    DEFAULT_MIN_SOC
+}
+
+fn min_soc_pct() -> f64 {
+    let paths: Vec<&Path> = MIN_SOC_FILES.iter().map(Path::new).collect();
+    min_soc_from(&paths)
+}
+
+fn due(c: Charger, soc: Option<f64>, temp_c: Option<f32>, min_soc: f64) -> bool {
     let (Some(secs), Some(soc), Some(t)) = (c.secs, soc, temp_c) else {
         return false;
     };
-    soc >= MIN_SOC && t < SKIP_C && secs <= lead_secs(t)
+    soc >= min_soc && t < SKIP_C && secs <= lead_secs(t)
 }
 
 fn script_running_at(pid_path: &Path, proc_root: &Path) -> bool {
@@ -91,10 +118,11 @@ impl Precond {
         let enabled = Path::new(FLAG).exists() && Path::new(SCRIPT).is_file();
         let charger = charger.filter(|_| enabled);
         let running = script_running_at(Path::new(RUNNING), Path::new("/proc"));
-        let Some(what) = self.step(Instant::now(), charger, soc, temp_c, running) else {
+        let min_soc = min_soc_pct();
+        let Some(what) = self.step(Instant::now(), charger, soc, temp_c, running, min_soc) else {
             return;
         };
-        log!("precond: {what:?} ({charger:?}, battery {soc:?} % / {temp_c:?} C)");
+        log!("precond: {what:?} ({charger:?}, battery {soc:?} % / {temp_c:?} C, min_soc {min_soc:.0} %)");
         // `toggle` also shows the message on the screen; it only runs here while the script does not
         let args: &[&str] = match what {
             Do::Start => &[SCRIPT, "toggle", "maps"],
@@ -113,13 +141,14 @@ impl Precond {
         soc: Option<f64>,
         temp_c: Option<f32>,
         running: bool,
+        min_soc: f64,
     ) -> Option<Do> {
         let charger = charger.filter(|c| c.kw >= MIN_KW);
         if charger.is_some() {
             self.seen = Some(now);
         }
         let gone = self.seen.is_none_or(|t| now - t >= GONE);
-        let due = charger.is_some_and(|c| due(c, soc, temp_c));
+        let due = charger.is_some_and(|c| due(c, soc, temp_c, min_soc));
         match self.state {
             State::Idle if due && running => self.state = State::Done, // started with the button
             State::Idle if due => {
@@ -156,7 +185,7 @@ mod tests {
         let (t0, mut p) = (Instant::now(), Precond::default());
         for (i, &(min, c, temp, running, want)) in steps.iter().enumerate() {
             let now = t0 + Duration::from_secs_f64(min * 60.0);
-            assert_eq!(p.step(now, c, Some(60.0), Some(temp), running), want, "step {i}");
+            assert_eq!(p.step(now, c, Some(60.0), Some(temp), running, DEFAULT_MIN_SOC), want, "step {i}");
         }
     }
 
@@ -164,13 +193,45 @@ mod tests {
     fn starts_when_near_enough_for_the_temperature() {
         assert_eq!([-5.0, 6.0, 15.0, 19.0].map(|t| lead_secs(t) / 60), [45, 38, 16, 10]);
         let c = |kw, min: u64| Charger { kw, secs: Some(min * 60) };
-        assert!(due(c(300, 38), Some(60.0), Some(6.0)));
-        assert!(!due(c(300, 39), Some(60.0), Some(6.0)));
-        assert!(!due(c(300, 5), Some(60.0), Some(20.0)));
-        assert!(!due(c(300, 5), Some(19.5), Some(6.0)));
-        assert!(!due(c(300, 5), None, Some(6.0)) && !due(c(300, 5), Some(60.0), None));
-        assert!(!due(Charger { kw: 300, secs: None }, Some(60.0), Some(6.0)));
+        assert!(due(c(300, 38), Some(60.0), Some(6.0), DEFAULT_MIN_SOC));
+        assert!(!due(c(300, 39), Some(60.0), Some(6.0), DEFAULT_MIN_SOC));
+        assert!(!due(c(300, 5), Some(60.0), Some(20.0), DEFAULT_MIN_SOC));
+        assert!(!due(c(300, 5), Some(19.5), Some(6.0), DEFAULT_MIN_SOC));
+        assert!(due(c(300, 5), Some(18.0), Some(6.0), 17.0));
+        assert!(!due(c(300, 5), Some(16.5), Some(6.0), 17.0));
+        assert!(!due(c(300, 5), None, Some(6.0), DEFAULT_MIN_SOC) && !due(c(300, 5), Some(60.0), None, DEFAULT_MIN_SOC));
+        assert!(!due(Charger { kw: 300, secs: None }, Some(60.0), Some(6.0), DEFAULT_MIN_SOC));
         run(&[(0.0, Some(c(22, 5)), 6.0, false, None)]);
+    }
+
+    #[test]
+    fn configurable_min_soc_threshold_and_bounds() {
+        let dir = std::env::temp_dir().join(format!("precond-soc-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p_iq = dir.join("auto_precond_min_soc");
+        let p_om = dir.join("aa-precond-min-soc");
+
+        // Absent -> default 20%
+        assert_eq!(min_soc_from(&[&p_iq, &p_om]), 20.0);
+        // Standalone om file = 17%
+        std::fs::write(&p_om, "17\n").unwrap();
+        assert_eq!(min_soc_from(&[&p_iq, &p_om]), 17.0);
+        // IONIQ Tools file wins over om file
+        std::fs::write(&p_iq, "15\n").unwrap();
+        assert_eq!(min_soc_from(&[&p_iq, &p_om]), 15.0);
+        // Out-of-range values fall back to default 20%
+        let _ = std::fs::remove_file(&p_om);
+        for bad in ["5\n", "90\n", "0\n", "abc\n", "\n"] {
+            std::fs::write(&p_iq, bad).unwrap();
+            assert_eq!(min_soc_from(&[&p_iq, &p_om]), 20.0, "bad input {bad:?}");
+        }
+        // Boundary values 10% and 50% are accepted
+        std::fs::write(&p_iq, "10\n").unwrap();
+        assert_eq!(min_soc_from(&[&p_iq, &p_om]), 10.0);
+        std::fs::write(&p_iq, "50\n").unwrap();
+        assert_eq!(min_soc_from(&[&p_iq, &p_om]), 50.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
