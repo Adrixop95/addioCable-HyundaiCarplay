@@ -4,6 +4,24 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.83 — 2026-12-28 — Native Movable Home Tiles, Refreshed Hyundai/Kia/Genesis Icons, Plain-English Settings Guide & Bundled `IONIQ Tools v2.8.51` (`ioniqApp#94`)
+
+- **Native Drag-and-Drop Movable Home Screen Tiles + 3rd Home Page (`ioniqApp#94` by `@GooseyTheLucy`, bundled [`IONIQ Tools v2.8.51`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.51)):**
+  - Press and hold **IONIQ / Kia / Genesis Control**, **Terminal**, and installed add-on tiles right inside your car's native *Edit Home icons* mode to rearrange them anywhere across your Home pages (automatically adding a 3rd page when pages 1–2 are full), with positions saved across reboots and updates without modifying the car's factory icon database.
+- **Refreshed Factory-Matched Icons & Full Genesis Support (`ioniqApp#94`):**
+  - Upgraded Home icons matching Hyundai `eco3.0` gradients, Kia `eco3.0` Day/Night, Kia `new2.0` Neon tubes, and brushed-metal **Genesis** (`Genesis Control` branding).
+- **New Beginner's Guide to Every Setting ([`docs/SETTINGS-GUIDE.md`](docs/SETTINGS-GUIDE.md)):**
+  - Plain-English walkthrough of every tab, toggle, CarPlay `Classic` / `Apps` / `Ultra` ("Full Experience") mode, Android Auto DPI preset, climate rule, button shortcut, and USB marker.
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniqapp.env`: pins `IONIQAPP_VERSION=v2.8.51` (`799438f2274343e47194e15b59672bd14cc09289`), incorporating `ioniqApp PR #94` (`HomeTiles.{sh,awk,qml}`, `HomeLayout.js`, `HomeControl.js`, `HomeTilePage.qml` across `qml_eco3.0`, `qml_new2.0`, and `qml_genesis`; upgrade/uninstall 6-file unmount hardening with lazy `umount -l`; `QMLPATCH_VER=6`).
+- `docs/SETTINGS-GUIDE.md`, `README.md`: adds comprehensive plain-English driver reference for all `addioCable` and `IONIQ Tools` settings and links it from `README.md`.
+</details>
+
+---
+
 ## v1.2.82 — 2026-12-28 — Clear USB Wi-Fi Adapter Waiting Status on No-Wi-Fi EV6 & Bundled `IONIQ Tools v2.8.50` (#160)
 
 - **Fixed false *"Reboot (required) / Booted without AAC shim"* warning on no-Wi-Fi Kia EV6 units booted without a USB Wi-Fi adapter (`#160`, bundled [`IONIQ Tools v2.8.50`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.50)):**

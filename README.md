@@ -14,7 +14,7 @@
 *Get in your car and drive — CarPlay & Android Auto start automatically over 5 GHz Wi-Fi.*
 *No external adapter box. No cable. No permanent firmware changes. 100% reversible in 20 seconds.*
 
-[Will It Work on My Car?](#will-it-work-on-my-car) · [IONIQ Tools App](#optional-on-screen-companion-app-ioniq-tools) · [Install Guide](#how-to-install-no-building--no-terminal-needed) · [How to Update](#how-to-update-later) · [How to Uninstall](#how-to-uninstall-back-to-100-factory) · [Get Help & Logs](#troubleshooting--reporting-an-issue) · [FAQ](#frequently-asked-questions) · [For Developers](#for-developers--advanced-users) · [Support](#support-the-project)
+[Will It Work on My Car?](#will-it-work-on-my-car) · [**Settings Guide (Plain English)**](docs/SETTINGS-GUIDE.md) · [IONIQ Tools App](#optional-on-screen-companion-app-ioniq-tools) · [Install Guide](#how-to-install-no-building--no-terminal-needed) · [How to Update](#how-to-update-later) · [How to Uninstall](#how-to-uninstall-back-to-100-factory) · [Get Help & Logs](#troubleshooting--reporting-an-issue) · [FAQ](#frequently-asked-questions) · [For Developers](#for-developers--advanced-users) · [Support](#support-the-project)
 
 </div>
 
