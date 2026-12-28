@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.89 (2026-12-28)
+
+- Fixes CarPlay ABRP cluster TBT and split-screen Next Stop ETA blanking on highway straightaways (`ioniqApp#59`): raises CarPlay `0x5201` guidance `STALE` in `iap2bt` from `30 s` to `600 s` (matching Android Auto `AA_STALE`) and refreshes `/run/iap2bt/nav-eta` every `5 s` with locally decremented remaining seconds (clamped `>= 0`) while still clearing immediately on explicit route cancel (`state=0/2`).
+- Preserves active automatic battery preconditioning across brief wireless CarPlay and Android Auto drops (`ioniqApp#59`): `precond.rs` distinguishes explicit route cancels (immediate stop) from link/session disconnects (`120 s` reconnect grace window so transient 10-20 s drops continue heating without interruption, stopping cleanly if the grace expires or target temperature is reached).
+- Bundles `IONIQ Tools v2.8.56`: adds native Hyundai Inster battery preconditioning (`0x558`+`0x227`, `ioniqApp#17`), Split-Screen DC/HPC charging view (`ioniqApp#62`), live Home tile icon/label syncing on `AllMenuPage*Display::onDataChanged` so Phone Projection switches to Apple CarPlay/Android Auto (`ioniqApp#59`), `Fast Boot` priority release on `AppProjection` launch to prevent boot-time `AppLauncher` `SIGTERM` restarts (`ioniqApp#59`), streamlined `17%` / `20%` Min SoC options (`ioniqApp#59`), and `ioniqApp#100`.
+
 ## v1.2.88 (2026-12-28)
 
 - Fixes CarPlay Home button remapping (`ioniqApp#81`): extends the wireless CarPlay Consumer HID descriptor in `vendor/cpaac.c` with `AC Home` (`0x0C / 0x0223`, bit 4 = `0x10`, preserving the 1-byte report format and wired CarPlay isolation) and sends a real HID `AC Home` press/release tap on `/run/iap2bt/cpaac.requi` (`""` or `"home"`), toggling CarPlay Dashboard and App Grid cleanly even when CarPlay is already on screen.
