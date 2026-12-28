@@ -8,6 +8,7 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 - Clears stale cached 2.4 GHz `boot-ap.conf` / `boot-ap.conf.fell24` files during `deploy` when 2.4 GHz is not forced (`band_24` absent), so upgrading immediately probes 5 GHz on the first boot.
 - Cancels queued and retried CarPlay Radio tuner commands when switching to View or Off mode and restores muted audio volume cleanly on Play (`#164`).
 - Writes `vs-radio*` and `cmd-*` USB control settings atomically so an unsaved setting keeps its marker file on the stick instead of consuming it (`#165`).
+- Bundles `IONIQ Tools v2.8.58` (`ioniqApp#101`, `ioniqApp#102`).
 
 ## v1.2.89 (2026-12-28)
 
