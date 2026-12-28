@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod 755 "$tmp/rw/om/iap2" 2>/dev/null; rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 mkdir -p "$tmp/bin" "$tmp/t" "$tmp/rw/om/iap2" "$tmp/usb/scripts"
 for c in mount systemctl chsmack; do printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$c"; done
@@ -29,6 +29,27 @@ run() { sh "$tmp/usb/payload.sh" "$tmp/usb" > "$tmp/out" 2>&1 || fail "payload: 
 : > "$tmp/usb/vs-radio-read"; : > "$tmp/usb/lang-de"; run
 [ "$(cat "$tmp/rw/om/iap2/vs_radio")" = read ] && [ -f "$tmp/usb/vs-radio-read.done" ] || fail "vs-radio-read + lang-de: radio skipped"
 grep -q '^de$' "$tmp/rw/om/iap2/lang.conf" && [ -f "$tmp/usb/lang-de.done" ] || fail "vs-radio-read + lang-de: lang-de dropped"
+
+# storage that cannot be written: what was allowed stays as it was, the log says so, the marker waits for the next try
+if [ "$(id -u)" != 0 ]; then
+	O=$tmp/rw/om/iap2; mkdir -p "$tmp/t/iap2bt"
+	printf '#!/bin/sh\necho "$1" >> "%s/calls"\n' "$tmp" > "$O/iap2_bridge.sh"; : > "$O/vs_listen"
+	for c in 'vs-radio-off vs_radio all' 'vs-radio-read vs_radio all' 'vs-radio vs_radio read' 'cmd-off vs_cmd all' 'cmd-temp vs_cmd all'; do
+		set -- $c
+		echo "$3" > "$O/$2"; echo "$3" > "$tmp/t/iap2bt/vs-cmd"; : > "$tmp/usb/$1"; : > "$tmp/usb/CONTROL.log"; rm -f "$tmp/calls" "$tmp/usb/$1.done"
+		chmod 555 "$O"; run; chmod 755 "$O"
+		[ "$(cat "$O/$2")" = "$3" ] || fail "$1, not writable: $2 is now $(cat "$O/$2")"
+		grep -q "$1: \|vs-radio: NOT saved" "$tmp/usb/CONTROL.log" && grep -q 'NOT saved' "$tmp/usb/CONTROL.log" || fail "$1, not writable: the log says $(cat "$tmp/usb/CONTROL.log")"
+		[ -f "$tmp/usb/$1" ] && [ ! -f "$tmp/usb/$1.done" ] || fail "$1, not writable: marker used up"
+		[ ! -s "$tmp/calls" ] || fail "$1, not writable: restarted"
+		[ "$1" != cmd-off ] || [ ! -f "$tmp/t/iap2bt/vs-cmd" ] || fail "cmd-off: commands still go to the car now"
+		run
+		case $1 in *-off) [ ! -e "$O/$2" ] ;; *-read) [ "$(cat "$O/$2")" = read ] ;; cmd-temp) [ "$(cat "$O/$2")" = temp ] ;; *) [ "$(cat "$O/$2")" = all ] ;; esac || fail "$1, writable again: $2"
+		[ -f "$tmp/usb/$1.done" ] || fail "$1, writable again: marker still there"
+	done
+	rm -f "$O/iap2_bridge.sh" "$O/vs_listen" "$O/vs_radio" "$O/vs_cmd"
+fi
+[ -z "$(find "$tmp/rw/om/iap2" -name '*.new')" ] || fail "half a file left behind"
 
 # a language marker changes the language of IONIQ Tools and nothing else in its settings
 mkdir -p "$tmp/rw/ioniqapp"; printf 'LANG_MODE=auto\nVEHICLE=other\nLANG=de\nDETECTED_LANG=de\nBRAND=kia\nSERVICE_KM=15000\nDRIVE_LOG=1\n' > "$tmp/rw/ioniqapp/settings.conf"
