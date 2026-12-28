@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.95 (2026-12-28)
+
+- Cuts Wireless Android Auto audio latency (`#177`): leaves 16 kHz mono voice and guidance streams (Gemini, Google Maps TTS, system chimes) at 100% stock wired-USB buffer defaults, and lowers the 48 kHz stereo Media cushion from 36 frames + 500 ms ALSA to an 8-frame + 240 ms default that steps up adaptively (`8 -> 14 -> 20 -> 26 -> 28` frames) only when genuine mid-stream Wi-Fi scan underruns occur (`#61`).
+- Clears stale lane-guidance arrows on Gen3 instrument clusters right after a turn, during rerouting, and when no maneuver is active by resetting `0x640` bytes `0..2` to `FF FF FF` alongside `0x680`/`0x681` `F1 00`, with `1000..1050 m` hysteresis around 1 km (`#174`, `#176`).
+- Bundles `IONIQ Tools v2.8.63`: adds automatic restart prompts with Undo change, Later, and Reboot now when enabling HUD Auto-Brightness, SLI, or a new hotspot channel (`ioniqApp#113`), plus a Battery conditioning kW tile and net battery charging power bars in the split-screen EV panel (`ioniqApp#114`).
+
 ## v1.2.94 (2026-12-28)
 
 - Exposes rear seat heating and ventilation controls in the Seats section of the CarPlay Vehicle / Car app across Classic, Apps, and Ultra modes (`#145`): adds a live rear-seat status line (`rear_seats`) and localized rear left/right buttons (all 9 languages) stepping through `0x4A2` byte 5 whenever `0x438`/`0x453` reports equipped rear seats, since Apple's 2-zone Climate app renders cards only for front temperature zones.
