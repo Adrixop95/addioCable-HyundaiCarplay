@@ -84,4 +84,37 @@ clean "$usb/flight-logs" "$usb/FLIGHT-SUMMARY.txt"
 rm -rf "$usb/scripts/collect_logs.sh" "$usb/flight-logs"
 if sh "$usb/scripts/flight_collect.sh" "$usb" > /dev/null 2>&1; then exit 1; fi
 [ ! -e "$usb/flight-logs" ]
+# Phone numbers of a call list, and the CarPlay element of the hotspot (holds the addresses of the car).
+cat > "$tmp/calls" <<'E2'
+AT< +CLIP: "+48555000111",145
+AT< +CLCC: 1,1,4,0,0,"+48555000111",145
+AT< +CCWA: "555000111",129
+AT< +CNUM: ,"555000111",129,,4
+AT< +CNUM: "Work","555000111",129
+AT< +CLCC: 1,0,0,0,0
+del_ie 0 00a040 000502aabbccddeeff
+add_ie 1 00:a0:40 16 000502aabbccddeeff
+volume 20 "555"
+E2
+sh scripts/collect_logs.sh --redact-stdin < "$tmp/calls" > "$tmp/out"
+! grep -qiE '555000111|aabbccddeeff' "$tmp/out"
+[ "$(grep -c '<PHONE-REDACTED>' "$tmp/out")" -eq 5 ]
+grep -q '+CLCC: 1,1,4,0,0,"<PHONE-REDACTED>",145$' "$tmp/out"
+grep -q '+CNUM: "Work","<PHONE-REDACTED>",129$' "$tmp/out"
+grep -q '^AT< +CLCC: 1,0,0,0,0$' "$tmp/out"
+grep -q '^volume 20 "555"$' "$tmp/out"
+
+# The two probes write to the stick as well.
+mkdir -p "$tmp/pbin" "$tmp/pusb/scripts"
+printf '#!/bin/sh\necho "wlan0 link/ether 11:22:33:44:55:66 brd ff:ff:ff:ff:ff:ff"\n' > "$tmp/pbin/ip"
+printf '#!/bin/sh\necho "string wpa_passphrase=TopSecret123 11:22:33:44:55:66"\n' > "$tmp/pbin/dbus-monitor"
+chmod +x "$tmp/pbin/ip" "$tmp/pbin/dbus-monitor"
+cp scripts/collect_logs.sh scripts/probe-wifi.sh "$tmp/pusb/scripts/"
+sed -e "s|/tmp/session_appmgr.env|$tmp/session.env|g" scripts/capture-cluster.sh > "$tmp/pusb/scripts/capture-cluster.sh"; : > "$tmp/session.env"
+PATH="$tmp/pbin:$PATH" sh "$tmp/pusb/scripts/probe-wifi.sh" "$tmp/pusb"
+grep -q 'probe_complete=1' "$tmp/pusb/WIFI-PROBE.log"
+grep -q 'link/ether' "$tmp/pusb/WIFI-PROBE.log"
+PATH="$tmp/pbin:$PATH" OM_DIR="$tmp" sh "$tmp/pusb/scripts/capture-cluster.sh" 1 "$tmp/pusb" > /dev/null 2>&1
+grep -q 'string wpa_passphrase=<PSK-REDACTED>' "$tmp/pusb/collected/cluster-dbus.log"
+! grep -rqE '11:22:33:44:55:66|TopSecret123' "$tmp/pusb/WIFI-PROBE.log" "$tmp/pusb/collected"
 echo "redact: ok"

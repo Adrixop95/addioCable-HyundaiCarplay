@@ -18,6 +18,14 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
 		if [ -n "$a" ]; then DBUS_SESSION_BUS_ADDRESS=$a; export DBUS_SESSION_BUS_ADDRESS; break; fi
 	done
 fi
+# The report's own filter: the stick is passed on to others. Without it the file says so.
+redacted() {
+	for _rd in "$(dirname "$0")/collect_logs.sh" /rw_data/om/iap2/collect_logs.sh; do
+		[ -f "$_rd" ] && { sh "$_rd" --redact-stdin; return; }
+	done
+	echo "NOT REDACTED: contains addresses and texts of this car and phone, do not publish"
+	cat
+}
 : > "$OUT"
 {
 	echo "=== system bus ==="
@@ -42,7 +50,7 @@ fi
 echo "wrote $OUT"
 if [ -n "$USBDIR" ] && [ -d "$USBDIR" ]; then
 	mkdir -p "$USBDIR/collected"
-	cp "$OUT" "$USBDIR/collected/cluster-dbus.log" 2>/dev/null && echo "copied cluster-dbus.log"
-	[ -f /run/iap2bt/cpaac.log ] && cp /run/iap2bt/cpaac.log "$USBDIR/collected/cpaac-run.log" 2>/dev/null && echo "copied cpaac-run.log"
+	redacted < "$OUT" > "$USBDIR/collected/cluster-dbus.log" 2>/dev/null && echo "copied cluster-dbus.log"
+	[ -f /run/iap2bt/cpaac.log ] && redacted < /run/iap2bt/cpaac.log > "$USBDIR/collected/cpaac-run.log" 2>/dev/null && echo "copied cpaac-run.log"
 	sync
 fi
