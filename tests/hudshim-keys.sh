@@ -16,7 +16,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 
 awk '/^static int mode_file_active/ { on = 1 } on { print }' "$SRC" > "$TMP/rx.inc"
-for sym in 'mode_file_active(' 'rx_cfg_get(' 'notify_hwkeys(' 'rx_process_locked(' 'ssize_t read('; do
+for sym in 'mode_file_active(' 'rx_cfg_get(' 'hwkey_send(' 'hwkey_take(' 'rx_process_locked(' 'ssize_t read('; do
 	grep -qF "$sym" "$TMP/rx.inc" || fail "could not extract $sym from $SRC"
 done
 
@@ -318,7 +318,34 @@ int main(void) {
     r = shim_read(99, buf, sizeof buf);
     CHECK(r == (ssize_t)n && memcmp(buf, f, n) == 0, "hudshim.off disables all RX hooks");
 
+    /* 7. Nobody reads the FIFO (before the watcher runs, or after it died): the key stays with the car. The release
+     * goes where the press went, also when the watcher comes or goes in between. */
+    unlink("hudshim.off");
+    wr_file("mapkey_mode", "off\n");
+    wr_file("starkey_mode", "carplay\n");
+    size_t n_p = mkframe(f, 0x83, 0x70, star_p, 3), n_r = mkframe(f2, 0x83, 0x70, star_r, 3);
     close(fifo_rd);
+    q_reset();
+    q_push(f, n_p);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == (ssize_t)n_p && memcmp(buf, f, n_p) == 0, "press with no reader reaches the car");
+    fifo_rd = open("hwkey.fifo", O_RDONLY | O_NONBLOCK);
+    q_push(f2, n_r);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == (ssize_t)n_r && memcmp(buf, f2, n_r) == 0, "its release reaches the car too, although a reader is there now");
+    q_push(f, n_p);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == -1 && errno == EAGAIN, "the next press is taken");
+    drain_fifo(fifo_rd, fbuf, sizeof fbuf);
+    CHECK(strcmp(fbuf, "panel\n") == 0, "and handed over once");
+    close(fifo_rd);
+    q_push(f2, n_r);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == -1 && errno == EAGAIN, "no release without its press for the car");
+    unlink("hwkey.fifo");
+    q_push(f, n_p);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == (ssize_t)n_p, "no FIFO at all: the press reaches the car");
     puts("PASS");
     return 0;
 }

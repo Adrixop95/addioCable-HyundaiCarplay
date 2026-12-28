@@ -597,24 +597,38 @@ static int rx_cfg_get(void) {
     return mask;
 }
 
-static void notify_hwkeys(const char *evs, size_t ev_n) {
-    for (size_t i = 0; i < ev_n; i++) {
-        const char *msg;
-        size_t mlen;
-        switch (evs[i]) {
-        case 'M': msg = "map\n";   mlen = 4; break;
-        case 'N': msg = "nav\n";   mlen = 4; break;
-        case 'E': msg = "media\n"; mlen = 6; break;
-        case 'P': msg = "panel\n"; mlen = 6; break;
-        case 'W': msg = "wheel\n"; mlen = 6; break;
-        default:  msg = "mode\n";  mlen = 5; break;
-        }
-        int ffd = open(hwkey_fifo_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-        if (ffd >= 0) {
-            (void)syscall(SYS_write, ffd, msg, mlen);
-            close(ffd);
+/* Hand a press to IONIQ Tools (ioniq-starkey.sh reads the FIFO). 0 = nobody is listening. */
+static int hwkey_send(const char *name) {
+    char msg[16];
+    size_t n = strlen(name);
+    if (n + 1 > sizeof msg)
+        return 0;
+    memcpy(msg, name, n);
+    msg[n++] = '\n';
+    int ffd = open(hwkey_fifo_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (ffd < 0)
+        return 0;
+    ssize_t w = syscall(SYS_write, ffd, msg, n);
+    close(ffd);
+    return w == (ssize_t)n;
+}
+
+/* Take a key away from the car only when somebody else gets it. The hook is active from about 6 s after power-on,
+ * the watcher starts later and can be restarted or gone: until then the key does what it does in a stock car.
+ * What follows a press (release, long press) goes the same way as the press. Called with rx_lock held. */
+static int hwkey_take(int bit, uint8_t status, const char *name) {
+    static int taken;
+    if (status == 0x01) {
+        if (hwkey_send(name)) {
+            taken |= bit;
+        } else {
+            taken &= ~bit;
+            static unsigned missed;
+            if (missed++ < 20)
+                lg("rx: %s pressed, but nobody reads %s: left to the car", name, hwkey_fifo_path);
         }
     }
+    return (taken & bit) != 0;
 }
 
 static void rx_spin_lock(void) {
@@ -626,7 +640,7 @@ static void rx_spin_unlock(void) {
     __atomic_clear(&rx_lock, __ATOMIC_RELEASE);
 }
 
-static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
+static void rx_process_locked(int cfg) {
     size_t pos = 0;
     while (pos < rx_in_len) {
         if (rx_in[pos] != 0xAA) {
@@ -680,17 +694,13 @@ static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
          *   0x08/0x09 = Seek Up/Down (0x1FB/0x1FC). */
         if (f[1] == 0x83 && f[2] == 0x73 && plen >= 2) {
             uint8_t key = f[4], status = f[5];
-            if ((cfg & RX_MODE_INT) && key == 0x07) {
-                if (status == 0x01 && *ev_n < ev_max)
-                    evs[(*ev_n)++] = 'O';
+            if ((cfg & RX_MODE_INT) && key == 0x07 && hwkey_take(RX_MODE_INT, status, "mode")) {
                 if (__atomic_fetch_add(&mode_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted SWRC MODE (0x07 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }
-            if ((cfg & RX_STAR_WHEEL_INT) && key == 0x02) {
-                if (status == 0x01 && *ev_n < ev_max)
-                    evs[(*ev_n)++] = 'W';
+            if ((cfg & RX_STAR_WHEEL_INT) && key == 0x02 && hwkey_take(RX_STAR_WHEEL_INT, status, "wheel")) {
                 if (__atomic_fetch_add(&star_wheel_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted SWRC Wheel Star (0x02 status=0x%02x)", status);
                 pos += flen;
@@ -715,33 +725,25 @@ static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
          * and live 2023 IONIQ 6 hardware: 0x12 = MEDIA, 0x15 = MAP, 0x16 = NAV, 0x17 = Console Star. */
         if (f[1] == 0x83 && f[2] == 0x70 && plen >= 2) {
             uint8_t key = f[4], status = f[5];
-            if ((cfg & RX_MAP_INT) && key == 0x15) {
-                if (status == 0x01 && *ev_n < ev_max)
-                    evs[(*ev_n)++] = 'M';
+            if ((cfg & RX_MAP_INT) && key == 0x15 && hwkey_take(RX_MAP_INT, status, "map")) {
                 if (__atomic_fetch_add(&map_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted FrontPannel MAP (0x15 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }
-            if ((cfg & RX_NAV_INT) && key == 0x16) {
-                if (status == 0x01 && *ev_n < ev_max)
-                    evs[(*ev_n)++] = 'N';
+            if ((cfg & RX_NAV_INT) && key == 0x16 && hwkey_take(RX_NAV_INT, status, "nav")) {
                 if (__atomic_fetch_add(&nav_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted FrontPannel NAV (0x16 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }
-            if ((cfg & RX_MEDIA_INT) && key == 0x12) {
-                if (status == 0x01 && *ev_n < ev_max)
-                    evs[(*ev_n)++] = 'E';
+            if ((cfg & RX_MEDIA_INT) && key == 0x12 && hwkey_take(RX_MEDIA_INT, status, "media")) {
                 if (__atomic_fetch_add(&media_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted FrontPannel MEDIA (0x12 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }
-            if ((cfg & RX_STAR_PANEL_INT) && key == 0x17) {
-                if (status == 0x01 && *ev_n < ev_max)
-                    evs[(*ev_n)++] = 'P';
+            if ((cfg & RX_STAR_PANEL_INT) && key == 0x17 && hwkey_take(RX_STAR_PANEL_INT, status, "panel")) {
                 if (__atomic_fetch_add(&star_panel_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted FrontPannel Star (0x17 status=0x%02x)", status);
                 pos += flen;
@@ -795,8 +797,6 @@ EXPORT ssize_t read(int fd, void *buf, size_t count) {
         return raw_read(fd, buf, count);
     }
 
-    char evs[32];
-    size_t ev_n = 0;
     for (;;) {
         if (rx_out_pos < rx_out_len) {
             size_t avail = rx_out_len - rx_out_pos;
@@ -806,24 +806,17 @@ EXPORT ssize_t read(int fd, void *buf, size_t count) {
             if (rx_out_pos == rx_out_len)
                 rx_out_pos = rx_out_len = 0;
             rx_spin_unlock();
-            if (ev_n > 0)
-                notify_hwkeys(evs, ev_n);
             return (ssize_t)take;
         }
         rx_out_pos = rx_out_len = 0;
         if (rx_in_len > 0) {
-            rx_process_locked(cfg, evs, &ev_n, sizeof evs);
+            rx_process_locked(cfg);
             if (rx_out_len > 0)
                 continue;
         }
         size_t space = sizeof rx_in - rx_in_len;
         size_t want = space < 1024 ? space : 1024;
         rx_spin_unlock();
-        /* Deliver any intercepted button presses BEFORE blocking on the next UART read */
-        if (ev_n > 0) {
-            notify_hwkeys(evs, ev_n);
-            ev_n = 0;
-        }
         uint8_t tmp[1024];
         ssize_t r = raw_read(fd, tmp, want);
         if (r < 0)
