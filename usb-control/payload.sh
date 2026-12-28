@@ -1260,8 +1260,12 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if has_marker vht80-off; then rm -f /rw_data/om/iap2/vht80; consume_marker vht80-off; log "vht80-off with deploy"; fi
 	if has_marker no-vht; then rm -f /rw_data/om/iap2/ht40 /rw_data/om/iap2/vht80; : > /rw_data/om/iap2/no_vht; open_smack /rw_data/om/iap2/no_vht; consume_marker no-vht; log "no-vht with deploy (5 GHz 20 MHz single-channel ch 149)"; fi
 	if has_marker vht-on; then rm -f /rw_data/om/iap2/no_vht; consume_marker vht-on; log "vht-on with deploy (cleared 20 MHz cap)"; fi
-	if has_marker band-24; then : > /rw_data/om/iap2/band_24; open_smack /rw_data/om/iap2/band_24; rm -f /rw_data/om/iap2/boot-ap.conf; consume_marker band-24; log "band-24 with deploy (2.4 GHz AP ch 6)"; fi
-	if has_marker band-5; then rm -f /rw_data/om/iap2/band_24 /rw_data/om/iap2/boot-ap.conf; consume_marker band-5; log "band-5 with deploy (5 GHz AP)"; fi
+	if has_marker band-24; then : > /rw_data/om/iap2/band_24; open_smack /rw_data/om/iap2/band_24; rm -f /rw_data/om/iap2/boot-ap.conf /rw_data/om/iap2/boot-ap.conf.fell24; consume_marker band-24; log "band-24 with deploy (2.4 GHz AP ch 6)"; fi
+	if has_marker band-5; then rm -f /rw_data/om/iap2/band_24 /rw_data/om/iap2/boot-ap.conf /rw_data/om/iap2/boot-ap.conf.fell24; consume_marker band-5; log "band-5 with deploy (5 GHz AP)"; fi
+	if [ ! -f /rw_data/om/iap2/band_24 ] && [ -f /rw_data/om/iap2/boot-ap.conf ] && ! grep -q '^[[:space:]]*frequency=5' /rw_data/om/iap2/boot-ap.conf 2>/dev/null; then
+		rm -f /rw_data/om/iap2/boot-ap.conf /rw_data/om/iap2/boot-ap.conf.fell24
+		log "deploy: cleared cached 2.4 GHz boot-ap.conf so next boot probes 5 GHz"
+	fi
 	if has_marker apsd-on; then : > /rw_data/om/iap2/apsd_on; open_smack /rw_data/om/iap2/apsd_on; consume_marker apsd-on; log "apsd-on with deploy"; fi
 	if has_marker apsd-off; then rm -f /rw_data/om/iap2/apsd_on; consume_marker apsd-off; log "apsd-off with deploy"; fi
 	if has_marker ampdu-stock; then : > /rw_data/om/iap2/ampdu_stock; open_smack /rw_data/om/iap2/ampdu_stock; consume_marker ampdu-stock; log "ampdu-stock with deploy (bulk 48/64 A-MPDU & TXBF)"; fi

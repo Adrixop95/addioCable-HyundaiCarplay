@@ -2,6 +2,13 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.90 (2026-12-28)
+
+- Fixes 5 GHz hotspot startup on TP-Link Archer T2U and other RTL8821AU USB Wi-Fi adapters (`ioniqApp#61`): passes `rtw_regd_src=0` to `8821au.ko` so Realtek's internal regulatory table honors `rtw_country_code` on kernel 4.1 without CRDA (clearing `(no IR)` on channels 36-48), leaving `88x2bu.ko` and `8851bu.ko` untouched.
+- Clears stale cached 2.4 GHz `boot-ap.conf` / `boot-ap.conf.fell24` files during `deploy` when 2.4 GHz is not forced (`band_24` absent), so upgrading immediately probes 5 GHz on the first boot.
+- Cancels queued and retried CarPlay Radio tuner commands when switching to View or Off mode and restores muted audio volume cleanly on Play (`#164`).
+- Writes `vs-radio*` and `cmd-*` USB control settings atomically so an unsaved setting keeps its marker file on the stick instead of consuming it (`#165`).
+
 ## v1.2.89 (2026-12-28)
 
 - Fixes CarPlay ABRP cluster TBT and split-screen Next Stop ETA blanking on highway straightaways (`ioniqApp#59`): raises CarPlay `0x5201` guidance `STALE` in `iap2bt` from `30 s` to `600 s` (matching Android Auto `AA_STALE`) and refreshes `/run/iap2bt/nav-eta` every `5 s` with locally decremented remaining seconds (clamped `>= 0`) while still clearing immediately on explicit route cancel (`state=0/2`).

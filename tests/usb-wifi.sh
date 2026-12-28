@@ -176,6 +176,7 @@ ln -s "$PWD/sys/bus/usb/drivers/rtl88x2bu" "$usb/1/iface/driver"
 for key in Class SubClass Protocol; do echo ff > "$usb/1/iface/bInterface$key"; done
 sh staged/usb-wifi.sh load DK
 grep -q '88x2bu.ko rtw_country_code=DK' inserted
+! grep -q 'rtw_regd_src=' inserted
 sh staged/usb-wifi.sh bound
 sh staged/usb-wifi.sh load DK
 [ "$(wc -l < inserted)" -eq 1 ]
@@ -185,4 +186,13 @@ sh staged/usb-wifi.sh load DK
 [ "$(wc -l < inserted)" -eq 2 ]
 rm "$usb/1/iface/driver"
 refuse sh staged/usb-wifi.sh bound
+# 8821au (e.g. TP-Link Archer T2U) requires rtw_regd_src=0 on kernel 4.1 without CRDA so 5 GHz is not no-IR.
+rm sys/class/net/wlan0/device
+rmdir sys/class/net/wlan0/phy80211 sys/class/net/wlan0
+radio 1 2357 011e
+mkdir -p sys/bus/usb/drivers/rtl8821au
+ln -s "$PWD/sys/bus/usb/drivers/rtl8821au" "$usb/1/iface/driver"
+sh staged/usb-wifi.sh load DK
+grep -q '8821au.ko rtw_country_code=DK rtw_regd_src=0' inserted
+sh staged/usb-wifi.sh bound
 echo "USB Wi-Fi checks passed"

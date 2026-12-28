@@ -50,7 +50,9 @@ usb_wifi_load() {
                     _uw_insert "$1" "$_dep" || return 1
                 fi
             done
-        elif [ "$_uw_module" = 8821au ] || [ "$_uw_module" = 88x2bu ]; then
+        elif [ "$_uw_module" = 8821au ]; then
+            _uw_insert "$1" "$_uw_module" "rtw_country_code=$2" rtw_regd_src=0 rtw_power_mgnt=0 rtw_ips_mode=0 || return 1
+        elif [ "$_uw_module" = 88x2bu ]; then
             _uw_insert "$1" "$_uw_module" "rtw_country_code=$2" rtw_power_mgnt=0 rtw_ips_mode=0 || return 1
         else
             _uw_insert "$1" "$_uw_module" "rtw_country_code=$2" || return 1
