@@ -152,6 +152,20 @@ find_marker() {
 	return 1
 }
 has_marker() { [ -n "$(find_marker "$1")" ]; }
+# What the phone may do in the car, set by a marker. Written whole or not at all: an empty vs_radio means full
+# control, and a file that could not be removed still counts. When it did not work, the marker stays for the next try.
+keep_setting() {	# <file> <text>
+	if printf '%s\n' "$2" 2>/dev/null > "$1.new" && mv -f "$1.new" "$1" 2>/dev/null; then open_smack "$1"; return 0; fi
+	rm -f "$1.new" 2>/dev/null
+	return 1
+}
+drop_setting() { rm -f "$1" 2>/dev/null; [ ! -e "$1" ]; }
+set_radio() {	# all, read or off
+	_sr_f=/rw_data/om/iap2/vs_radio
+	if [ "$1" = off ]; then drop_setting "$_sr_f"; else keep_setting "$_sr_f" "$1"; fi && return 0
+	log "vs-radio: NOT saved, storage full or read-only - nothing changed"
+	return 1
+}
 # After a setting: an install on the same stick still has to run.
 end_unless_deploy() { has_marker deploy || has_marker deploy-all || exit 0; }
 MARKER_RO=0
@@ -392,16 +406,15 @@ fi
 if { [ -f "$usb_root/vs-radio" ] || [ -f "$usb_root/vs-radio-read" ] || [ -f "$usb_root/vs-radio-off" ]; } && ! has_marker deploy && ! has_marker deploy-all; then
 	mkdir -p /rw_data/om/iap2
 	if [ -f "$usb_root/vs-radio-off" ]; then
-		rm -f /rw_data/om/iap2/vs_radio; log "vs-radio-off: no Radio app from the car"
+		set_radio off && log "vs-radio-off: no Radio app from the car"
 	elif [ -f "$usb_root/vs-radio-read" ]; then
-		echo read > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio
-		log "vs-radio-read: FM stations for CarPlay Ultra's Radio app, without tuning (experimental)"
+		set_radio read && log "vs-radio-read: FM stations for CarPlay Ultra's Radio app, without tuning (experimental)"
 	else
-		echo all > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio
-		log "vs-radio: FM stations for CarPlay Ultra's Radio app (experimental)"
-	fi
-	for m in vs-radio vs-radio-read vs-radio-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	[ -f /rw_data/om/iap2/vs_listen ] && [ -f /rw_data/om/iap2/iap2_bridge.sh ] && sh /rw_data/om/iap2/iap2_bridge.sh vs-start
+		set_radio all && log "vs-radio: FM stations for CarPlay Ultra's Radio app (experimental)"
+	fi && {
+		for m in vs-radio vs-radio-read vs-radio-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+		[ -f /rw_data/om/iap2/vs_listen ] && [ -f /rw_data/om/iap2/iap2_bridge.sh ] && sh /rw_data/om/iap2/iap2_bridge.sh vs-start
+	}
 	sync 2>/dev/null
 	_did_marker=1
 fi
@@ -793,10 +806,11 @@ set_cmd() {
 	[ -n "$_c" ] || return 1
 	mkdir -p /rw_data/om/iap2
 	if [ "$_c" = off ]; then
-		rm -f /rw_data/om/iap2/vs_cmd /run/iap2bt/vs-cmd
+		rm -f /run/iap2bt/vs-cmd
+		drop_setting /rw_data/om/iap2/vs_cmd || { log "cmd-off: NOT saved, storage read-only - commands go to the car again when the vehicle state starts the next time"; _did_marker=1; return 1; }
 		log "cmd-off: nothing goes to the car any more (at once + next boots)"
 	else
-		echo "$_c" > /rw_data/om/iap2/vs_cmd; open_smack /rw_data/om/iap2/vs_cmd
+		keep_setting /rw_data/om/iap2/vs_cmd "$_c" || { log "cmd-$_c: NOT saved, storage full or read-only - nothing changed"; _did_marker=1; return 1; }
 		log "cmd-$_c: CarPlay climate commands to the car allowed ($_c)"
 	fi
 	for m in cmd-temp cmd-all cmd-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
@@ -1259,9 +1273,9 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if [ -f "$usb_root/vs-classic" ]; then rm -f /rw_data/om/iap2/vs_ultra /rw_data/om/iap2/vs_apps; : > /rw_data/om/iap2/vs_classic; open_smack /rw_data/om/iap2/vs_classic; mv "$usb_root/vs-classic" "$usb_root/vs-classic.done"; log "vs-classic with deploy (Classic CarPlay Climate & Car Page)"; fi
 	if [ -f "$usb_root/vs-apps" ]; then rm -f /rw_data/om/iap2/vs_classic /rw_data/om/iap2/vs_ultra; : > /rw_data/om/iap2/vs_apps; open_smack /rw_data/om/iap2/vs_apps; mv "$usb_root/vs-apps" "$usb_root/vs-apps.done"; log "vs-apps with deploy (CarPlay Apps 'Ultra Light' mode)"; fi
 	if [ -f "$usb_root/vs-ultra" ]; then rm -f /rw_data/om/iap2/vs_classic /rw_data/om/iap2/vs_apps; : > /rw_data/om/iap2/vs_ultra; open_smack /rw_data/om/iap2/vs_ultra; mv "$usb_root/vs-ultra" "$usb_root/vs-ultra.done"; log "vs-ultra with deploy (Experimental CarPlay Ultra theme)"; fi
-	if [ -f "$usb_root/vs-radio" ]; then echo all > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio; mv "$usb_root/vs-radio" "$usb_root/vs-radio.done"; log "vs-radio with deploy"; fi
-	if [ -f "$usb_root/vs-radio-read" ]; then echo read > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio; mv "$usb_root/vs-radio-read" "$usb_root/vs-radio-read.done"; log "vs-radio-read with deploy"; fi
-	if [ -f "$usb_root/vs-radio-off" ]; then rm -f /rw_data/om/iap2/vs_radio; mv "$usb_root/vs-radio-off" "$usb_root/vs-radio-off.done"; log "vs-radio-off with deploy"; fi
+	if [ -f "$usb_root/vs-radio" ]; then set_radio all && mv "$usb_root/vs-radio" "$usb_root/vs-radio.done" && log "vs-radio with deploy"; fi
+	if [ -f "$usb_root/vs-radio-read" ]; then set_radio read && mv "$usb_root/vs-radio-read" "$usb_root/vs-radio-read.done" && log "vs-radio-read with deploy"; fi
+	if [ -f "$usb_root/vs-radio-off" ]; then set_radio off && mv "$usb_root/vs-radio-off" "$usb_root/vs-radio-off.done" && log "vs-radio-off with deploy"; fi
 	if [ -f "$usb_root/vs-on" ]; then : > /rw_data/om/iap2/vs_listen; open_smack /rw_data/om/iap2/vs_listen; mv "$usb_root/vs-on" "$usb_root/vs-on.done"; log "vs-on with deploy (CarPlay Ultra vehicle state, read only)"; fi
 	if [ -f "$usb_root/vs-off" ]; then rm -f /rw_data/om/iap2/vs_listen; mv "$usb_root/vs-off" "$usb_root/vs-off.done"; log "vs-off with deploy"; fi
 	set_cmd
