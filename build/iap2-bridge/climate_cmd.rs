@@ -271,6 +271,9 @@ pub struct Commands {
     /// the car before MAX A/C, and whether its goals are under way
     before_max: Option<Map<String, Value>>,
     max_under_way: bool,
+    /// when MAX was switched; its goals have the same time. And what is being restored, while switching it off
+    max_at: Option<Instant>,
+    restoring: Option<Map<String, Value>>,
     /// the vent mode before the defrost, None with AUTO
     before_defrost: Option<Value>,
     temperature_at: Option<Instant>,
@@ -294,6 +297,11 @@ fn wakes_from_off(key: &str, target: &Value) -> bool {
         (key, target),
         ("on" | "maxDefrost" | "auto" | "ac", Value::Bool(true))
     ) || (key == "fanLevel" && target.as_i64().is_some_and(|l| (1..=8).contains(&l)))
+}
+
+/// These work with the climate off, and MAX or off does not touch them.
+fn stands_alone(key: &str) -> bool {
+    key.ends_with("SeatHeating") || key == "rearWindowHeating"
 }
 
 /// what the car shows, with the vent mode canonicalized to the commandable code
@@ -329,6 +337,26 @@ impl Commands {
         let is = |k: &str, v: Value| car.get(k) == Some(&v);
         let mut wanted: Vec<(&'static str, Value)> = Vec::new();
         let mut vents_done = false;
+        // Off is off: nothing that is still on its way may switch the climate on again. And another setting
+        // while the car is going to MAX ends MAX, as on the car's own panel. What the phone sends together
+        // with MAX does not.
+        let number = |k: &str| phone.get(k).and_then(Value::as_f64);
+        let off = |k: &str| (k == "on" && phone.get(k) == Some(&json!(false))) || (k == "fanLevel" && number(k) == Some(0.0));
+        if allowed.takes("on") && written.iter().any(|&k| off(k)) {
+            self.goals.retain(|g| stands_alone(g.key));
+            self.end_max();
+        } else if self.max_under_way
+            && self.before_max.is_some()
+            && !written.contains(&"maxAc")
+            && written.iter().any(|&k| allowed.takes(k) && (TEMPERATURES.contains(&k) || matches!(k, "fanLevel" | "auto")))
+            && self.max_at.is_some_and(|t| at.saturating_duration_since(t) >= TOGETHER)
+            && is("on", json!(true))
+        {
+            let max_at = self.max_at;
+            self.goals.retain(|g| Some(g.asked) != max_at);
+            self.end_max();
+            log.push("MAX A/C ended: another setting was chosen on the way to it".into());
+        }
         for &name in written {
             let (key, target) = if VENTS.contains(&name) {
                 if std::mem::replace(&mut vents_done, true) {
@@ -354,10 +382,14 @@ impl Commands {
                     wanted.push(("on", json!(false)));
                 }
                 "maxAc" if allowed.takes(key) && yes => {
-                    if !is("maxAc", json!(true)) {
+                    // halfway there or back, the car shows neither the old values nor MAX
+                    if self.max_under_way {
+                        self.before_max = self.before_max.take().or(self.restoring.take()).or_else(|| Some(car.clone()));
+                    } else if !is("maxAc", json!(true)) {
                         self.before_max = Some(car.clone());
                     }
                     self.max_under_way = true;
+                    self.max_at = Some(at);
                     // Push fanLevel=8 and ac=true first so HVAC wakes from OFF before Lo setpoints leave.
                     wanted.extend([("fanLevel", json!(8)), ("ac", json!(true))]);
                     let lo_target = if is_2d { LO_2D } else { LOWEST };
@@ -370,9 +402,18 @@ impl Commands {
                         wanted.push(("recirculation", json!(true)));
                     }
                 }
-                "maxAc" if allowed.takes(key) && !yes && is("maxAc", json!(true)) => {
+                "maxAc" if allowed.takes(key)
+                    && !yes
+                    && (is("maxAc", json!(true)) || (self.max_under_way && self.before_max.is_some())) =>
+                {
+                    // also before MAX has arrived: then the rest of the way there is not wanted any more
+                    if self.max_under_way {
+                        self.goals.retain(|g| stands_alone(g.key));
+                    }
                     self.max_under_way = true;
+                    self.max_at = Some(at);
                     let before = self.before_max.take().unwrap_or_default();
+                    self.restoring = Some(before.clone());
                     let was_auto = before.get("auto") != Some(&json!(false));
                     let keys: &[&'static str] = if was_auto {
                         if is_2d {
@@ -480,7 +521,7 @@ impl Commands {
                 .find(|g| g.key == key && is_slider && !values_match(key, &g.target, &now))
                 .and_then(|g| g.sent);
             self.goals.retain(|g| g.key != key);
-            let apart = key.ends_with("SeatHeating") || key == "rearWindowHeating";
+            let apart = stands_alone(key);
             // VEH-03 + VEH-04: require live CAN climate frames matching the configured 2D vs 3DHigh family
             let family_live_ok = if climate_can::is_2d() {
                 frames.has_live_2d_climate_frames()
@@ -527,7 +568,12 @@ impl Commands {
     }
     pub fn clear(&mut self) {
         self.goals.clear();
+        self.end_max();
+    }
+    fn end_max(&mut self) {
         self.max_under_way = false;
+        self.max_at = None;
+        self.restoring = None;
     }
 
     /// the values the phone must not get back yet: the car is still on its way to them
@@ -599,6 +645,9 @@ impl Commands {
             true
         });
         self.max_under_way &= !self.goals.is_empty();
+        if !self.max_under_way {
+            self.end_max();
+        }
         for g in &mut self.goals {
             // On 2D step-only temperature sliders (0x034 d0), wait for the live slider drag to settle
             // unless part of a one-tap MAX A/C transition.
@@ -1064,7 +1113,7 @@ mod tests {
 
     fn write(c: &mut Commands, values: Value, f: &Frames, at: Instant) -> Vec<String> {
         let phone = values.as_object().unwrap().clone();
-        let keys = ["driverTargetC", "ac", "auto", "maxAc", "frontWindowHeating", "rearWindowHeating", "driverSeatHeating"];
+        let keys = ["on", "fanLevel", "driverTargetC", "ac", "auto", "maxAc", "frontWindowHeating", "rearWindowHeating", "driverSeatHeating"];
         let written: Vec<_> = keys.into_iter().filter(|k| phone.contains_key(*k)).collect();
         c.ask(Allowed::All, &written, &phone, f, at)
     }
@@ -1135,6 +1184,75 @@ mod tests {
         assert!(c.is_empty() && !c.pending("maxAc"));
         write(&mut c, json!({"maxAc": false}), &max, t);
         assert_eq!(goals(&c), [("driverTargetC", auto.climate()["driverTargetC"].clone()), ("auto", json!(true))]);
+    }
+
+    #[test]
+    fn max_ac_can_be_stopped_on_the_way() {
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let before = car("E038201#0000000300020900");
+        assert_eq!(before.climate()["auto"], json!(false));
+        let half = car("E038201#0000000300020900 E038401#0000000900000001"); // only the fan has moved
+        let start = || {
+            let mut c = Commands::default();
+            write(&mut c, json!({"driverSeatHeating": 1}), &before, t);
+            write(&mut c, json!({"maxAc": true}), &before, t);
+            assert!(goals(&c).iter().any(|(k, _)| *k == "fanLevel"));
+            c
+        };
+        let old = |k: &str| before.climate()[k].clone();
+        let has = |c: &Commands, k: &str| goals(c).iter().find(|(g, _)| *g == k).map(|(_, v)| v.clone());
+
+        // MAX off again: back to the values before it
+        let mut c = start();
+        write(&mut c, json!({"maxAc": false}), &half, ms(1000));
+        assert_eq!(has(&c, "fanLevel"), Some(old("fanLevel")));
+        assert!(has(&c, "driverTargetC").is_none_or(|v| v == old("driverTargetC")));
+        assert!(has(&c, "driverSeatHeating").is_some(), "the seat is another matter");
+        // on once more while it goes back, and off: still the values before the first one
+        write(&mut c, json!({"maxAc": true}), &half, ms(2000));
+        write(&mut c, json!({"maxAc": true}), &half, ms(2500));
+        write(&mut c, json!({"maxAc": false}), &half, ms(3000));
+        assert_eq!(has(&c, "fanLevel"), Some(old("fanLevel")));
+
+        // climate off, both ways to say it: nothing is left that switches it on
+        for wish in [json!({"on": false}), json!({"fanLevel": 0})] {
+            let mut c = start();
+            write(&mut c, wish, &half, ms(1000));
+            assert_eq!(goals(&c).iter().filter(|(k, _)| !stands_alone(k)).cloned().collect::<Vec<_>>(), [("on", json!(false))]);
+        }
+
+        // another setting ends MAX, unless it came together with it
+        for (after, ends) in [(1000, true), (100, false)] {
+            let mut c = start();
+            write(&mut c, json!({"driverTargetC": 23.0}), &half, ms(after));
+            assert_eq!(has(&c, "driverTargetC"), Some(json!(23.0)));
+            assert_eq!(has(&c, "fanLevel").is_none(), ends, "after {after} ms");
+        }
+        // a seat does not
+        let mut c = start();
+        write(&mut c, json!({"driverSeatHeating": 2}), &half, ms(1000));
+        assert!(has(&c, "fanLevel").is_some());
+        // on the way back, a new temperature keeps the rest going back
+        let mut c = start();
+        write(&mut c, json!({"maxAc": false}), &half, ms(1000));
+        write(&mut c, json!({"driverTargetC": 23.0}), &half, ms(2000));
+        assert_eq!((has(&c, "driverTargetC"), has(&c, "fanLevel")), (Some(json!(23.0)), Some(old("fanLevel"))));
+    }
+
+    #[test]
+    fn off_stops_a_fan_that_is_on_its_way() {
+        let t = Instant::now();
+        let mut c = Commands::default();
+        let base = car("E038201#0000000300020900");
+        write(&mut c, json!({"fanLevel": 5}), &base, t);
+        write(&mut c, json!({"on": false}), &base, t + Duration::from_millis(100));
+        assert_eq!(goals(&c), [("on", json!(false))]);
+        // not when the driver does not let the phone do that
+        let mut c = Commands::default();
+        c.ask(Allowed::Temperature, &["driverTargetC"], json!({"driverTargetC": 23.0}).as_object().unwrap(), &base, t);
+        c.ask(Allowed::Temperature, &["on"], json!({"on": false}).as_object().unwrap(), &base, t);
+        assert_eq!(goals(&c), [("driverTargetC", json!(23.0))]);
     }
 
     #[test]
