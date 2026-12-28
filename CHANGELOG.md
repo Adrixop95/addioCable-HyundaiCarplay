@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.93 (2026-12-28)
+
+- Exposes Drive data (beta) rows inside the CarPlay Car Page (`#172`): `iap2vs` reads `/run/ioniqapp/drive-data` every 2 s when fresh (`<= 5 s`) and displays live fuel consumption, trip fuel/cost (ICE/HEV), 0-100 and 80-120 km/h sprint times, peak braking/acceleration/cornering g-forces, and hard event counts in all 9 languages while keeping `cpaac.vspi` byte-identical when inactive.
+- Accepts `.txt` extensions (including Windows mixed-case `.TXT`) for all USB control markers in `usb-control/payload.sh` (`#173`, `#34`) by normalizing known marker names at startup before handlers run, without affecting unrelated `.txt` files or existing plain markers.
+- Bundles `IONIQ Tools v2.8.62`: adds the passive `can1` Drive data (beta) collector and fixes Speed Limit Info (ISLA/SLI) cold-boot auto-muting (prevents premature disarm during incremental USM option loading and removes the wrong `+5` enum write).
+
 ## v1.2.92 (2026-12-28)
 
 - Adds opt-in Pause CarPlay Playback While Muted (`#170`, `ioniqApp#58`): when `/rw_data/om/iap2/mute_pause` is enabled, `iap2bt` watches AudioManager `SinkMuteStateChanged` and sends an explicit HID Consumer `Pause` (`0xB1`, added to the wireless CarPlay HID descriptor) on mute and `Play` (`0xB0`) on unmute only if our mute paused it and no call, Siri mic activity, manual change, or car audio takeover occurred in between.
