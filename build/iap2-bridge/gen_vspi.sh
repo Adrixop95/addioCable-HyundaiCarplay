@@ -3,7 +3,7 @@
 #   vspi.bplist  LIVI's vehicleStateProtocolInfo, the /info entry that describes the car to iOS
 #   iap2vs       the program that answers the phone's requests with the car's climate, telemetry,
 #                volumes, notices, and interactive controls (iap2vs.rs, climate_can.rs,
-#                climate_cmd.rs, volume.rs)
+#                climate_cmd.rs, volume.rs, radio.rs)
 # Built on the host from LIVI's own source at the revision iap2bt already pins
 # (livi-cp/src/{vehicle_state*,bplist,opack,image_archive}.rs from the cargo git checkout), so nothing
 # is copied into this repository. Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI),
@@ -49,6 +49,8 @@ edition = "2024"
 publish = false
 [dependencies]
 serde_json = "1"
+astc-decode = "0.3"
+miniz_oxide = "0.8"
 livi-base = { path = "@LIVI_BASE@" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -65,7 +67,7 @@ if [ -f "$D/vspi-Cargo.lock" ]; then
   cp "$D/vspi-Cargo.lock" "$W/Cargo.lock"
 fi
 cp "$D/iap2vs.rs" "$W/src/main.rs"
-cp "$D/climate_can.rs" "$D/climate_cmd.rs" "$D/volume.rs" "$W/src/"
+cp "$D/climate_can.rs" "$D/climate_cmd.rs" "$D/volume.rs" "$D/radio.rs" "$D/radio_logo.rs" "$D/radio_logo_test.db" "$W/src/"
 ( cd "$W" && "${CARGO[@]}" run -q --locked --release -- describe 2>"$W/stderr.txt" ) > "$OUT.tmp" || { cat "$W/stderr.txt" >&2; rm -f "$OUT.tmp"; exit 1; }
 grep -q '^key vehicleStateProtocolInfo$' "$W/stderr.txt" || { echo "gen_vspi: unexpected key" >&2; cat "$W/stderr.txt" >&2; exit 1; }
 head -c 8 "$OUT.tmp" | grep -q '^bplist00' || { echo "gen_vspi: output is not a binary plist" >&2; exit 1; }

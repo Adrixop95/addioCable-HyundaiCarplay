@@ -34,6 +34,8 @@
   `LICENSE.opus` in release packages.
 - **musl libc** — https://musl.libc.org/ (MIT License): statically linked into `iap2bt` and
   `iap2vs` via the `x86_64-unknown-linux-musl` Rust target.
+- **astc-decode** — https://github.com/wwylele/astc-decode (Apache-2.0) and **miniz_oxide** —
+  https://github.com/Frommi/miniz_oxide (MIT OR Zlib OR Apache-2.0): statically linked into `iap2vs`.
   Copyright © 2005-2020 Rich Felker, et al.
 - **ioniqApp / IONIQ Tools** — https://github.com/LocalPaperAI/ioniqApp (GPL-3.0-or-later):
   optional companion head-unit touchscreen app co-installed in `IONIQ-AIO-*` release bundles.

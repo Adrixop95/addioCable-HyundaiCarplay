@@ -347,7 +347,7 @@ if [ -f "$usb_root/flight-box" ]; then
 		log "flight-box: snapshot saved -> ${snap:-flight-logs} (stays armed, no reboot)"
 	fi
 	_more=0
-	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
+	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
 		has_marker "$_m" && { _more=1; break; }
 	done
 	for _m in "$usb_root"/aa-dpi-[0-9]* "$usb_root"/aa-precond-soc-[0-9]*; do
@@ -386,6 +386,26 @@ if [ -f "$usb_root/hud-demo" ]; then
 	mv "$usb_root/hud-demo" "$usb_root/hud-demo.done" 2>/dev/null
 	log "hud-demo done (no reboot)"
 	exit 0
+fi
+
+# The car's FM stations in CarPlay Ultra's Radio app (#147). The phone reads the description of the car when it connects.
+if { [ -f "$usb_root/vs-radio" ] || [ -f "$usb_root/vs-radio-read" ] || [ -f "$usb_root/vs-radio-off" ]; } && ! has_marker deploy && ! has_marker deploy-all; then
+	mkdir -p /rw_data/om/iap2
+	if [ -f "$usb_root/vs-radio-off" ]; then
+		rm -f /rw_data/om/iap2/vs_radio; log "vs-radio-off: no Radio app from the car"
+	elif [ -f "$usb_root/vs-radio-read" ]; then
+		echo read > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio
+		log "vs-radio-read: FM stations for CarPlay Ultra's Radio app, without tuning (experimental)"
+	else
+		echo all > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio
+		log "vs-radio: FM stations for CarPlay Ultra's Radio app (experimental)"
+	fi
+	for m in vs-radio vs-radio-read vs-radio-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	[ -f /rw_data/om/iap2/vs_listen ] && [ -f /rw_data/om/iap2/iap2_bridge.sh ] && sh /rw_data/om/iap2/iap2_bridge.sh vs-start
+	sync 2>/dev/null
+	_rad_only=1
+	for m in vs-on vs-off vs-classic vs-apps vs-ultra; do [ ! -f "$usb_root/$m" ] || _rad_only=0; done
+	[ "$_rad_only" = 0 ] || exit 0
 fi
 
 if [ -f "$usb_root/capture-cluster" ]; then
@@ -1238,6 +1258,9 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if [ -f "$usb_root/vs-classic" ]; then rm -f /rw_data/om/iap2/vs_ultra /rw_data/om/iap2/vs_apps; : > /rw_data/om/iap2/vs_classic; open_smack /rw_data/om/iap2/vs_classic; mv "$usb_root/vs-classic" "$usb_root/vs-classic.done"; log "vs-classic with deploy (Classic CarPlay Climate & Car Page)"; fi
 	if [ -f "$usb_root/vs-apps" ]; then rm -f /rw_data/om/iap2/vs_classic /rw_data/om/iap2/vs_ultra; : > /rw_data/om/iap2/vs_apps; open_smack /rw_data/om/iap2/vs_apps; mv "$usb_root/vs-apps" "$usb_root/vs-apps.done"; log "vs-apps with deploy (CarPlay Apps 'Ultra Light' mode)"; fi
 	if [ -f "$usb_root/vs-ultra" ]; then rm -f /rw_data/om/iap2/vs_classic /rw_data/om/iap2/vs_apps; : > /rw_data/om/iap2/vs_ultra; open_smack /rw_data/om/iap2/vs_ultra; mv "$usb_root/vs-ultra" "$usb_root/vs-ultra.done"; log "vs-ultra with deploy (Experimental CarPlay Ultra theme)"; fi
+	if [ -f "$usb_root/vs-radio" ]; then echo all > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio; mv "$usb_root/vs-radio" "$usb_root/vs-radio.done"; log "vs-radio with deploy"; fi
+	if [ -f "$usb_root/vs-radio-read" ]; then echo read > /rw_data/om/iap2/vs_radio; open_smack /rw_data/om/iap2/vs_radio; mv "$usb_root/vs-radio-read" "$usb_root/vs-radio-read.done"; log "vs-radio-read with deploy"; fi
+	if [ -f "$usb_root/vs-radio-off" ]; then rm -f /rw_data/om/iap2/vs_radio; mv "$usb_root/vs-radio-off" "$usb_root/vs-radio-off.done"; log "vs-radio-off with deploy"; fi
 	if [ -f "$usb_root/vs-on" ]; then : > /rw_data/om/iap2/vs_listen; open_smack /rw_data/om/iap2/vs_listen; mv "$usb_root/vs-on" "$usb_root/vs-on.done"; log "vs-on with deploy (CarPlay Ultra vehicle state, read only)"; fi
 	if [ -f "$usb_root/vs-off" ]; then rm -f /rw_data/om/iap2/vs_listen; mv "$usb_root/vs-off" "$usb_root/vs-off.done"; log "vs-off with deploy"; fi
 	set_cmd
