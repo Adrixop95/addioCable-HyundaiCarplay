@@ -868,6 +868,7 @@ struct Route {
     aa_next_stop: Option<String>,
     aa_charging_station: Option<AaChargingStation>,
     aa_next_stop_s: Option<u64>,
+    aa_next_stop_m: Option<u64>,
     /// Apple CarPlay (Apple Maps EV Routing): next charging stop from `0x5201` params `22`–`24`
     cp_stop: Option<CpChargingStop>,
     source: Option<String>,
@@ -955,6 +956,16 @@ impl Route {
         }
         (None, None)
     }
+}
+
+/// Active leg navigation ETA & distance exported to `/run/iap2bt/nav-eta` for split-screen
+/// ETA + preconditioning recommendation (ioniqApp#59).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavEta {
+    pub eta_secs: u64,
+    pub dist_m: u64,
+    pub is_charger: bool,
+    pub charger_kw: i32,
 }
 
 pub struct Hud {
@@ -1715,8 +1726,11 @@ impl Hud {
             self.route.dest = Some(dest.clone());
         }
         let next_stop = notif.destinations.first().filter(|s| !s.is_empty()).cloned();
-        if next_stop != self.route.aa_next_stop || notif.charging_station.is_none() {
+        if next_stop != self.route.aa_next_stop
+            || (notif.charging_station.is_some() != self.route.aa_charging_station.is_some())
+        {
             self.route.aa_next_stop_s = None;
+            self.route.aa_next_stop_m = None;
         }
         self.route.aa_next_stop = next_stop;
         if let Some(cs) = notif.charging_station {
@@ -1906,8 +1920,13 @@ impl Hud {
             }
         }
 
-        if let Some(s) = ev.destination_distances.first().and_then(|d| d.time_to_arrival_seconds) {
-            self.route.aa_next_stop_s = u64::try_from(s).ok();
+        if let Some(first) = ev.destination_distances.first() {
+            if let Some(s) = first.time_to_arrival_seconds {
+                self.route.aa_next_stop_s = u64::try_from(s).ok();
+            }
+            if let Some(m) = aa_turn_distance_to_meters(&first.distance) {
+                self.route.aa_next_stop_m = Some(u64::from(m));
+            }
         }
         if let Some(dd) = ev.destination_distances.last() {
             if let Some(rem_m) = aa_turn_distance_to_meters(&dd.distance) {
@@ -2174,6 +2193,38 @@ impl Hud {
         Some(crate::precond::Charger {
             kw,
             secs: self.route.time_remaining,
+        })
+    }
+
+    /// Active leg remaining driving time & distance for split-screen ETA & preconditioning
+    /// recommendation (`/run/iap2bt/nav-eta`, ioniqApp#59). Gated only by `is_guiding()` so it
+    /// works identically whether cluster TBT is handled by addioCable or onboard navigation.
+    pub fn active_leg_eta(&self) -> Option<NavEta> {
+        if !self.is_guiding() {
+            return None;
+        }
+        let eta_secs = if self.aa_guiding {
+            self.route.aa_next_stop_s.or(self.route.time_remaining)?
+        } else {
+            self.route.time_remaining?
+        };
+        let dist_m = if self.aa_guiding {
+            self.route
+                .aa_next_stop_m
+                .or_else(|| self.route.dist_remaining.map(u64::from))
+                .unwrap_or(0)
+        } else {
+            self.route.dist_remaining.map(u64::from).unwrap_or(0)
+        };
+        let (is_charger, charger_kw) = match self.next_charger() {
+            Some(chg) => (true, chg.kw.max(0)),
+            None => (false, 0),
+        };
+        Some(NavEta {
+            eta_secs,
+            dist_m,
+            is_charger,
+            charger_kw,
         })
     }
 
@@ -5265,6 +5316,190 @@ mod tests {
         hud.tick();
         assert!(!hud.aa_guiding, "tick() must end stale AA route even when tbt_onboard is enabled");
         assert_eq!(hud.next_charger(), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_leg_eta_covers_aa_multistop_carplay_cancel_and_tbt_onboard() {
+        let dir = std::env::temp_dir().join(format!("iap2bt-nav-eta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tbt_flag = dir.join("tbt_onboard");
+
+        let mut h = Hud::new_with_profile("", Profile::Gen3, "test");
+        h.onboard_tbt_paths = vec![tbt_flag.to_string_lossy().into_owned()];
+        assert_eq!(h.active_leg_eta(), None);
+
+        fn pb_varint(out: &mut Vec<u8>, mut v: u64) {
+            loop {
+                let mut b = (v & 0x7f) as u8;
+                v >>= 7;
+                if v != 0 {
+                    b |= 0x80;
+                }
+                out.push(b);
+                if v == 0 {
+                    break;
+                }
+            }
+        }
+        fn pb_tag_var(out: &mut Vec<u8>, field: u32, v: u64) {
+            pb_varint(out, ((field as u64) << 3) | 0);
+            pb_varint(out, v);
+        }
+        fn pb_tag_bytes(out: &mut Vec<u8>, field: u32, payload: &[u8]) {
+            pb_varint(out, ((field as u64) << 3) | 2);
+            pb_varint(out, payload.len() as u64);
+            out.extend_from_slice(payload);
+        }
+        fn to_hex(b: &[u8]) -> String {
+            b.iter().map(|x| format!("{x:02x}")).collect()
+        }
+
+        // 1. Android Auto multi-stop route with DC charger stop (first stop = 250 kW charger at
+        //    12 min / 15.0 km, final stop = Home at 60 min / 85.0 km), even with tbt_onboard=1.
+        std::fs::write(&tbt_flag, "1\n").unwrap();
+        let mut n6_chg = Vec::new();
+        {
+            let mut cs = Vec::new();
+            pb_tag_var(&mut cs, 2, 250_000);
+            let mut d1 = Vec::new();
+            pb_tag_bytes(&mut d1, 1, b"IONITY Fast Charger");
+            pb_tag_bytes(&mut d1, 2, &cs);
+            let mut d2 = Vec::new();
+            pb_tag_bytes(&mut d2, 1, b"Home");
+            pb_tag_bytes(&mut n6_chg, 2, &d1);
+            pb_tag_bytes(&mut n6_chg, 2, &d2);
+        }
+        let mut n7_two = Vec::new();
+        for (meters, secs) in [(15_000u64, 720u64), (85_000u64, 3600u64)] {
+            let mut dist = Vec::new();
+            pb_tag_var(&mut dist, 1, meters);
+            let mut dd = Vec::new();
+            pb_tag_bytes(&mut dd, 1, &dist);
+            pb_tag_var(&mut dd, 3, secs);
+            pb_tag_bytes(&mut n7_two, 2, &dd);
+        }
+        h.on_aa_nav_packet(&format!("S\t1\nN6\t{}\nN7\t{}\n", to_hex(&n6_chg), to_hex(&n7_two)));
+        assert_eq!(
+            h.active_leg_eta(),
+            Some(NavEta {
+                eta_secs: 720,
+                dist_m: 15_000,
+                is_charger: true,
+                charger_kw: 250,
+            })
+        );
+
+        // 2. Android Auto non-charger route -> is_charger=false, charger_kw=0, valid ETA + distance
+        let mut n6_plain = Vec::new();
+        {
+            let mut d1 = Vec::new();
+            pb_tag_bytes(&mut d1, 1, b"Work");
+            pb_tag_bytes(&mut n6_plain, 2, &d1);
+        }
+        let mut n7_one = Vec::new();
+        {
+            let mut dist = Vec::new();
+            pb_tag_var(&mut dist, 1, 8_400);
+            let mut dd = Vec::new();
+            pb_tag_bytes(&mut dd, 1, &dist);
+            pb_tag_var(&mut dd, 3, 540);
+            pb_tag_bytes(&mut n7_one, 2, &dd);
+        }
+        h.on_aa_nav_packet(&format!("N6\t{}\nN7\t{}\n", to_hex(&n6_plain), to_hex(&n7_one)));
+        assert_eq!(
+            h.active_leg_eta(),
+            Some(NavEta {
+                eta_secs: 540,
+                dist_m: 8_400,
+                is_charger: false,
+                charger_kw: 0,
+            })
+        );
+        // Subsequent N6 maneuver update on the same non-charger stop preserves aa_next_stop_s/m
+        h.on_aa_nav_packet(&format!("N6\t{}\n", to_hex(&n6_plain)));
+        assert_eq!(
+            h.active_leg_eta(),
+            Some(NavEta {
+                eta_secs: 540,
+                dist_m: 8_400,
+                is_charger: false,
+                charger_kw: 0,
+            })
+        );
+
+        // 3. AA route cancel via S\t0 -> immediately None
+        h.on_aa_nav_packet("S\t0\n");
+        assert_eq!(h.active_leg_eta(), None);
+
+        // 4. CarPlay 0x5201 EV charger stop vs regular route + state=0 cancel
+        let make_5201 = |state: Option<u8>, rem_s: Option<u64>, rem_m: Option<u32>, extra: &[(u16, Vec<u8>)]| {
+            let mut f = vec![0x40, 0x40, 0, 0, 0x52, 0x01];
+            let push_p = |buf: &mut Vec<u8>, id: u16, val: &[u8]| {
+                let len = (4 + val.len()) as u16;
+                buf.extend_from_slice(&len.to_be_bytes());
+                buf.extend_from_slice(&id.to_be_bytes());
+                buf.extend_from_slice(val);
+            };
+            push_p(&mut f, 0, &0u16.to_be_bytes());
+            if let Some(st) = state {
+                push_p(&mut f, 1, &[st]);
+            }
+            if let Some(s) = rem_s {
+                push_p(&mut f, 6, &s.to_be_bytes());
+            }
+            if let Some(m) = rem_m {
+                push_p(&mut f, 7, &m.to_be_bytes());
+            }
+            for (id, v) in extra {
+                push_p(&mut f, *id, v);
+            }
+            let total = f.len() as u16;
+            f[2..4].copy_from_slice(&total.to_be_bytes());
+            f
+        };
+        let mut conn_200kw = Vec::new();
+        {
+            let push_sub = |b: &mut Vec<u8>, id: u16, v: &[u8]| {
+                let len = (4 + v.len()) as u16;
+                b.extend_from_slice(&len.to_be_bytes());
+                b.extend_from_slice(&id.to_be_bytes());
+                b.extend_from_slice(v);
+            };
+            push_sub(&mut conn_200kw, 0, &[1]); // CCS2
+            push_sub(&mut conn_200kw, 2, &200_000u32.to_be_bytes());
+        }
+        h.on_frame(&make_5201(
+            Some(1),
+            Some(1080),
+            Some(22_500),
+            &[(22, vec![3]), (23, conn_200kw)],
+        ));
+        assert_eq!(
+            h.active_leg_eta(),
+            Some(NavEta {
+                eta_secs: 1080,
+                dist_m: 22_500,
+                is_charger: true,
+                charger_kw: 200,
+            })
+        );
+        // Non-charging CarPlay stop -> is_charger=false, charger_kw=0
+        h.on_frame(&make_5201(Some(1), Some(900), Some(14_000), &[(22, vec![0])]));
+        assert_eq!(
+            h.active_leg_eta(),
+            Some(NavEta {
+                eta_secs: 900,
+                dist_m: 14_000,
+                is_charger: false,
+                charger_kw: 0,
+            })
+        );
+        // CarPlay cancel (state=0) -> immediately None
+        h.on_frame(&make_5201(Some(0), None, None, &[]));
+        assert_eq!(h.active_leg_eta(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

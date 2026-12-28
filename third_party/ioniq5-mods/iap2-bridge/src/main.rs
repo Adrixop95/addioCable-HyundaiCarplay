@@ -1076,6 +1076,106 @@ async fn adapter_is_discoverable(conn: &Connection, adapters: &[vbtd::Obj]) -> b
     false
 }
 
+/// Atomic tmpfs writer for `/run/iap2bt/nav-eta` (consumed by `IONIQ Tools` `ioniq-evpanel.sh`
+/// for split-screen ETA & battery preconditioning timing recommendation, ioniqApp#59).
+/// Pure RAM tmpfs (zero flash wear); writes `0644` with Smack `*` via `.tmp` + `rename`.
+struct NavEtaWriter {
+    path: std::path::PathBuf,
+    last: Option<hud::NavEta>,
+    last_write: Option<Instant>,
+}
+
+impl NavEtaWriter {
+    fn new(path: std::path::PathBuf) -> Self {
+        let mut w = Self {
+            path,
+            last: None,
+            last_write: None,
+        };
+        w.clear();
+        w
+    }
+
+    fn tmp_path(&self) -> std::path::PathBuf {
+        let mut p = self.path.as_os_str().to_os_string();
+        p.push(".tmp");
+        std::path::PathBuf::from(p)
+    }
+
+    fn is_active(&self) -> bool {
+        self.last.is_some()
+    }
+
+    fn clear(&mut self) {
+        self.last = None;
+        self.last_write = None;
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.tmp_path());
+    }
+
+    fn update(&mut self, cur: Option<hud::NavEta>) {
+        let Some(eta) = cur else {
+            if self.last.is_some() || self.last_write.is_some() {
+                self.clear();
+            }
+            return;
+        };
+        let due = self.last != Some(eta)
+            || self
+                .last_write
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        if !due {
+            return;
+        }
+        let nts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let line = format!(
+            "ns={} nd={} nchg={} nkw={} nts={}\n",
+            eta.eta_secs,
+            eta.dist_m,
+            u8::from(eta.is_charger),
+            eta.charger_kw,
+            nts,
+        );
+        let tmp = self.tmp_path();
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .open(&tmp)
+        else {
+            return;
+        };
+        let fd = f.as_raw_fd();
+        unsafe {
+            let _ = libc::fchmod(fd, 0o644);
+            let label = c"*";
+            #[cfg(target_os = "linux")]
+            let _ = libc::fsetxattr(fd, c"security.SMACK64".as_ptr(), label.as_ptr().cast(), 1, 0);
+            #[cfg(not(target_os = "linux"))]
+            let _ = libc::fsetxattr(fd, c"security.SMACK64".as_ptr(), label.as_ptr().cast(), 1, 0, 0);
+        }
+        if f.write_all(line.as_bytes()).is_ok() {
+            drop(f);
+            if std::fs::rename(&tmp, &self.path).is_ok() {
+                self.last = Some(eta);
+                self.last_write = Some(Instant::now());
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        } else {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 const VBTD_PROJ_TYPE_CARPLAY: u32 = 1;
 const VBTD_PROJ_TYPE_AA: u32 = 2;
 const VBTD_WIRE_TYPE_WIRED: u32 = 1;
@@ -2443,6 +2543,12 @@ async fn run(mut c: conf::Conf) {
         .parent()
         .map(|p| p.join("cpnp.down").to_string_lossy().into_owned())
         .unwrap_or_else(|| "/run/iap2bt/cpnp.down".to_string());
+    let mut nav_eta = NavEtaWriter::new(
+        std::path::Path::new(&c.tunnel_down)
+            .parent()
+            .map(|p| p.join("nav-eta"))
+            .unwrap_or_else(|| std::path::PathBuf::from("/run/iap2bt/nav-eta")),
+    );
     let np = if c.mode.has_carplay() {
         nowplaying::Bridge::open(&np_path)
     } else {
@@ -2620,6 +2726,7 @@ async fn run(mut c: conf::Conf) {
             } => {
                 log!("received shutdown signal - cleaning up HUD and vbtd state");
                 hud.end("daemon shutting down");
+                nav_eta.clear();
                 set_vbtd_aa_projection_state(&conn, &adapters, &mut vbtd_aa_proj_mac, None, false).await;
                 set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
                 set_vbtd_autoconnect_paused(
@@ -3714,6 +3821,12 @@ async fn run(mut c: conf::Conf) {
                     let _ = app_projection_ready(&conn).await;
                 }
                 bt_guard_ticks = bt_guard_ticks.wrapping_add(1);
+                if bt_guard_ticks % 5 == 0 || nav_eta.is_active() {
+                    let cur_eta = hud.active_leg_eta();
+                    if cur_eta.is_none() || bt_guard_ticks % 5 == 0 {
+                        nav_eta.update(cur_eta);
+                    }
+                }
                 if bt_guard_ticks % 25 == 0 {
                     let (soc, temp_c) = ev::battery_now();
                     precond.poll(hud.next_charger(), hud.is_guiding(), soc, temp_c);
@@ -6171,6 +6284,48 @@ mod tests {
         std::fs::write(&wired_flag, "1\n").unwrap();
         std::fs::write(&no_guard, "1\n").unwrap();
         assert!(!super::wired_carplay_active_at(&wired_flag, &no_guard, &sys_net, &proc_dir));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nav_eta_writer_atomic_format_and_cleanup() {
+        let base = std::env::temp_dir().join(format!("iap2bt-nav-eta-wr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("nav-eta");
+        // Stale file from a previous crash is cleared on construction
+        std::fs::write(&path, "stale\n").unwrap();
+        let mut wr = super::NavEtaWriter::new(path.clone());
+        assert!(!path.exists());
+
+        // Write charger ETA
+        let eta = crate::hud::NavEta {
+            eta_secs: 1320,
+            dist_m: 28_400,
+            is_charger: true,
+            charger_kw: 250,
+        };
+        wr.update(Some(eta));
+        let txt = std::fs::read_to_string(&path).unwrap();
+        assert!(txt.starts_with("ns=1320 nd=28400 nchg=1 nkw=250 nts="), "got: {txt}");
+        assert!(txt.ends_with('\n'));
+        assert!(!base.join("nav-eta.tmp").exists());
+
+        // Update to non-charger ETA
+        let eta2 = crate::hud::NavEta {
+            eta_secs: 420,
+            dist_m: 5_100,
+            is_charger: false,
+            charger_kw: 0,
+        };
+        wr.update(Some(eta2));
+        let txt2 = std::fs::read_to_string(&path).unwrap();
+        assert!(txt2.starts_with("ns=420 nd=5100 nchg=0 nkw=0 nts="), "got: {txt2}");
+
+        // Transition to None immediately removes the file
+        wr.update(None);
+        assert!(!path.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

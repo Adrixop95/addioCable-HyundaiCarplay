@@ -1659,6 +1659,7 @@ stop_bridge(){
   stop_vs
   kill_pidfile "$R/pid" iap2bt
   for p in $(pidof iap2bt 2>/dev/null); do kill "$p" 2>/dev/null; done
+  rm -f "$R/nav-eta" "$R/nav-eta.tmp"
 }
 
 # ---- wireless media audio: libcpaac.so in AppProjection ----
