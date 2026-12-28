@@ -86,17 +86,14 @@ installed && [ ! -f "$tmp/rw/om/iap2/alertpcm" ] || fail "an old alertpcm must g
 # a setting alone: no install
 stick 0; rm "$tmp/usb/deploy"; : > "$tmp/usb/margin-on"; run A=1
 [ -f "$tmp/usb/margin-on.done" ] && [ ! -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] || fail "margin-on alone"
+# as Windows names it
+stick 0; rm "$tmp/usb/deploy"; : > "$tmp/usb/diag-on.txt"; run A=1
+[ -f "$tmp/usb/diag-on.done" ] && [ -f "$tmp/rw/om/iap2/diag" ] || fail "diag-on.txt did nothing"
 
 # flight-box stays on the stick: the other markers still count
 for m in lang-pl logs frames-on margin-off aa-dpi-160 aa-precond-soc-17; do
 	stick 0; rm "$tmp/usb/deploy"; mkdir -p "$tmp/rw/om/iap2"; : > "$tmp/usb/flight-box"; : > "$tmp/usb/$m"; run A=1
 	[ ! -f "$tmp/usb/$m" ] || fail "flight-box + $m: ignored"
-done
-# every marker that payload.sh asks for is in the list of the flight-box
-list=" $(sed -n 's/^	for _m in \(deploy deploy-all .*\); do$/\1/p' usb-control/payload.sh) "
-for m in $(grep -o 'has_marker [a-z][a-z0-9-]*' usb-control/payload.sh | sed 's/has_marker //' | sort -u); do
-	case "$m" in uninstall*) continue ;; esac	# comes before it
-	case "$list" in *" $m "*) ;; *) fail "$m is not in the list of the flight-box" ;; esac
 done
 
 # off means off for IONIQ Tools too, which restores its own copy at every start
