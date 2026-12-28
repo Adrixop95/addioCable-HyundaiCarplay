@@ -7,6 +7,7 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 - Extends synchronized Day/Night theme support (`#166`) across both CarPlay and Android Auto (wired and wireless): hooks `CAndroidAutoInterface::sendNightModeData(bool)` via GOT in `vendor/aawireless.c` alongside `vendor/cpaac.c`, sharing `cpaac_resolve_night_mode()` and `/run/iap2bt/cpaac.theme` with live 1 s polling serialized against `deinit()` / teardown.
 - Adds `theme=either` (`theme-either` USB marker and live `/run/iap2bt/cpaac.theme` setting): switches CarPlay and Android Auto to Dark whenever either the Hyundai/Kia UI is Dark (`/tmp/GUI_THEME_NIGHT`) or the car's headlight/ambient light sensor is night (tunnels/garages), returning to Light only when both are Day.
 - Applies live `cpaac.theme` switches immediately across `vehicle`, `sensor`, `either`, `dark`, and `light` without waiting for a headlight or schedule toggle, and writes `theme.conf` / `cpaac.theme` atomically in `usb-control/payload.sh`.
+- Bundles `IONIQ Tools v2.8.59`: adds the on-screen Projection Day/Night Theme selector (`Vehicle UI`, `Headlight Sensor`, `Dark if Either`, `Always Dark`, `Always Light`) under Settings (`#166`) and updates `docs/SETTINGS-GUIDE.md`.
 
 ## v1.2.90 (2026-12-28)
 
