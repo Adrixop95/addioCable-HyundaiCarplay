@@ -234,6 +234,8 @@ map_f = w + "/rx/mapkey_mode"
 nav_f = w + "/rx/navkey_mode"
 media_f = w + "/rx/mediakey_mode"
 mode_f = w + "/rx/modekey_mode"
+star_f = w + "/rx/starkey_mode"
+wheel_f = w + "/rx/wheelkey_mode"
 off_f = w + "/rx/hudshim.off"
 out_f = w + "/rx/out.bin"
 
@@ -242,6 +244,8 @@ with open(map_f, "w") as f: f.write("carplay_maps\n")
 with open(nav_f, "w") as f: f.write("carplay_home\n")
 with open(media_f, "w") as f: f.write("carplay_nowplaying\n")
 with open(mode_f, "w") as f: f.write("climate\n")
+with open(star_f, "w") as f: f.write("carplay\n")
+with open(wheel_f, "w") as f: f.write("control\n")
 
 env = os.environ.copy()
 env["OM_HUDSHIM_TEST"] = "1"
@@ -250,6 +254,8 @@ env["OM_MAPKEY_MODE"] = map_f
 env["OM_NAVKEY_MODE"] = nav_f
 env["OM_MEDIAKEY_MODE"] = media_f
 env["OM_MODEKEY_MODE"] = mode_f
+env["OM_STARKEY_MODE"] = star_f
+env["OM_WHEELKEY_MODE"] = wheel_f
 env["OM_HWKEY_FIFO"] = fifo_path
 env["OM_SHIM_OFF"] = off_f
 env["OM_HUDSHIM_CACHE_MS"] = "0"
@@ -264,19 +270,23 @@ f_sw09_l = frame(0x83, 0x73, [0x09, 0x03, 0x00])
 f_sw08_l = frame(0x83, 0x73, [0x08, 0x03, 0x00])
 os.write(m, f_sw08_p[:3]); time.sleep(0.03); os.write(m, f_sw08_p[3:])
 os.write(m, f_sw09_l)
-# 2) Suppressed MAP (0x15), NAV (0x16), MEDIA (0x12, 2B & 3B), MODE (0x01) press + release
+# 2) Suppressed MAP (0x15), NAV (0x16), MEDIA (0x12), MODE (0x07), Console Star (0x17), Wheel Star (0x02) press + release
 os.write(m, frame(0x83, 0x70, [0x15, 0x01, 0x00]))  # MAP -> "map\n"
 os.write(m, frame(0x83, 0x70, [0x15, 0x02, 0x00]))  # release dropped, no fifo
 os.write(m, frame(0x83, 0x70, [0x16, 0x01]))        # NAV -> "nav\n"
 os.write(m, frame(0x83, 0x70, [0x16, 0x02]))        # release dropped, no fifo
 os.write(m, frame(0x83, 0x70, [0x12, 0x01]))        # MEDIA -> "media\n"
 os.write(m, frame(0x83, 0x70, [0x12, 0x02]))        # release dropped, no fifo
-os.write(m, frame(0x83, 0x73, [0x01, 0x01, 0x00]))  # MODE -> "mode\n"
-os.write(m, frame(0x83, 0x73, [0x01, 0x02, 0x00]))  # release dropped, no fifo
-# 3) Non-key CAN frame containing fake AA 83 73 03 08 01 00 inside payload -> must pass untouched!
+os.write(m, frame(0x83, 0x73, [0x07, 0x01, 0x00]))  # MODE (0x07 = 0x1FA) -> "mode\n"
+os.write(m, frame(0x83, 0x73, [0x07, 0x02, 0x00]))  # release dropped, no fifo
+os.write(m, frame(0x83, 0x70, [0x17, 0x01, 0x00]))  # Console Star -> "panel\n"
+os.write(m, frame(0x83, 0x70, [0x17, 0x02, 0x00]))  # release dropped, no fifo
+os.write(m, frame(0x83, 0x73, [0x02, 0x01, 0x00]))  # Wheel Star -> "wheel\n"
+os.write(m, frame(0x83, 0x73, [0x02, 0x02, 0x00]))  # release dropped, no fifo
+# 3) Non-key CAN frame + SWRC PTT/Voice (0x01) must pass untouched!
 f_can = frame(0x84, 0x01, [0x01, 0x23, 0xAA, 0x83, 0x73, 0x03, 0x08, 0x01])
-f_star = frame(0x83, 0x70, [0x17, 0x01, 0x00])
-os.write(m, f_can + f_star)
+f_ptt = frame(0x83, 0x73, [0x01, 0x01, 0x00])
+os.write(m, f_can + f_ptt)
 
 rc = p.wait(timeout=5)
 got = open(out_f, "rb").read()
@@ -291,8 +301,8 @@ while True:
         raise
 os.close(fifo_rd); os.close(m); os.close(s)
 
-exp_out = f_sw09_p + f_sw08_l + f_can + f_star
-exp_fifo = b"map\nnav\nmedia\nmode\n"
+exp_out = f_sw09_p + f_sw08_l + f_can + f_ptt
+exp_fifo = b"map\nnav\nmedia\nmode\npanel\nwheel\n"
 ok = (rc == 0 and got == exp_out and fifo_got == exp_fifo)
 print("PASS" if ok else "FAIL", "RX pty read(): split swap 0x08<->0x09, MAP/NAV/MEDIA/MODE drop+FIFO, never-EOF, CAN payload safe")
 if not ok:

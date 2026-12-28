@@ -2,7 +2,8 @@
 # tests/hudshim-keys.sh - portable host unit test for libhudshim.so RX key hooks (Issues #80 / #81):
 #   - SWRC 0x08 <-> 0x09 swap (short/long press & release) with valid XOR
 #   - Split UART reads mid-frame (3 + 5 bytes) across EAGAIN
-#   - FrontPannel MAP (0x15), NAV (0x16), MEDIA (0x12) and SWRC MODE (0x01) suppression + FIFO notify
+#   - FrontPannel MAP (0x15), NAV (0x16), MEDIA (0x12), Console Star (0x17) and SWRC MODE (0x07), Wheel Star (0x02) suppression + FIFO notify
+#   - SWRC PTT/Voice (0x01) passes through untouched even when MODE (0x07) is intercepted
 #   - Never returns 0 EOF when a frame is suppressed on O_NONBLOCK
 #   - "off"/empty mode files and hudshim.off disable hooks; non-key CAN payloads pass byte-identical
 set -eu
@@ -32,16 +33,19 @@ cat > "$TMP/t.c" <<'EOF'
 #include <unistd.h>
 
 #define MAX_BUF 4096
-#define RX_SWRC_SWAP 1
-#define RX_MAP_INT   2
-#define RX_MODE_INT  4
-#define RX_NAV_INT   8
-#define RX_MEDIA_INT 16
+#define RX_SWRC_SWAP      1
+#define RX_MAP_INT        2
+#define RX_MODE_INT       4
+#define RX_NAV_INT        8
+#define RX_MEDIA_INT      16
+#define RX_STAR_PANEL_INT 32
+#define RX_STAR_WHEEL_INT 64
 #define EXPORT
 
 static int active = 1;
 static dev_t tty_rdev = 42;
 static unsigned long swrc_swapped, map_dropped, nav_dropped, media_dropped, mode_dropped;
+static unsigned long star_panel_dropped, star_wheel_dropped;
 static const char *shim_off_path = "hudshim.off";
 static const char *swrc_swap_a_path = "swrc_swap_a";
 static const char *swrc_swap_b_path = "swrc_swap_b";
@@ -49,6 +53,8 @@ static const char *mapkey_mode_path = "mapkey_mode";
 static const char *navkey_mode_path = "navkey_mode";
 static const char *mediakey_mode_path = "mediakey_mode";
 static const char *modekey_mode_path = "modekey_mode";
+static const char *starkey_mode_path = "starkey_mode";
+static const char *wheelkey_mode_path = "wheelkey_mode";
 static const char *hwkey_fifo_path = "hwkey.fifo";
 static uint64_t rx_cfg_cache_ms = 0;
 static volatile int rx_lock;
@@ -168,7 +174,7 @@ int main(void) {
     char fbuf[128];
 
     /* 1. All flags off -> fast pass-through untouched */
-    unlink("swrc_swap_a"); unlink("swrc_swap_b"); unlink("mapkey_mode"); unlink("navkey_mode"); unlink("mediakey_mode"); unlink("modekey_mode"); unlink("hudshim.off");
+    unlink("swrc_swap_a"); unlink("swrc_swap_b"); unlink("mapkey_mode"); unlink("navkey_mode"); unlink("mediakey_mode"); unlink("modekey_mode"); unlink("starkey_mode"); unlink("wheelkey_mode"); unlink("hudshim.off");
     q_reset();
     uint8_t pl_08[3] = {0x08, 0x01, 0x00};
     size_t n = mkframe(f, 0x83, 0x73, pl_08, 3);
@@ -204,7 +210,7 @@ int main(void) {
     CHECK(r == (ssize_t)n && buf[4] == 0x09 && xor_ok(buf, (size_t)r),
           "split 3+5 byte frame reassembled and swapped cleanly");
 
-    /* 4. Independent MAP (0x15), NAV (0x16), MEDIA (0x12), and SWRC MODE (0x01) suppression + FIFO notify */
+    /* 4. Independent MAP (0x15), NAV (0x16), MEDIA (0x12), and SWRC MODE (0x07) suppression + FIFO notify */
     wr_file("mapkey_mode", "carplay_maps\n");
     wr_file("navkey_mode", "carplay_home\n");
     wr_file("mediakey_mode", "carplay_nowplaying\n");
@@ -216,8 +222,8 @@ int main(void) {
     uint8_t m16_lng[2] = {0x16, 0x03};
     uint8_t m12_2b[2] = {0x12, 0x01};       /* MEDIA */
     uint8_t m12_rel[2] = {0x12, 0x02};
-    uint8_t md_p[3] = {0x01, 0x01, 0x00};   /* MODE */
-    uint8_t md_r[3] = {0x01, 0x02, 0x00};
+    uint8_t md_p[3] = {0x07, 0x01, 0x00};   /* SWRC MODE = 0x07 (0x1FA) */
+    uint8_t md_r[3] = {0x07, 0x02, 0x00};
     q_push(f, mkframe(f, 0x83, 0x70, m15_3b, 3));
     q_push(f, mkframe(f, 0x83, 0x70, m15_rel, 3));
     q_push(f, mkframe(f, 0x83, 0x70, m16_2b, 2));
@@ -232,6 +238,16 @@ int main(void) {
     drain_fifo(fifo_rd, fbuf, sizeof fbuf);
     CHECK(strcmp(fbuf, "map\nnav\nmedia\nmode\n") == 0, "FIFO received exact press-only map/nav/media/mode events");
 
+    /* 4a. SWRC PTT/Voice (0x01) must pass through untouched even while modekey_mode is active! */
+    q_reset();
+    uint8_t ptt_p[3] = {0x01, 0x01, 0x00};
+    size_t n_ptt = mkframe(f, 0x83, 0x73, ptt_p, 3);
+    q_push(f, n_ptt);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == (ssize_t)n_ptt && memcmp(buf, f, n_ptt) == 0, "SWRC PTT/Voice (0x01) passes untouched when MODE (0x07) is intercepted");
+    drain_fifo(fifo_rd, fbuf, sizeof fbuf);
+    CHECK(fbuf[0] == '\0', "SWRC PTT/Voice (0x01) emits no FIFO event");
+
     /* 4b. Independent gating: turning off mapkey_mode passes MAP (0x15) while NAV (0x16) & MEDIA (0x12) stay intercepted */
     wr_file("mapkey_mode", "off\n");
     q_reset();
@@ -244,6 +260,32 @@ int main(void) {
     CHECK(r == -1 && errno == EAGAIN, "NAV (0x16) still intercepted while mapkey_mode=off");
     drain_fifo(fifo_rd, fbuf, sizeof fbuf);
     CHECK(strcmp(fbuf, "nav\n") == 0, "FIFO received nav while map passed through");
+
+    /* 4c. Console Star (0x17) and Wheel Star (0x02) pass untouched when starkey_mode/wheelkey_mode are absent/off,
+     * and are suppressed + emit "panel\n" / "wheel\n" when owned by IONIQ Tools. */
+    uint8_t star_p[3] = {0x17, 0x01, 0x00};
+    uint8_t star_r[3] = {0x17, 0x02, 0x00};
+    uint8_t wstar_p[3] = {0x02, 0x01, 0x00};
+    uint8_t wstar_r[3] = {0x02, 0x02, 0x00};
+    q_reset();
+    size_t n_wstar = mkframe(f, 0x83, 0x73, wstar_p, 3);
+    q_push(f, n_wstar);
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == (ssize_t)n_wstar && memcmp(buf, f, n_wstar) == 0, "SWRC Wheel Star (0x02) passes untouched when wheelkey_mode absent");
+
+    wr_file("starkey_mode", "carplay\n");
+    wr_file("wheelkey_mode", "control\n");
+    q_reset();
+    q_push(f, mkframe(f, 0x83, 0x70, star_p, 3));
+    q_push(f, mkframe(f, 0x83, 0x70, star_r, 3));
+    q_push(f, mkframe(f, 0x83, 0x73, wstar_p, 3));
+    q_push(f, mkframe(f, 0x83, 0x73, wstar_r, 3));
+    r = shim_read(99, buf, sizeof buf);
+    CHECK(r == -1 && errno == EAGAIN, "suppressed Star frames never return 0 EOF");
+    drain_fifo(fifo_rd, fbuf, sizeof fbuf);
+    CHECK(strcmp(fbuf, "panel\nwheel\n") == 0, "FIFO received press-only panel/wheel events when Star modes active");
+    wr_file("starkey_mode", "off\n");
+    wr_file("wheelkey_mode", "off\n");
 
     /* 5. Non-key CAN RX frame containing fake AA 83 73 03 08 01 00 inside payload passes byte-identical */
     q_reset();

@@ -66,6 +66,12 @@
 #ifndef MODEKEY_MODE
 #define MODEKEY_MODE "/rw_data/ioniqapp/modekey_mode"
 #endif
+#ifndef STARKEY_MODE
+#define STARKEY_MODE "/rw_data/ioniqapp/starkey_mode"
+#endif
+#ifndef WHEELKEY_MODE
+#define WHEELKEY_MODE "/rw_data/ioniqapp/wheelkey_mode"
+#endif
 #ifndef HWKEY_FIFO
 #define HWKEY_FIFO "/run/iap2bt/hwkey.fifo"
 #endif
@@ -75,11 +81,13 @@
 #define LOG_MAX (256u * 1024u)
 #define MAX_BUF 4096
 
-#define RX_SWRC_SWAP 1
-#define RX_MAP_INT   2
-#define RX_MODE_INT  4
-#define RX_NAV_INT   8
-#define RX_MEDIA_INT 16
+#define RX_SWRC_SWAP      1
+#define RX_MAP_INT        2
+#define RX_MODE_INT       4
+#define RX_NAV_INT        8
+#define RX_MEDIA_INT      16
+#define RX_STAR_PANEL_INT 32
+#define RX_STAR_WHEEL_INT 64
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -93,6 +101,7 @@ static int logfd = -1;
 static unsigned shown, unparsed, owned_now, precond_owned_now;
 static unsigned long dropped, passed, precond_dropped;
 static unsigned long swrc_swapped, map_dropped, nav_dropped, media_dropped, mode_dropped;
+static unsigned long star_panel_dropped, star_wheel_dropped;
 static time_t last_summary;
 static int last_tz_min = -99999;
 static const char *shim_off_path = SHIM_OFF;
@@ -103,6 +112,8 @@ static const char *mapkey_mode_path = MAPKEY_MODE;
 static const char *navkey_mode_path = NAVKEY_MODE;
 static const char *mediakey_mode_path = MEDIAKEY_MODE;
 static const char *modekey_mode_path = MODEKEY_MODE;
+static const char *starkey_mode_path = STARKEY_MODE;
+static const char *wheelkey_mode_path = WHEELKEY_MODE;
 static const char *hwkey_fifo_path = HWKEY_FIFO;
 static uint64_t rx_cfg_cache_ms = 500ull;
 static volatile int rx_lock;
@@ -260,6 +271,10 @@ __attribute__((constructor)) static void init(void) {
             mediakey_mode_path = v;
         if ((v = getenv("OM_MODEKEY_MODE")) && v[0])
             modekey_mode_path = v;
+        if ((v = getenv("OM_STARKEY_MODE")) && v[0])
+            starkey_mode_path = v;
+        if ((v = getenv("OM_WHEELKEY_MODE")) && v[0])
+            wheelkey_mode_path = v;
         if ((v = getenv("OM_HWKEY_FIFO")) && v[0])
             hwkey_fifo_path = v;
         if ((v = getenv("OM_HUDSHIM_CACHE_MS")) && v[0]) {
@@ -564,15 +579,20 @@ static int rx_cfg_get(void) {
             mask |= RX_MEDIA_INT;
         if (mode_file_active(modekey_mode_path))
             mask |= RX_MODE_INT;
+        if (mode_file_active(starkey_mode_path))
+            mask |= RX_STAR_PANEL_INT;
+        if (mode_file_active(wheelkey_mode_path))
+            mask |= RX_STAR_WHEEL_INT;
     }
     __atomic_store_n(&cache_val, mask, __ATOMIC_RELEASE);
     __atomic_store_n(&cache_ms, now_m ? now_m : 1ull, __ATOMIC_RELEASE);
     int prev_log = __atomic_exchange_n(&logged_mask, mask, __ATOMIC_ACQ_REL);
     if (prev_log != mask && (prev_log != -1 || mask != 0)) {
-        lg("rx key hooks: swrc_swap=%d map=%d nav=%d media=%d mode=%d",
+        lg("rx key hooks: swrc_swap=%d map=%d nav=%d media=%d mode=%d star_panel=%d star_wheel=%d",
            (mask & RX_SWRC_SWAP) != 0, (mask & RX_MAP_INT) != 0,
            (mask & RX_NAV_INT) != 0, (mask & RX_MEDIA_INT) != 0,
-           (mask & RX_MODE_INT) != 0);
+           (mask & RX_MODE_INT) != 0, (mask & RX_STAR_PANEL_INT) != 0,
+           (mask & RX_STAR_WHEEL_INT) != 0);
     }
     return mask;
 }
@@ -585,6 +605,8 @@ static void notify_hwkeys(const char *evs, size_t ev_n) {
         case 'M': msg = "map\n";   mlen = 4; break;
         case 'N': msg = "nav\n";   mlen = 4; break;
         case 'E': msg = "media\n"; mlen = 6; break;
+        case 'P': msg = "panel\n"; mlen = 6; break;
+        case 'W': msg = "wheel\n"; mlen = 6; break;
         default:  msg = "mode\n";  mlen = 5; break;
         }
         int ffd = open(hwkey_fifo_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
@@ -652,14 +674,25 @@ static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
             continue;
         }
         const uint8_t *f = rx_in + pos;
-        /* SWRC frame: AA 83 73 <len>=2 <key_id> <status> [<extra>...] <xor> */
+        /* SWRC frame: AA 83 73 <len>=2 <key_id> <status> [<extra>...] <xor>
+         * Verified against ApplicationManager +0x108 SWRC table (0x30c760) & AppProjection 0xdc5fc:
+         *   0x01 = PTT/Voice (0x1F4), 0x02 = Wheel Star (0x1F5), 0x07 = MODE (0x1FA),
+         *   0x08/0x09 = Seek Up/Down (0x1FB/0x1FC). */
         if (f[1] == 0x83 && f[2] == 0x73 && plen >= 2) {
             uint8_t key = f[4], status = f[5];
-            if ((cfg & RX_MODE_INT) && key == 0x01) {
+            if ((cfg & RX_MODE_INT) && key == 0x07) {
                 if (status == 0x01 && *ev_n < ev_max)
                     evs[(*ev_n)++] = 'O';
                 if (__atomic_fetch_add(&mode_dropped, 1ul, __ATOMIC_RELAXED) < 20)
-                    lg("rx: intercepted SWRC MODE (0x01 status=0x%02x)", status);
+                    lg("rx: intercepted SWRC MODE (0x07 status=0x%02x)", status);
+                pos += flen;
+                continue;
+            }
+            if ((cfg & RX_STAR_WHEEL_INT) && key == 0x02) {
+                if (status == 0x01 && *ev_n < ev_max)
+                    evs[(*ev_n)++] = 'W';
+                if (__atomic_fetch_add(&star_wheel_dropped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: intercepted SWRC Wheel Star (0x02 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }
@@ -679,7 +712,7 @@ static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
         }
         /* FrontPannel frame: AA 83 70 <len>=2 <key_id> <status> [<extra>...] <xor>
          * Verified against ApplicationManager 0x30c8a0 / AppEngineerMode_HWKeyPressTest.qml
-         * and live 2023 IONIQ 6 hardware: 0x12 = MEDIA, 0x15 = MAP, 0x16 = NAV. */
+         * and live 2023 IONIQ 6 hardware: 0x12 = MEDIA, 0x15 = MAP, 0x16 = NAV, 0x17 = Console Star. */
         if (f[1] == 0x83 && f[2] == 0x70 && plen >= 2) {
             uint8_t key = f[4], status = f[5];
             if ((cfg & RX_MAP_INT) && key == 0x15) {
@@ -703,6 +736,14 @@ static void rx_process_locked(int cfg, char *evs, size_t *ev_n, size_t ev_max) {
                     evs[(*ev_n)++] = 'E';
                 if (__atomic_fetch_add(&media_dropped, 1ul, __ATOMIC_RELAXED) < 20)
                     lg("rx: intercepted FrontPannel MEDIA (0x12 status=0x%02x)", status);
+                pos += flen;
+                continue;
+            }
+            if ((cfg & RX_STAR_PANEL_INT) && key == 0x17) {
+                if (status == 0x01 && *ev_n < ev_max)
+                    evs[(*ev_n)++] = 'P';
+                if (__atomic_fetch_add(&star_panel_dropped, 1ul, __ATOMIC_RELAXED) < 20)
+                    lg("rx: intercepted FrontPannel Star (0x17 status=0x%02x)", status);
                 pos += flen;
                 continue;
             }
