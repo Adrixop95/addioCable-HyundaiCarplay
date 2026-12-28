@@ -4,6 +4,29 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.77 — 2026-12-28 — Independent Physical `MAP`, `NAV` & `MEDIA` Button Remapping, CarPlay Home / Apple Music / Native Climate Targets & Bundled `IONIQ Tools v2.8.42` (`ioniqApp#81`)
+
+- **Independent `MAP`, `NAV`, and `MEDIA` physical buttons (`ioniqApp#81`):**
+  - `MAP`, `NAV`, and `MEDIA` on the center console can now each be remapped independently alongside `MODE` and Console/Wheel `★` (leaving any button set to *Off* preserves its 100% stock Hyundai/Kia behavior).
+- **Fixed `MAP` inside CarPlay & native Hyundai Climate screen (`ioniqApp#81`):**
+  - Pressing a button mapped to **CarPlay Maps**, **CarPlay Home / Apps**, **Apple Music**, or **CarPlay Now Playing** while already inside CarPlay now switches CarPlay directly to that screen in under 100 ms instead of bouncing back to the Hyundai Home screen, and the **Climate** target now reliably opens Hyundai/Kia's native Front Climate Control screen (`AppId 13`).
+- **New CarPlay Home / Apps (4×2 App Grid) & Apple Music targets (`ioniqApp#81`):**
+  - Map `NAV` directly to the CarPlay 4×2 App Grid or `MEDIA` directly to Apple Music (separate from active-audio **CarPlay Now Playing**).
+- **Bundled [`IONIQ Tools v2.8.42`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.42) in All-in-One (`IONIQ-AIO-USB-*.zip`) packages:**
+  - Ships full 9-language UI & backend support for independent `MAP` / `NAV` / `MEDIA` / `MODE` / `★` remapping and the native Climate (`AppId 13`) fix. (`Reverse Steering-Wheel Track Controls` from `v1.2.74` / `ioniqApp#80` is now car-verified.)
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniq5-mods/iap2-bridge/hudshim/{hudshim.c,test/run.sh}`, `tests/{hudshim-keys.sh,screen-wanted.sh}`, `vendor/cpaac.c` (`d7e4b79`):
+  - Splits FrontPanel (`0x8370`) interception into independent 500 ms monotonic-cached mode files matching verified `ApplicationManager` / hardware key IDs (`0x15` = `MAP` -> `/rw_data/ioniqapp/mapkey_mode` -> `"map\n"`, `0x16` = `NAV` -> `/rw_data/ioniqapp/navkey_mode` -> `"nav\n"`, `0x12` = `MEDIA` -> `/rw_data/ioniqapp/mediakey_mode` -> `"media\n"`), keeping SWRC `0x01` (`MODE`) and `0x08 <-> 0x09` (`swrc_swap`) intact.
+  - Steps `cp_ctrl_thread()` `poll()` to `100 ms` sub-ticks running cheap `poll_requi()` every `100 ms` (preserving `250/500 ms` `poll_screen_wanted()` and `900 ms` `hot_cfg_refresh()`/`poll_vehicle_gui_theme()` cadences) and adds unit coverage for 1-byte `"\n"` in `/run/iap2bt/cpaac.requi` -> `CarPlayAppFrameworkRequestUI(priv, "")` (CarPlay Home / 4×2 App Grid).
+- `third_party/ioniqapp.env`:
+  - Pins `IONIQAPP_VERSION=v2.8.42` (`be71fda4d31b7d6036e596f052ba81e4201f9d8e`, using `screentransition.request int32:304 int32:13 int32:801 int32:1 int32:0` for `APP_CLIMATE`, skipping `back_home` and redundant `carplay_front` when `AppId 110` is already foreground, and 9-language UI).
+</details>
+
+---
+
 ## v1.2.76 — 2026-12-27 — Dual Navigation (Onboard + CarPlay/AA Together), Live Cluster/HUD Turn-by-Turn Source Switch & Bundled `IONIQ Tools v2.8.41` (#146)
 
 - **Dual Navigation — Run Built-in Navigation + CarPlay / Android Auto Together (`#146`):**
