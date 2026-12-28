@@ -26,7 +26,7 @@ Check **3 things** before you start (takes 30 seconds in your car):
 
 1. **Supported car model (Linux Gen5W_L infotainment — *not* ccNC):**
    - **Hyundai IONIQ 6** — Verified
-   - **Hyundai IONIQ 5** *(`NE`, incl. EU MY22 AWD Long Range `260820` — Wireless CarPlay, CarPlay Ultra, Windscreen HUD + Cluster TBT & Apple Maps EV routing)* — Verified
+   - **Hyundai IONIQ 5** *(`NE`, incl. EU MY21–MY22 `260820` — Wireless CarPlay, Wireless Android Auto, CarPlay Ultra, Windscreen HUD + Cluster TBT & Apple Maps EV routing)* — Verified
    - **Hyundai Inster** — Verified
    - **Kia EV6** *(Wi-Fi-equipped trims, plus non-Wi-Fi `260128` `vbtd-63` trims via [USB Wi-Fi fallback](docs/USB-WIFI.md) + USB hub)* — Verified
    - **Hyundai i30 Sedan / i30 Sedan N / Elantra (`CN7_PE` / `CN7N_PE`)** — Verified

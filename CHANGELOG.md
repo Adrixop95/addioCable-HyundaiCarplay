@@ -4,6 +4,27 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.86 — 2026-12-28 — CarPlay Native FM & DAB Radio (Experimental), Auto-Disable Forward Attention Warning on Ignition, Kia Blue Tile Fix, Resilient Button Watcher & Bundled `IONIQ Tools v2.8.54` (#147, #161, #162, `ioniqApp#95`–`#98`)
+
+- **CarPlay Native FM & DAB Radio App (Experimental, Off by Default — `#162` / `#147` by `@Adrixop95`, companion `ioniqApp#97`):**
+  - Opt in via **`IONIQ Control -> CarPlay & SSH -> CarPlay Radio (FM): Off / View / Full`** (or USB markers `vs-radio` / `vs-radio-read` / `vs-radio-off`; requires `Apps` or `Ultra` style) to see your car's live FM station list, station names, RDS text, and station logos directly inside Apple CarPlay's built-in **Radio** app, plus live DAB station info/text/logo.
+  - In **Full** mode, tapping a station or using Next / Previous switches the car's radio audio without leaving the CarPlay screen, and Pause mutes media volume cleanly until Play or knob movement. Includes an opt-in **Radio Recording** capture tool under **Logs -> CAN Logger** to help map other head-unit radio variants.
+- **Auto-Disable Forward Attention Warning (`FAW`) on Ignition (`ioniqApp#96`, bundled [`IONIQ Tools v2.8.54`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.54)):**
+  - Automatically turns off the steering-column infrared camera **Forward Attention Warning** once per ignition cycle (matching the non-intrusive `AppSetup` USM architecture used for EU Speed Limit mute), with a live **Test** button and automatic detection that skips cars without an in-cabin camera.
+- **Kia Blue Home Tile Fix & Resilient Physical Button Watcher (`ioniqApp#95`, `ioniqApp#98`):**
+  - Fixes the **Kia Blue** Home Screen tile label to show `"Kia Control"` cleanly and hardens the physical-button (`MAP` / `NAV` / `MEDIA` / `★` / `MODE`) watcher against transient restarts.
+- **Supported Vehicles & Settings Guide (`#161`):**
+  - Updated **Hyundai IONIQ 5 (`NE`, EU MY21–MY22, `260820`)** verification notes and synced the plain-English [`docs/SETTINGS-GUIDE.md`](docs/SETTINGS-GUIDE.md) with Forward Attention Warning and CarPlay Radio walkthroughs.
+
+<details>
+<summary>Technical details</summary>
+
+- `build/iap2-bridge/{iap2vs.rs,radio.rs,radio_logo.rs,volume.rs,patch_livi_vs.py,gen_vspi.sh}`, `templates/iap2_bridge.sh.in`, `usb-control/payload.sh`, `tests/radio.sh` (`PR #162`, `8e84c4a`, `ffc46e4`): adds opt-in `vs_radio` (`Off` by default) D-Bus listener on `com.lge.car.micom.{radio,tmc,audio}` + `AppEURadio` `signalCallbackFromApp`, `/tmp/CANService` tuning via `SetRadioFreqChange` (`0x0120`) / `SetRadioBandFreqChange` (`0x0128`), `audio_play_request(0, source, 0)` audio-only focus switch, pure-Rust read-only SQLite + ASTC/LZ4 logo loader (`astc-decode` + `miniz_oxide`), and `usb-control/payload.sh` `_did_marker=1` fix so `vs-radio*` combined with other standalone USB markers runs all markers cleanly.
+- `third_party/ioniqapp.env`, `docs/SETTINGS-GUIDE.md`, `README.md`, `docs/SUPPORTED.md`: pins `IONIQAPP_VERSION=v2.8.54` (`ioniqApp#95` Kia Blue Home tile label, `ioniqApp#96` `AppSetup` `E_DA_DAW_GAZE_ON_THE_ROAD_WARING` / `usmGazeOnTheRoadWarning` `0x00DB`/`0x04C2` on-ignition FSM, `ioniqApp#97` CarPlay Radio UI + `ioniq-radiolog.sh` with BusyBox-1.23-safe `tr | grep -q`, `ioniqApp#98` resilient button watcher).
+</details>
+
+---
+
 ## v1.2.85 — 2026-12-28 — Split-Screen EV Dashboard Next-Stop ETA, Preconditioning Timing Advisor & 1-Tap Start/Stop Button + Bundled `IONIQ Tools v2.8.53` (`ioniqApp#59`)
 
 - **Next-Stop ETA, Preconditioning Timing Advisor & 1-Tap Start/Stop in the Split-Screen EV Dashboard (`ioniqApp#59`, bundled [`IONIQ Tools v2.8.53`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.53)):**
