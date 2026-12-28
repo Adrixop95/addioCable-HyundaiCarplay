@@ -2457,7 +2457,14 @@ async fn run(mut c: conf::Conf) {
     log!("reading {} - waiting for phone (mode={:?})", c.fifo, c.mode);
     state("waiting_for_phone");
 
+    // Each session has its own channel (new_events): what an older one still sends must not count for the next.
     let (ev_tx, mut ev_rx) = mpsc::channel::<BringupEvent>(64);
+    let ev_slot = std::sync::Mutex::new(ev_tx);
+    let new_events = || {
+        let (tx, rx) = mpsc::channel::<BringupEvent>(64);
+        *ev_slot.lock().unwrap() = tx;
+        rx
+    };
     let (end_tx, mut end_rx) = mpsc::unbounded_channel::<u64>();
     let (aa_end_tx, mut aa_end_rx) = mpsc::unbounded_channel::<aa::SessionEnd>();
     let mut session: Option<Sess> = None;
@@ -2590,7 +2597,7 @@ async fn run(mut c: conf::Conf) {
             auth.clone(),
             id.clone(),
             cp.clone(),
-            ev_tx.clone(),
+            ev_slot.lock().unwrap().clone(),
             end_tx.clone(),
             feed(c.ev),
             ev_models.clone(),
@@ -2955,11 +2962,13 @@ async fn run(mut c: conf::Conf) {
                                                 let _ = old.wr.shutdown().await;
                                             }
                                             sid += 1;
+                                            ev_rx = new_events();
                                             session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
                                         } else if let Some(s) = &session {
                                             log!("channel opened for session #{} (no data yet) - keeping it", s.sid);
                                         } else {
                                             sid += 1;
+                                            ev_rx = new_events();
                                             session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
                                         }
                                     }
@@ -3069,6 +3078,7 @@ async fn run(mut c: conf::Conf) {
                                         continue;
                                     }
                                     sid += 1;
+                                    ev_rx = new_events();
                                     session = Some(start(&format!("classified iAP2 on channel {pch}"), &cp, sid, false));
                                 }
                             }
@@ -3160,10 +3170,12 @@ async fn run(mut c: conf::Conf) {
                         sid += 1;
                         fresh_conn = false;
                         bt_watch.cancel_pending();
+                        ev_rx = new_events();
                         session = Some(start(&format!("data on uipc channel {}", rec.channel), &cp, sid, false));
                     } else if resyncs < MAX_RESYNCS {
                         resyncs += 1;
                         sid += 1;
+                        ev_rx = new_events();
                         session = Some(start(&format!("resync {resyncs}/{MAX_RESYNCS}: data from a dead link"), &cp, sid, true));
                     } else {
                         if dropped_idle == 0 {
@@ -3370,7 +3382,32 @@ async fn run(mut c: conf::Conf) {
                     }
                 }
                 tunnel::Up::SetupFailed => {
-                    if tun.is_none() {
+                    // Sent only when no session is left: the one of our tunnel was replaced by the one that has
+                    // now failed, and its own end is not told any more.
+                    let replaced = tun.take();
+                    let had_tunnel = replaced.is_some();
+                    if let Some(mut old) = replaced {
+                        if let Some(line) = tun_frames.flush(Instant::now()) {
+                            log!("{line}");
+                        }
+                        log!("tunnel: the session of T{tun_n} was replaced and the new one failed - closing iAP2 session T{tun_n}");
+                        state("tunnel_end");
+                        hud.end("the CarPlay session was replaced");
+                        let _ = old.shutdown().await;
+                        set_vbtd_cp_projection_state(&conn, &adapters, &mut vbtd_cp_proj_mac, None, false).await;
+                        if !aa_was_active {
+                            set_vbtd_autoconnect_paused(
+                                &conn,
+                                &adapters,
+                                &mut vbtd_autoconnect_paused,
+                                false,
+                                "Wireless CarPlay tunnel replaced",
+                            )
+                            .await;
+                        }
+                        bt_watch.on_tunnel_end(Instant::now());
+                    }
+                    {
                         let now = Instant::now();
                         let now_backoff = ultra_backoff_present(&c.shim_identity);
                         let stepped_down = now_backoff && !ultra_backoff_seen;
@@ -3399,6 +3436,9 @@ async fn run(mut c: conf::Conf) {
                         } else {
                             log!("tunnel: RTSP session torn down during SETUP before startSession (no active BT session)");
                             bt_watch.shorten_cooldown(now, TUNNEL_END_COOLDOWN_SECS);
+                        }
+                        if had_tunnel && !redial_disabled() {
+                            bt_watch.arm_redial(active_bt_mac.clone());
                         }
                     }
                 }
@@ -3628,6 +3668,7 @@ async fn run(mut c: conf::Conf) {
                                 log!("Both mode: ignoring deferred CarPlay on ch={pch} while wired USB CarPlay is active");
                             } else {
                                 sid += 1;
+                                ev_rx = new_events();
                                 session = Some(start(&format!("deferred fallback on channel {pch}"), &cp, sid, false));
                             }
                         }
@@ -4249,6 +4290,7 @@ async fn run(mut c: conf::Conf) {
                                 log!("ignoring new CarPlay SerialPort {:?} while wired USB CarPlay is active", inspected[0].0);
                             } else {
                                 sid += 1;
+                                ev_rx = new_events();
                                 session = Some(start(&format!("new SerialPort {:?}", inspected[0].0), &cp, sid, false));
                             }
                         }
@@ -4520,6 +4562,9 @@ const BT_NO_ANSWER_SECS: u64 = 12;
 /// itself still gets the first go.
 const BT_KNOWN_DELAY_MS: u64 = 300;
 const BT_RETRY_MAX: u8 = 4;
+/// A phone that has run CarPlay here is not left alone after BT_RETRY_MAX: once a minute, this many times more.
+const BT_SLOW_RETRY_SECS: u64 = 60;
+const BT_SLOW_RETRIES: u8 = 10;
 const BT_RETRY_INTERVAL_SECS: u64 = 5;
 const BT_DEFER_MS: u64 = 500;
 /// How often (in 200 ms ticks) an active session checks that `BluetoothHMI` has not switched vbtd's
@@ -4786,9 +4831,19 @@ impl BtReconnectWatch {
                                 self.pending = Some((fire_at, (*dev).clone()));
                                 scheduled = Some((fire_at, (*dev).clone()));
                             }
-                            Some(&(count, next_at)) if count < BT_RETRY_MAX && now >= next_at => {
-                                self.pending = Some((now, (*dev).clone()));
-                                scheduled = Some((now, (*dev).clone()));
+                            Some(&(count, next_at)) if now >= next_at => {
+                                let known = || {
+                                    self.known_ready.as_deref().is_some_and(|k| {
+                                        aa::extract_mac(&dev.path).is_some_and(|m| mac_eq(&m, k))
+                                    })
+                                };
+                                let slow = Duration::from_secs(BT_SLOW_RETRY_SECS - BT_RETRY_INTERVAL_SECS);
+                                if count < BT_RETRY_MAX
+                                    || (count < BT_RETRY_MAX + BT_SLOW_RETRIES && now >= next_at + slow && known())
+                                {
+                                    self.pending = Some((now, (*dev).clone()));
+                                    scheduled = Some((now, (*dev).clone()));
+                                }
                             }
                             _ => {}
                         }
@@ -5516,6 +5571,31 @@ mod tests {
         // After BT_RETRY_MAX (4) attempts -> stops until BT disconnects or tunnel starts/ends
         let t5 = t4 + Duration::from_secs(BT_RETRY_INTERVAL_SECS + 10);
         assert!(watch.observe(t5, true, 0, 0, &[(&phone, Some(true))]).is_none());
+    }
+
+    #[test]
+    fn a_phone_that_ran_carplay_is_tried_again_slowly() {
+        let phone = dev("/dev_02_00_00_00_00_0A");
+        let other = dev("/dev_02_00_00_00_00_0B");
+        let s = Duration::from_secs;
+        for (who, more) in [(&phone, BT_SLOW_RETRIES), (&other, 0)] {
+            let mut watch = BtReconnectWatch::new(Some(1));
+            watch.known_ready = Some("02:00:00:00:00:0A".into());
+            let t0 = Instant::now();
+            let mut dials = Vec::new();
+            // the bridge looks every second; the phone stays connected and never answers
+            for n in 0..1800 {
+                let now = t0 + s(n);
+                watch.observe(now, true, 0, 0, &[(who, Some(true))]);
+                if watch.take_due(now, true).is_some() {
+                    dials.push(n);
+                }
+            }
+            assert_eq!(dials.len(), (BT_RETRY_MAX + more) as usize, "{dials:?}");
+            for pair in dials[BT_RETRY_MAX as usize - 1..].windows(2) {
+                assert_eq!(pair[1] - pair[0], BT_SLOW_RETRY_SECS, "{dials:?}");
+            }
+        }
     }
 
     #[test]
