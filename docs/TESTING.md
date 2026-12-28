@@ -104,8 +104,21 @@ n5=0
 n6=0
 ```
 
-or `n5=292`, `n6=110` (real panel). Note: the physical size alone created a smaller viewport in the
-wireless path; do not ship it without matching the view areas.
+or `n5=292`, `n6=110` (real panel, what the bridge sets by itself). The smaller viewport once seen with it came from a
+wrong mapping of the hook's arguments (`docs/FINDINGS-2026-12-05.md`), not from the size.
+
+**Display scale (experimental, not tested in a car).** IONIQ Control can make CarPlay's text and buttons larger or
+smaller. It writes `/rw_data/om/iap2/scale.conf` and, for the next connection, `/run/iap2bt/cpaac.scale`:
+
+```
+classic=120
+ultra=80
+```
+
+The values are percent, 60 to 200; `ultra` is for a full-screen Ultra session, `classic` for all others. `libcpaac`
+tells the phone a panel that many times smaller (120 % of 292x110 is 243x92 mm); pixels, view areas and touch do not
+change. Without the file, or with 100, nothing changes. A size of your own in `display.conf` or `display-stock` wins.
+The line `scale:` in `cpaac.log` shows what was sent. iOS may follow only in steps, and Ultra may ignore it.
 
 ## F-bis. Display corners (black corner triangles)
 

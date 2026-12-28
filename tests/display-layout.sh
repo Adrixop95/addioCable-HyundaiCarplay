@@ -24,6 +24,9 @@ awk '/^static void dock_info\(/ { on = 1 } /^EXPORT uint64_t AirPlayGetFeatures\
 awk '/^static int is_type\(/ { on = 1 } on { print } on && /^}/ { exit }' "$SRC" > "$TMP/setup.inc"
 awk '/^static void enable_features\(/ { on = 1 } on { print } on && /^}/ { exit }' "$SRC" >> "$TMP/setup.inc"
 
+awk '/^static int conf_get\(const char \*path/ { on = 1 } on { print; if ($0 == "}") exit }' "$SRC" > "$TMP/conf.inc"
+awk '/^typedef int32_t \(\*AddScreenFn\)/ { on = 1 } on { print; if ($0 == "}") exit }' "$SRC" > "$TMP/hook.inc"
+
 grep -q 'corners_apply(' "$TMP/corners2.inc" || fail "missing corners_apply"
 grep -q 'dock_info(' "$TMP/layout.inc" || fail "missing dock_info"
 grep -q 'enable_features(' "$TMP/setup.inc" || fail "missing enable_features"
@@ -32,6 +35,7 @@ grep -q 'AirPlayCopyServerInfo(' "$TMP/layout.inc" || fail "missing AirPlayCopyS
 cat > "$TMP/test_layout.c" <<'EOF'
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -47,6 +51,9 @@ cat > "$TMP/test_layout.c" <<'EOF'
 #define INFO_DUMPS 10
 #define VS_INFO "cpaac.vspi"
 #define L(...) ((void)0)
+#define ERR_PARAM (-1)
+#define DISPLAY_CONF "./cpaac.display"
+#define SCALE_CONF "./cpaac.scale"
 
 typedef void *(*CopyInfoFn)(void *, void *, void *, void *, void *, void *);
 typedef const char *(*CFCStrFn)(const void *, uint32_t);
@@ -188,7 +195,8 @@ static uintptr_t g_wired_info_tid;
 static void *g_wired_test_session;
 static int g_fix_ids_called, g_wired_seen_in_real, g_wired_marked, g_wired_cleared;
 
-static int disabled(void) { return 0; }
+static int g_off;
+static int disabled(void) { return g_off; }
 static int in_wired_info(void)
 {
 	uintptr_t tid = __atomic_load_n(&g_wired_info_tid, __ATOMIC_ACQUIRE);
@@ -216,32 +224,46 @@ static void dump_plist(const char *w, int n, const void *p) { (void)w; (void)n; 
 static void vs_info(void *info, int u, int r) { (void)info; (void)u; (void)r; }
 
 #include "corners1.inc"
+#include "conf.inc"
 #include "corners2.inc"
 #include "cfl.inc"
+static uint32_t g_cp_cfg_width, g_sess_display_width;
+static void sync_split_flag(uint32_t w) { (void)w; }
+static void *next(const char *name);
+#include "hook.inc"
+
+/* The SDK's own entry: AirPlayInfoArrayAddScreenDisplay(id, flags, primary input, fps, pixels, millimetres) */
+static int32_t real_add(void **arr, const void *id, uint32_t flags, uint32_t in, uint32_t fps, uint32_t w, uint32_t h,
+                        uint32_t mw, uint32_t mh)
+{
+	struct cfl cf;
+	if (!cfl_load(&cf)) abort();
+	void *d = cfl_dict(&cf);
+	(void)in; (void)fps;
+	cfl_set(&cf, d, "uuid", id);
+	cfl_int(&cf, d, "widthPixels", w), cfl_int(&cf, d, "heightPixels", h);
+	cfl_int(&cf, d, "widthPhysical", mw), cfl_int(&cf, d, "heightPhysical", mh);
+	cfl_int(&cf, d, "features", flags);
+	cf.add(*arr, d);
+	return 0;
+}
 
 static void *real_copy_info(void *a, void *b, void *c, void *d, void *e, void *f)
 {
 	(void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
 	struct cfl cf;
 	if (!cfl_load(&cf)) abort();
-	void *info = cfl_dict(&cf), *displays = cfl_arr(&cf), *d0 = cfl_dict(&cf);
-	int64_t pw = (g_w < 1920) ? ((int64_t)292 * g_w + 960) / 1920 : 292;
-	cfl_put(&cf, d0, "uuid", cf.str(NULL, "d282561c-272d-40f3-93f8-b0487fb77b25", 0x08000100));
-	cfl_int(&cf, d0, "widthPixels", g_w);
-	cfl_int(&cf, d0, "heightPixels", g_h);
-	cfl_int(&cf, d0, "widthPhysical", pw);
-	cfl_int(&cf, d0, "heightPhysical", 110);
-	cfl_int(&cf, d0, "features", 8);
-	cf.add(displays, d0);
+	void *info = cfl_dict(&cf), *displays = cfl_arr(&cf);
 	if (in_wired_info()) g_wired_seen_in_real++;
-	else corners_apply(displays, g_w, g_h);
+	/* 243x91: what the framework sends by itself */
+	AirPlayInfoArrayAddScreenDisplay(&displays, cf.str(NULL, "d282561c-272d-40f3-93f8-b0487fb77b25", 0x08000100),
+	                                 8, 1, 60, g_w, g_h, 243, 91);
 	cfl_set(&cf, info, "displays", displays);
 	return info;
 }
 static void *next(const char *name)
 {
-	(void)name;
-	return (void *)real_copy_info;
+	return strcmp(name, "AirPlayInfoArrayAddScreenDisplay") ? (void *)real_copy_info : (void *)real_add;
 }
 
 #include "layout.inc"
@@ -283,10 +305,58 @@ static int setup_enables(const char *name, int uisync)
 	} \
 } while (0)
 
+/* Everything the phone is told, as text; the sizes in mm are left out with mm = 0 */
+static void text(const O *o, int mm, char *out, size_t cap)
+{
+	size_t n = strlen(out);
+	if (n + 64 > cap) abort();
+	if (!o) return;
+	if (o->t == 1) snprintf(out + n, cap - n, "'%s'", o->s);
+	else if (o->t == 2 || o->t == 5) snprintf(out + n, cap - n, "%lld", (long long)o->i);
+	else {
+		strcat(out, o->t == 7 ? "[" : "{");
+		for (long i = 0; i < o->n * (o->t == 8 ? 2 : 1); i++) {
+			if (!mm && o->t == 8 && i % 2 && strstr(o->v[i - 1]->s, "Physical")) continue;
+			text(o->v[i], mm, out, cap);
+			strcat(out, " ");
+		}
+		strcat(out, "]");
+	}
+}
+static void conf(const char *path, const char *s)
+{
+	(void)unlink(path);
+	if (!s) return;
+	FILE *f = fopen(path, "w");
+	if (!f || fputs(s, f) < 0 || fclose(f)) abort();
+}
+/* All displays and displayPanels say w x h mm, and nothing but the mm differs from `plain` */
+static int size_is(struct cfl *c, const char *scale, int64_t w, int64_t h, const char *plain)
+{
+	static char now[65536];
+	conf(SCALE_CONF, scale);
+	void *info = AirPlayCopyServerInfo(0, 0, 0, 0, 0, 0);
+	static const char *const lists[2] = {"displays", "displayPanels"};
+	for (int l = 0; l < 2; l++) {
+		const void *a = cfl_get(c, info, lists[l]);
+		for (long i = 0; a && i < c->count(a); i++) {
+			int64_t mw = cfl_num(c, c->at(a, i), "widthPhysical"), mh = cfl_num(c, c->at(a, i), "heightPhysical");
+			ASSERT_MSG(mw == w && mh == h, "scale '%s': %s[%ld] is %lldx%lld mm, not %lldx%lld", scale ? scale : "",
+			           lists[l], i, (long long)mw, (long long)mh, (long long)w, (long long)h);
+		}
+	}
+	now[0] = 0;
+	text(info, 0, now, sizeof now);
+	ASSERT_MSG(!strcmp(now, plain), "scale '%s' changed more than the size in mm", scale ? scale : "");
+	return 0;
+}
+
 int main(void)
 {
 	struct cfl c;
 	if (!cfl_load(&c)) return 2;
+	conf(DISPLAY_CONF, "n5=292\nn6=110\n");
+	conf(SCALE_CONF, NULL);
 	const uint32_t widths[2] = {1920, 1280};
 	for (int wi = 0; wi < 2; wi++) {
 		for (int mode = 0; mode < 4; mode++) {
@@ -364,6 +434,35 @@ int main(void)
 		}
 	}
 
+	/* 4b. Display scale: only the millimetres change, the same for every display and panel, and square pixels stay */
+	for (int wi = 0; wi < 2; wi++)
+		for (int mode = 0; mode < 4; mode++)
+			for (int sq = 0; sq < 2; sq++) {
+				static char plain[65536];
+				g_w = widths[wi], g_mode = mode, g_sq_corners = sq;
+				int split = g_w < 1920, ultra = mode == 3 && !split;
+				conf(SCALE_CONF, NULL);
+				plain[0] = 0;
+				text(AirPlayCopyServerInfo(0, 0, 0, 0, 0, 0), 0, plain, sizeof plain);
+				int64_t w = split ? 195 : 292;
+				const char *same[] = {NULL, "", "classic=100\nultra=100\n", "classic=0\nultra=0\n", "classic=59\nultra=201\n",
+				                      "classic=big\nultra=\n", ultra ? "classic=150\n" : "ultra=150\n"};
+				for (unsigned i = 0; i < sizeof same / sizeof *same; i++)
+					if (size_is(&c, same[i], w, 110, plain)) return 1;
+				if (size_is(&c, ultra ? "classic=150\nultra=80\n" : "classic=80\nultra=150\n", split ? 244 : 365, 138, plain)) return 1;
+				if (size_is(&c, ultra ? "classic=80\r\nultra=120\r\n" : "classic=120\r\nultra=80\r\n", split ? 163 : 243, 92, plain)) return 1;
+				if (size_is(&c, ultra ? "ultra=150" : "classic=150", split ? 130 : 195, 73, plain)) return 1;
+				/* the framework's own size, as in the Inster */
+				conf(DISPLAY_CONF, NULL);
+				if (!split && size_is(&c, ultra ? "ultra=150" : "classic=150", 162, 61, plain)) return 1;
+				conf(DISPLAY_CONF, "n5=292\nn6=110\n");
+			}
+	g_w = 1920, g_mode = 1, g_sq_corners = 0;
+	conf(SCALE_CONF, "classic=150\nultra=150\n");
+	g_off = 1;	/* the kill switch cpaac.off */
+	ASSERT_MSG(cfl_num(&c, c.at(cfl_displays(&c, AirPlayCopyServerInfo(0, 0, 0, 0, 0, 0)), 0), "widthPhysical") == 243, "scaled although the shim is off");
+	g_off = 0;	/* the scale stays set: a wired session must not see it */
+
 	/* 5. Wired USB CarPlay isolation: even with Ultra (mode=3) + sq=1 enabled, a wired session
 	 * must receive 100% untouched stock OEM /info (no fix_ids, no viewAreas, no cornerMasks,
 	 * no Cluster_Display, no displayPanels) and set g_in_wired_info during real(). */
@@ -388,6 +487,7 @@ int main(void)
 		const void *wds = cfl_displays(&c, winfo);
 		ASSERT_MSG(wds != NULL && c.count(wds) == 1, "wired /info must keep 1 stock display");
 		const void *wd0 = c.at(wds, 0);
+		ASSERT_MSG(cfl_num(&c, wd0, "widthPhysical") == 243, "wired /info must keep its own size");
 		ASSERT_MSG(cfl_get(&c, wd0, "viewAreas") == NULL, "wired /info must omit viewAreas");
 		ASSERT_MSG(cfl_get(&c, wd0, "cornerMasks") == NULL, "wired /info must omit cornerMasks");
 		ASSERT_MSG(cfl_get(&c, winfo, "displayPanels") == NULL, "wired /info must omit displayPanels");
@@ -404,5 +504,5 @@ int main(void)
 EOF
 
 "$CC" -std=gnu11 -Wall -Wextra -Wno-unused-function -Wno-unused-but-set-variable -rdynamic -I "$TMP" -o "$TMP/test_layout" "$TMP/test_layout.c" -ldl
-"$TMP/test_layout"
-echo "display-layout: ok (16 display/mode/corner configurations verified)"
+cd "$TMP" && ./test_layout
+echo "display-layout: ok (16 display/mode/corner configurations and the display scale verified)"
