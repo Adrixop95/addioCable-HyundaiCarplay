@@ -209,7 +209,8 @@ static int ultra_effective(void) { return g_mode == 3 && !ultra_split_stepdown()
 static int apps_effective(void) { return g_mode == 2 || (g_mode == 3 && ultra_split_stepdown()); }
 static int dock_edge(void) { return g_dock_cfg; }
 static void sync_rhd_flag(int r) { (void)r; }
-static int resolve_night_mode(int fb) { return fb < 0 ? 1 : fb; }
+static int g_cp_raw_night, g_cp_raw_night_seen, g_cp_applied_night = -1;
+static int cpaac_resolve_night_mode(int fb) { return fb < 0 ? 1 : fb; }
 static void fix_ids(void *info) { (void)info; g_fix_ids_called++; }
 static void dump_plist(const char *w, int n, const void *p) { (void)w; (void)n; (void)p; }
 static void vs_info(void *info, int u, int r) { (void)info; (void)u; (void)r; }
