@@ -22,5 +22,13 @@ run() { sh "$tmp/usb/payload.sh" "$tmp/usb" > "$tmp/out" 2>&1 || fail "payload: 
 : > "$tmp/usb/vs-radio-off"; run
 [ ! -f "$tmp/rw/om/iap2/vs_radio" ] && [ ! -f "$tmp/usb/vs-radio-off" ] || fail "vs-radio-off"
 
+# vs-radio combined with another standalone control marker (e.g. cmd-all or lang-de) must run both
+: > "$tmp/usb/vs-radio"; : > "$tmp/usb/cmd-all"; run
+[ "$(cat "$tmp/rw/om/iap2/vs_radio")" = all ] && [ -f "$tmp/usb/vs-radio.done" ] || fail "vs-radio + cmd-all: radio skipped"
+[ "$(cat "$tmp/rw/om/iap2/vs_cmd")" = all ] && [ -f "$tmp/usb/cmd-all.done" ] || fail "vs-radio + cmd-all: cmd-all dropped"
+: > "$tmp/usb/vs-radio-read"; : > "$tmp/usb/lang-de"; run
+[ "$(cat "$tmp/rw/om/iap2/vs_radio")" = read ] && [ -f "$tmp/usb/vs-radio-read.done" ] || fail "vs-radio-read + lang-de: radio skipped"
+grep -q '^de$' "$tmp/rw/om/iap2/lang.conf" && [ -f "$tmp/usb/lang-de.done" ] || fail "vs-radio-read + lang-de: lang-de dropped"
+
 [ ! -e "$tmp/reboots" ] || fail "restarted the unit"
 echo "radio: ok"

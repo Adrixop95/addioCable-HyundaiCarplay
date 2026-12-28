@@ -403,9 +403,7 @@ if { [ -f "$usb_root/vs-radio" ] || [ -f "$usb_root/vs-radio-read" ] || [ -f "$u
 	for m in vs-radio vs-radio-read vs-radio-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
 	[ -f /rw_data/om/iap2/vs_listen ] && [ -f /rw_data/om/iap2/iap2_bridge.sh ] && sh /rw_data/om/iap2/iap2_bridge.sh vs-start
 	sync 2>/dev/null
-	_rad_only=1
-	for m in vs-on vs-off vs-classic vs-apps vs-ultra; do [ ! -f "$usb_root/$m" ] || _rad_only=0; done
-	[ "$_rad_only" = 0 ] || exit 0
+	_did_marker=1
 fi
 
 if [ -f "$usb_root/capture-cluster" ]; then
@@ -1642,6 +1640,8 @@ if [ -f "$usb_root/wireless" ]; then
 	log "wireless: wiredboot cleared - rebooting to AP"
 	reboot_hu; exit 0
 fi
+
+[ "${_did_marker:-0}" -eq 1 ] && exit 0
 
 # ---- Fallback: stock-mode SSH handover -----------------------------------------------------
 if [ ! -f /rw_data/om/iap2/autostart ] && [ -f "$usb_root/payload.wifi.sh" ]; then
