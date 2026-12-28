@@ -976,6 +976,7 @@ static int g_ultra_backoff;     /* 1 after >=2 rapid (<8 s) Ultra teardowns -> a
 static int g_ultra_backoff_file_written;
 static int g_ultra_rapid_fails;
 static void *g_setup_session;
+static void *g_setup_pairing;	/* the pair-verify session it was set up with, only to compare; under g_sess_mu */
 static double g_setup_start_ms;
 static int g_setup_was_ultra;
 static int g_setup_was_corners;
@@ -2179,6 +2180,7 @@ static void *g_torn_session;
 static int g_playout_reset;
 static unsigned long g_tun_in, g_tun_out, g_tun_fail;
 static void release_pairing_session(void);
+static void *pairing_now(void);
 
 static void write_wired_active_file(int active)
 {
@@ -2481,6 +2483,7 @@ static int session_command(void *session, const void *cmd, const void *params, c
 		g_torn_session = NULL;
 		if (g_setup_session != session || g_setup_start_ms <= 0.0) {
 			g_setup_session = session;
+			g_setup_pairing = pairing_now();
 			g_setup_start_ms = mono_ms();
 			g_setup_was_ultra = ultra_effective() || apps_effective();
 			g_setup_was_corners = (!g_setup_was_ultra && cm_now != 0);
@@ -2544,6 +2547,16 @@ static int teardown_has_streams(const void *request)
 	return s && c.tid(s) == c.atid() && c.count(s) > 0;
 }
 
+/* We end this session ourselves, so its end is not a failed start of Ultra or the corners. Under g_sess_mu. */
+static void forget_setup(void *session)
+{
+	if (!session || session != g_setup_session) return;
+	if (g_setup_start_ms > 0.0 && mono_ms() - g_setup_start_ms >= 8000.0)
+		g_ultra_rapid_fails = g_corners_rapid_fails = g_vs_rapid_fails = 0;
+	g_setup_session = NULL;
+	g_setup_start_ms = 0.0;
+}
+
 static void end_tracked_session(void *session, const char *why)
 {
 	int ended = 0, had_setup = 0, rel_pairing = 0, never_started = 0;
@@ -2570,10 +2583,14 @@ static void end_tracked_session(void *session, const char *why)
 		was_vs_dock = g_setup_was_vs_dock;
 		had_setup = 1;
 	}
-	if ((ended || had_setup || is_finalize) && g_session == NULL) {
+	/* A phone that lost the Wi-Fi may be back before its old session ends here: what the new one has brought stays. */
+	int next_setup = g_setup_session != NULL;
+	if ((ended || had_setup || is_finalize) && g_session == NULL && !next_setup &&
+	    (!g_setup_pairing || g_setup_pairing == pairing_now())) {
 		rel_pairing = 1;
+		g_setup_pairing = NULL;
 	}
-	if (ended || had_setup || (is_finalize && g_session == NULL)) {
+	if (!next_setup && (ended || had_setup || (is_finalize && g_session == NULL))) {
 		__atomic_store_n(&g_sess_display_width, 0, __ATOMIC_RELEASE);
 		if (!session || g_resize_sess == session || g_session == NULL)
 			g_resize_sess = NULL;
@@ -3620,6 +3637,7 @@ static void enable_features(void *session, const void *request, void **response)
 	int themed = ultra || apps;
 	if (session) {
 		pthread_mutex_lock(&g_sess_mu);
+		if (g_setup_session != session) g_setup_pairing = pairing_now();
 		g_setup_session = session;
 		g_setup_start_ms = mono_ms();
 		g_setup_was_ultra = themed;
@@ -3673,6 +3691,14 @@ typedef int32_t (*DeriveFn)(void *ps, const void *salt, size_t salt_len, const v
 			    size_t key_len, void *out);
 static pthread_mutex_t g_pairing_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *g_pairing;		/* retained pair-verify session of the connection that derived control keys */
+
+static void *pairing_now(void)
+{
+	pthread_mutex_lock(&g_pairing_mu);
+	void *p = g_pairing;
+	pthread_mutex_unlock(&g_pairing_mu);
+	return p;
+}
 
 static void release_pairing_session(void)
 {
@@ -7212,6 +7238,7 @@ int cpaac_teardown_wireless_session(void)
 	if (sess != NULL && sess_is_wl) {
 		g_torn_session = sess;
 		g_session = NULL;
+		forget_setup(sess);
 		g_front.meant = 1;
 		__atomic_store_n(&g_session_wireless, 0, __ATOMIC_RELEASE);
 		cleared_wl = 1;
@@ -7294,6 +7321,7 @@ int cpaac_teardown_wireless_session(void)
 	if (g_session != NULL && g_session_wireless) {
 		g_torn_session = g_session;
 		g_session = NULL;
+		forget_setup(g_torn_session);
 		g_front.meant = 1;
 		__atomic_store_n(&g_session_wireless, 0, __ATOMIC_RELEASE);
 		forced_clear = 1;

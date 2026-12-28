@@ -248,7 +248,8 @@ static void *next(const char *name)
 /* enable_features(): no cpaac.ids file, so it starts from its default list */
 #define IDS_FILE "/nonexistent/cpaac.ids"
 static pthread_mutex_t g_sess_mu = PTHREAD_MUTEX_INITIALIZER;
-static void *g_setup_session;
+static void *g_setup_session, *g_setup_pairing;
+static void *pairing_now(void) { return NULL; }
 static void *g_uisync_session;
 static void ultra_repair_flag(int on) { (void)on; }
 static double g_setup_start_ms;
