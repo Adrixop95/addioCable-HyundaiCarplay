@@ -4,6 +4,28 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.80 — 2026-12-28 — Fix Steering-Wheel `MODE` Button, Clean `★` Favorite Interception (6×2 Home App Grid), On-Screen Auto Preconditioning Toggle & Bundled `IONIQ Tools v2.8.45` (`ioniqApp#81`, `#140`)
+
+- **Fixed Steering-Wheel `MODE` button remapping & kept Voice/Siri untouched (`ioniqApp#81`):**
+  - Verified against `ApplicationManager` and `AppProjection` on `260820` — steering-wheel **`MODE`** uses MICOM key code `0x07` (`USER_INPUT_KEY_SWRC_MODE`), whereas `0x01` is steering-wheel Voice / Siri (PTT). Remapping **`MODE`** now works reliably while keeping Voice / Siri completely untouched.
+- **Clean Console `★` & Wheel `★` interception — toggling back to Home now lands on Hyundai's 6×2 All-Menus App Grid (`ioniqApp#81`):**
+  - Previously, Hyundai's stock `★` action (*Home*) fired alongside `IONIQ Tools`'s toggle-back-to-Home action ~50 ms apart, sending two consecutive Home transitions that bounced the screen from the **6×2 All-Menus App Icons Grid** (Page 2) over to the **3D Car Widget Overview** (Page 1). `libhudshim.so` now cleanly intercepts Console `★` (`0x17`) and Steering-Wheel `★` (`0x02`) at the serial boundary whenever mapped in `IONIQ Tools` (restoring 100% stock Hyundai behavior whenever set to *Off*).
+- **On-Screen Auto Preconditioning (Google / Apple Maps) toggle (`#140`, bundled [`IONIQ Tools v2.8.44` / `v2.8.45`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.45)):**
+  - EV owners can now enable or disable automatic battery preconditioning for **Google Maps (Android Auto)** and **Apple Maps EV Routing (CarPlay)** directly on the touchscreen inside **`IONIQ Control -> Vehicle & Controls`** without needing the `aa-precond-on` USB stick marker.
+
+<details>
+<summary>Technical details</summary>
+
+- `third_party/ioniq5-mods/iap2-bridge/hudshim/{hudshim.c,test/run.sh}`, `tests/hudshim-keys.sh`, `README.md` (`9e0402c`):
+  - Fixes SWRC `MODE` (`0x8373`) key ID from `0x01` (PTT/Voice `0x1F4`) to `0x07` (`USER_INPUT_KEY_SWRC_MODE` `0x1FA`, verified in `ApplicationManager` `+0x108` table `0x30c760` & `AppProjection` `0xdc5fc`), leaving `0x01` untouched.
+  - Adds `RX_STAR_PANEL_INT` (`/rw_data/ioniqapp/starkey_mode`, `0x8370` `0x17` -> `"panel\n"`) and `RX_STAR_WHEEL_INT` (`/rw_data/ioniqapp/wheelkey_mode`, `0x8373` `0x02` -> `"wheel\n"`) over `/run/iap2bt/hwkey.fifo`, preventing stock `ApplicationManager` from firing a duplicate Home transition that triggered `AppHomeScreen`'s `0x7bd3f6..0x7bd4e6` `previousAppID == 11` jump to Page 0 Widgets.
+  - Extends `tests/hudshim-keys.sh` & `hudshim/test/run.sh` (asserting `0x07` MODE, `0x01` PTT passthrough, `0x17`/`0x02` Star interception & off-passthrough) and syncs `README.md` `aa-precond-on`/`off` row.
+- `third_party/ioniqapp.env`:
+  - Pins `IONIQAPP_VERSION=v2.8.45` (`e97fc1a6a49d431916a3296efd30d427e03fac14`), incorporating `IONIQ Tools v2.8.44` (`c90c867`: `POST /api/precond/auto` <-> `/rw_data/om/aa-precond` + `$BASE/auto_precond`, 9-language UI) and `v2.8.45` (`e97fc1a`: `hwkey.fifo` `panel`/`wheel` reader + double-Home bounce suppression).
+</details>
+
+---
+
 ## v1.2.79 — 2026-12-28 — Fix Missing Right-Hand Split-Screen on First Cold-Boot Wireless Android Auto Connection & Live Split-Screen Toggles (#149)
 
 - **Fixed missing right-hand Hyundai/Kia Split-Screen pane on the first Wireless Android Auto connection after starting the car (`#149`):**
