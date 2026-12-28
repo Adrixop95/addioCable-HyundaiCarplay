@@ -2298,6 +2298,14 @@ start_iap2bt(){
   if [ -n "${BOOT_VS_BG:-}" ]; then start_vs < /dev/null & _vs_bg=$!
   else start_vs; fi
 }
+# IONIQ Tools stops iap2bt and removes its pid file before it joins another network, so the keeper's watchdog does not
+# start it again. Without it the hotspot is up and no phone gets a session. bootrun starts its own.
+iap2bt_back(){
+  [ -s "$CONF" ] && [ -x "$B/iap2bt" ] && ! bootrun_running || return 0
+  _ib=$(cat "$R/pid" 2>/dev/null)
+  if [ -z "$_ib" ] || ! kill -0 "$_ib" 2>/dev/null; then start_iap2bt; fi
+  hudshim_up      # it was switched to pass-through with it
+}
 vs_wait(){
   [ -z "${_vs_bg:-}" ] || wait "$_vs_bg" || true
   _vs_bg=""
@@ -3021,6 +3029,7 @@ ap-restore)
   else ap_up; fi
   ensure_ll6
   dhcp_up
+  iap2bt_back
   exit 0
   ;;
 reset-fuse)
