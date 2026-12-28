@@ -1135,6 +1135,27 @@ static int force_teardown_aa(const AawSyms *syms, void *aa_main,
 	return 1;
 }
 
+static int wired_aa_active(const AawSyms *syms, void *aa_main)
+{
+	if (!syms->is_aap_est || !syms->get_dev_type || !syms->is_aap_est(aa_main)) return 0;
+	void *dm = get_device_manager(aa_main, syms->p_dm_cb);
+	return dm && syms->get_dev_type(dm) == AA_DEV_TYPE_USB;
+}
+
+/* The teardown of a wireless session tells iap2bt that the guidance is over. With a cable there is no teardown here:
+ * without this the last arrow stays in the cluster until its 10 minute limit. Two polls, so that a flicker is no end. */
+static void wired_aa_watch(const AawSyms *syms, void *aa_main, int *seen, int *gone)
+{
+	if (wired_aa_active(syms, aa_main)) {
+		*seen = 1;
+		*gone = 0;
+	} else if (*seen && !(syms->is_aap_est && syms->is_aap_est(aa_main)) && ++*gone >= 2) {
+		cpaac_log_ext("aaw: Android Auto over the cable has ended");
+		aaw_nav_send("S\t0\n", 4);
+		*seen = *gone = 0;
+	}
+}
+
 static void write_aa_rx_seq(int *rx_fd, uint64_t *rx_seq)
 {
 	if (*rx_fd < 0) {
@@ -4355,6 +4376,7 @@ static void *aaw_thread(void *arg)
 	int pty_m = -1;
 	int pty_hup = 0;
 	int rx_seq_fd = -1;
+	int wired_seen = 0, wired_gone = 0;
 	uint64_t rx_seq = 0;
 	double last_rx_seq_ms = 0.0;
 	char pty_path[128] = "";
@@ -4481,7 +4503,12 @@ static void *aaw_thread(void *arg)
 		/* 1. Accept new RFCOMM bridge connection from iap2bt */
 		if (pr > 0 && idx_srv >= 0 && (pfds[idx_srv].revents & POLLIN)) {
 			int cfd = accept4(srv_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-			if (cfd >= 0) {
+			if (cfd >= 0 && pty_m < 0 && wired_aa_active(&syms, aa_main)) {
+				/* The start of a wireless session would clear the device of the cable and take its
+				 * session for the wireless one; the next RFCOMM connection would then end it. */
+				cpaac_log_ext("aaw: Android Auto runs over the cable - no wireless session beside it");
+				close(cfd);
+			} else if (cfd >= 0) {
 				/* Tear down any active Wireless CarPlay session before starting AA */
 				(void)cpaac_teardown_wireless_session();
 
@@ -4499,6 +4526,9 @@ static void *aaw_thread(void *arg)
 									&was_established, &handover_deadline_ms, &pty_to_bt, &bt_to_pty);
 					}
 
+					/* A teardown above or by PROBE / DISCONNECT has unlinked the file: the next
+					 * session needs a new one, not the open descriptor of the old one. */
+					close_aa_rx_seq(&rx_seq_fd);
 					rfcomm_fd = cfd;
 					pty_m = new_pty;
 					pty_hup = 0;
@@ -4690,6 +4720,7 @@ static void *aaw_thread(void *arg)
 
 		/* 5. Periodic session state check */
 		aaw_np_poll_refresh(aaw_mono_ms());
+		wired_aa_watch(&syms, aa_main, &wired_seen, &wired_gone);
 		if (pty_m < 0) {
 			pty_hup = 0;
 			if (rx_seq_fd >= 0) close_aa_rx_seq(&rx_seq_fd);
@@ -4802,6 +4833,12 @@ void aaw_init(const char *exe)
 	static const char suffix[] = "/AppProjection";
 	size_t slen = sizeof(suffix) - 1;
 	if (elen < slen || strcmp(exe + elen - slen, suffix) != 0) return;
+
+	/* Left by an AppProjection that was killed during a session: the AP keeper would believe that Android Auto
+	 * streams, and not restart an AP that is down. */
+	unlink(AAW_ACTIVE_FILE);
+	unlink(AAW_RX_SEQ_FILE);
+	unlink(AAW_HANDOVER_FILE);
 
 	if (access(AAW_CPAAC_OFF_FLAG, F_OK) == 0) {
 		cpaac_log_ext("aaw: disabled by cpaac.off");

@@ -59,6 +59,7 @@ static double mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, 
 static void L(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); putchar('\n'); fflush(stdout); }
 static int reads;
 static int is_aa_only_mode(void) { __atomic_add_fetch(&reads, 1, __ATOMIC_SEQ_CST); return 0; }
+static int audio_disabled(void) { return is_aa_only_mode(); }
 static int sending;
 static int32_t slow_send(void *s, const void *d, void *c, void *x) { (void)s, (void)d, (void)c, (void)x; __atomic_store_n(&sending, 1, __ATOMIC_SEQ_CST); usleep(600000); return 0; }
 static void *mkdata(void *a, const void *p, long n) { (void)a, (void)n; return (void *)p; }

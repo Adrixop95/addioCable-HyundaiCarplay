@@ -383,13 +383,21 @@ if [ "$MODE" = "collect" ]; then
 fi
 
 if [ "$MODE" = "uninstall" ]; then
-	if [ ! -f "$V/payload.sh" ]; then
+	# The payload of another tool, or an old one of ours, does not know the marker: the car would do nothing
+	if ! grep -q 'uninstall-carplay' "$V/payload.sh" 2>/dev/null; then
+		[ -f "$D/usb/payload.sh" ] || [ -f "$D/usb-control/payload.sh" ] || {
+			echo "error: no payload.sh in $D that can uninstall addioCable" >&2; exit 1; }
+		if [ -f "$V/payload.sh" ]; then
+			if grep -q 'deploy-ioniqapp' "$V/payload.sh" && [ -d "$V/ioniqapp" ] && [ ! -f "$V/ioniqapp/payload.sh" ]; then
+				cp -p "$V/payload.sh" "$V/ioniqapp/payload.sh"
+			elif [ ! -f "$V/ioniqapp/payload.sh" ]; then
+				cp -p "$V/payload.sh" "$V/payload.sh.before-carplay"
+			fi
+		fi
 		if [ -f "$D/usb/payload.sh" ]; then
 			cp "$D/usb/payload.sh" "$V/payload.sh"
-		elif [ -f "$D/usb-control/payload.sh" ]; then
-			cp "$D/usb-control/payload.sh" "$V/payload.sh"
 		else
-			echo "error: no payload.sh on $V and none found in $D" >&2; exit 1
+			cp "$D/usb-control/payload.sh" "$V/payload.sh"
 		fi
 		echo "Copied uninstall payload onto $V"
 	fi
