@@ -27,6 +27,15 @@ fi
 
 OUT="$usb_root/WIFI-PROBE.log"
 
+# The report's own filter: the stick is passed on to others. Without it the file says so.
+redacted() {
+	for _rd in "$(dirname "$0")/collect_logs.sh" /rw_data/om/iap2/collect_logs.sh; do
+		[ -f "$_rd" ] && { sh "$_rd" --redact-stdin; return; }
+	done
+	echo "NOT REDACTED: contains addresses and texts of this car and phone, do not publish"
+	cat
+}
+
 sec() { printf '\n=== %s ===\n' "$*"; }
 
 {
@@ -123,7 +132,7 @@ sec() { printf '\n=== %s ===\n' "$*"; }
 	echo "sdio_devices_present=$found_sdio"
 	echo "pci_net_present=$found_pci_wifi"
 	echo "probe_complete=1"
-} > "$OUT" 2>&1
+} 2>&1 | redacted > "$OUT"
 
 sync 2>/dev/null || true
 [ -f "$OUT" ] && dd if=/dev/null of="$OUT" conv=notrunc,fsync >/dev/null 2>&1 || true

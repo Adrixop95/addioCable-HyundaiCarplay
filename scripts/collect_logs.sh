@@ -308,7 +308,7 @@ redact_stream() {
 		gsub(/PSK[[:space:]]*=[[:space:]]*"[^"]*"/, "PSK=\"<PSK-REDACTED>\"", line)
 		gsub(/PSK[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "PSK=<PSK-REDACTED>", line)
 		gsub(/ap_vendor_elements[[:space:]]*=[[:space:]]*"?[0-9A-Fa-f]+"?/, "ap_vendor_elements=<CARPLAY-IE-REDACTED>", line)
-		gsub(/(add_ie|del_ie)[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+00:[Aa]0:40[[:space:]]+[0-9A-Fa-f]+/, "add_ie <CARPLAY-IE-REDACTED>", line)
+		gsub(/(add_ie|del_ie)[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+00:?[Aa]0:?40[[:space:]]+([0-9]+[[:space:]]+)?[0-9A-Fa-f]+/, "add_ie <CARPLAY-IE-REDACTED>", line)
 		gsub(/ chars \047.*\.\.\.\047 from /, " chars from ", line)
 		line = mask_hex_dump(line)
 		line = mask_macs(line)
@@ -316,6 +316,11 @@ redact_stream() {
 		gsub(vin_re, "<VIN-REDACTED>", line)
 		gsub(/ATD[0-9+*#]+/, "ATD<PHONE-REDACTED>", line)
 		gsub(/\+CLIP:[[:space:]]*"[^"]*"/, "+CLIP: \"<PHONE-REDACTED>\"", line)
+		# the other answers of the phone with a number: call list, second call, own number (it may come after a name)
+		while (match(line, /\+(CLCC|CCWA|CNUM|COLP):[^"<]*"[-+*# ()0-9]+"/) || match(line, /\+CNUM:[^<]*"[-+*# ()0-9]+"/)) {
+			_ph = substr(line, RSTART, RLENGTH); sub(/"[-+*# ()0-9]+"$/, "\"<PHONE-REDACTED>\"", _ph)
+			line = substr(line, 1, RSTART - 1) _ph substr(line, RSTART + RLENGTH)
+		}
 		print line
 	}
 	'
