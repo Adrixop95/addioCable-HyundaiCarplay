@@ -152,6 +152,18 @@ find_marker() {
 	return 1
 }
 has_marker() { [ -n "$(find_marker "$1")" ]; }
+# All markers, except those for the flight recorder itself.
+MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
+# Windows hides ".txt", so a file made as "diag-on" is often "diag-on.txt". Many markers are looked up by their exact
+# name; give them that one.
+plain_markers() {
+	for _pm_f in "$usb_root"/*.[tT][xX][tT]; do
+		[ -f "$_pm_f" ] || continue
+		_pm_n=$(basename "$_pm_f" | tr 'A-Z' 'a-z'); _pm_n=${_pm_n%.txt}
+		case " $MARKERS flight-off " in *" $_pm_n "*) ;; *) continue ;; esac
+		[ -e "$usb_root/$_pm_n" ] || mv "$_pm_f" "$usb_root/$_pm_n" 2>/dev/null || log "marker $_pm_n.txt: cannot be renamed, the stick may be read-only"
+	done
+}
 # What the phone may do in the car, set by a marker. Written whole or not at all: an empty vs_radio means full
 # control, and a file that could not be removed still counts. When it did not work, the marker stays for the next try.
 keep_setting() {	# <file> <text>
@@ -261,6 +273,7 @@ usb_export_lock() {
 }
 
 log "=== control start usb_root=[$usb_root] bb=[$BB]"
+plain_markers
 
 if [ "${IONIQAIO_FROM_IQ:-0}" != "1" ] && [ -f "$usb_root/ioniqapp/payload.sh" ]; then
 	log "coexistence: running ioniqapp/payload.sh before addioCable handlers"
@@ -361,7 +374,7 @@ if [ -f "$usb_root/flight-box" ]; then
 		log "flight-box: snapshot saved -> ${snap:-flight-logs} (stays armed, no reboot)"
 	fi
 	_more=0
-	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
+	for _m in $MARKERS; do
 		has_marker "$_m" && { _more=1; break; }
 	done
 	for _m in "$usb_root"/aa-dpi-[0-9]* "$usb_root"/aa-precond-soc-[0-9]*; do

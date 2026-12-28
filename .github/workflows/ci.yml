@@ -107,7 +107,7 @@ jobs:
       - name: Run the log and boot tests with sh and awk of the car's BusyBox version
         run: |
           sh scripts/test-busybox.sh tests/redact.sh tests/radio.sh tests/collect-logs.sh tests/start-times.sh tests/log-overview.sh tests/cpu-sample.sh tests/flight-watch.sh tests/usb-startup.sh \
-            tests/usb-workers.sh tests/usb-failed.sh tests/usb-replug.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh tests/display-scale.sh \
+            tests/usb-workers.sh tests/usb-failed.sh tests/marker-names.sh tests/usb-replug.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh tests/display-scale.sh \
             tests/boot-wifi.sh tests/boot-trial.sh tests/ap-restore.sh tests/ap-conf.sh tests/carplay-ie.sh tests/split-coldboot.sh \
             tests/ultra-keepalive.sh tests/install-popup.sh
 
@@ -149,6 +149,7 @@ jobs:
           sh tests/cp-overlap.sh
           sh tests/cp-home-hid.sh
           sh tests/mute-keys.sh
+          sh tests/marker-names.sh
           sh tests/theme-sync.sh
 
       - name: Install Rust (x86_64-unknown-linux-musl)
