@@ -4,6 +4,24 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.79 — 2026-12-28 — Fix Missing Right-Hand Split-Screen on First Cold-Boot Wireless Android Auto Connection & Live Split-Screen Toggles (#149)
+
+- **Fixed missing right-hand Hyundai/Kia Split-Screen pane on the first Wireless Android Auto connection after starting the car (`#149`):**
+  - On stock Gen5W_L firmware (`260128` / `260820`), `AppProjection` initializes its Android Auto video receiver at early boot in full-screen `1920×720` mode before loading your saved **Use Split Screen** preference, and only reloads that preference after the first Android Auto disconnect — which meant fast cold-boot Wireless Android Auto sessions came up without the right-hand split-screen widget pane until you manually toggled Wi-Fi/Bluetooth off and back on.
+- **Automatic cold-boot & live Split-Screen sync (`#149`):**
+  - `addioCable` now detects whenever an active Wireless Android Auto session started in full-screen mode while **Use Split Screen** is enabled in Hyundai/Kia Settings (as well as live **Use Split Screen** checkbox toggles while driving) and automatically performs a clean one-shot reload + reconnect in ~4 seconds so the right-hand split-screen pane appears without touching your phone.
+
+<details>
+<summary>Technical details</summary>
+
+- `vendor/aawireless.c`, `tests/aa-split.sh`, `.github/workflows/ci.yml` (`8836655`):
+  - Disassembly-verified `AppProjection` (`260820`): `CAAPCtrlBase::initProjection()` (`0x8d733` / `0x8cf20`) runs at startup with `CCommonData::m_bAndroidAutoSS` (`+0xb5`) defaulting to `0`, registering `1920×1080` (`codec_resolution == 3`) in `VideoSink`; `CAAPCtrlBase::onStandbyStatus(11)` (`0x8c6e0` / `0x8c703`) skips reading `APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS` when `m_bAAPConnected` (`+0xb3`) is already `1` and never re-calls `initProjection()` even when `0`, whereas `CAAPCtrlBase::procConnectivity(false)` (`0x8ed60` -> `0x60950..0x60bbb` -> `0x8eb8b`) unconditionally reads `APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS` via `pclKeyReadData(0, ..., 0, 0)` (ASCII `"1"`/`"0"`) and re-runs `initProjection()`.
+  - Adds zero-offset SDR + PCL mismatch sync: `aaw_sdr_scan_has_1080p()` inspects every outgoing `ServiceDiscoveryResponse` (`0x00 0x06`) in `_ZN13MessageRouter13queueOutgoingEhPvm` (before the `!do_ev && custom_dpi <= 0` fast return); `pcl_aa_split_wanted()` reads `APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS`; loop-guarded `aaw_split_mismatch_should_bounce()` handles cold-boot `#149` (`want=1, sdr_1080p=1`) and live Settings toggles both ways (requiring `prev_want == 1` for `want=0 && sdr_1080p=0` so non-wide 8" screens never false-trigger) and triggers one clean `force_teardown_aa()` while `iap2bt` auto-redials AA SPP ~4 s later.
+  - Refreshes `aa_main = *syms.p_aa_main` and re-arms `enable_nav_status_service()` on new WPP start after `initProjection()`; opt-out kill switches `/run/iap2bt/aa.nosplit_reconn` and `cpaac.off`; unit tests in `tests/aa-split.sh` wired into CI.
+</details>
+
+---
+
 ## v1.2.78 — 2026-12-28 — Android Auto Display DPI / UI Scale Override (Live Reconnect, USB Markers & `display.conf`) & Bundled `IONIQ Tools v2.8.43` (#148)
 
 - **Android Auto Display DPI / UI Scale Override (`#148`, just like AAWireless's DPI control):**
