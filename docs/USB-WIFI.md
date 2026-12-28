@@ -4,6 +4,8 @@ Use the probe first. The installer requires the [supported firmware pair](SUPPOR
 and an active `vbtd-51` or supported `vbtd-63` (`260128` or `260820`; see the receive-tap
 section below).
 
+When no USB Wi-Fi adapter is plugged in yet on a no-Wi-Fi EV6 (`vbtd-63`), `addioCable` leaves stock `AppProjection` untouched so Wired USB CarPlay and Android Auto continue to work normally while a background watcher waits for an adapter. Because Hyundai/Kia's stock wired `iAP2Service-2.0` has no Route Guidance or EV VehicleStatus tables in firmware, wireless-stack features (Wireless CarPlay/Android Auto, CarPlay Cluster/HUD Turn-by-Turn, and Apple Maps EV Routing) require a supported 5 GHz USB Wi-Fi adapter connected through a USB hub.
+
 ## Read-only test
 
 1. Use a separate FAT32 or exFAT stick with your existing payload runner.

@@ -4,6 +4,23 @@ All notable updates to **`addioCable`** (Wireless Apple CarPlay & Wireless Andro
 
 ---
 
+## v1.2.82 — 2026-12-28 — Clear USB Wi-Fi Adapter Waiting Status on No-Wi-Fi EV6 & Bundled `IONIQ Tools v2.8.50` (#160)
+
+- **Fixed false *"Reboot (required) / Booted without AAC shim"* warning on no-Wi-Fi Kia EV6 units booted without a USB Wi-Fi adapter (`#160`, bundled [`IONIQ Tools v2.8.50`](https://github.com/LocalPaperAI/ioniqApp/releases/tag/v2.8.50)):**
+  - On EV6 head units without built-in Wi-Fi (`vbtd-63`), booting without a 5 GHz USB Wi-Fi adapter intentionally leaves `AppProjection` completely stock so Wired CarPlay and Wired Android Auto work untouched while waiting in the background for an adapter. `Kia Control` / `IONIQ Control` now clearly displays *"Waiting for 5 GHz USB Wi-Fi adapter — wired projection active"* instead of showing a permanent yellow reboot banner.
+- **Clarified Wired vs. Wireless CarPlay capabilities in [`docs/USB-WIFI.md`](docs/USB-WIFI.md) (`#160`):**
+  - Documented that stock Wired USB CarPlay (`iAP2Service-2.0`) has no Route Guidance or EV VehicleStatus tables in firmware, so CarPlay Cluster/HUD Turn-by-Turn and Apple Maps EV Routing require `iap2bt`'s wireless iAP2 stack via a supported 5 GHz USB Wi-Fi adapter (connected through a USB hub on EV6).
+
+<details>
+<summary>Technical details</summary>
+
+- Firmware audit (`260820` `/app/bin/iAP2Service-2.0` + `/app/lib/libiAP2AppFramework-2.0.so`): confirmed `0` `RouteGuidance` (`0x5200..0x5204`) messages and `0` EV `RangeByPowertrain` / `Electric` `VehicleStatus` entries in stock wired `iAP2Service-2.0`, proving wired USB CarPlay cannot provide CarPlay HUD TBT or Apple Maps EV Routing without `iap2bt`'s wireless iAP2 DataStream.
+- `third_party/ioniqapp.env`: pins `IONIQAPP_VERSION=v2.8.50` (`69a548cdc9bb6869cbd0f06017272103959ab6de`), introducing `cp_waiting_adapter` to suppress false `cp_reboot_pending` on USB-Wi-Fi units with no `wlan0`, 9-language waiting-for-adapter status UI, and `tests/no-wifi-adapter.sh`.
+- `docs/USB-WIFI.md`: added wired-vs-wireless capability clarification for no-Wi-Fi EV6 units.
+</details>
+
+---
+
 ## v1.2.81 — 2026-12-28 — Built-in `AppNavi` Crash Fix, Instant Preconditioning Stop on Route Cancel + Configurable Min SoC, 10 Reliability/Climate/Wi-Fi Fixes & Bundled `IONIQ Tools v2.8.49` (#140, #146, #150–#159)
 
 - **Fixed built-in Hyundai/Kia Navigation (`AppNavi`) freezing & restarting when opening the `NAV` menu (`#146`, bundled `IONIQ Tools v2.8.48` / `v2.8.49`):**
