@@ -90,6 +90,8 @@ static void *dlsym(void *h, const char *sym) { (void)h; return next(sym); }
 
 int cpaac_dual_nav_enabled(void);
 void aaw_dual_nav_grant_aa_focus(void);
+static int g_aa_applied_night = -1;
+int cpaac_resolve_night_mode(int sensor_night) { return sensor_night; }
 
 #include "dual_cpaac.inc"
 #include "dual_aaw.inc"
@@ -172,6 +174,8 @@ static void touch_file(const char *p)
 
 int main(void)
 {
+	(void)aaw_hook_aa_iface_deinit;
+	(void)aaw_hook_aa_send_night_mode;
 	g_real_aa_iface_ctor = mock_aa_ctor;
 	g_real_aa_iface_init = mock_aa_init;
 	g_real_aa_iface_dtor = mock_aa_dtor;

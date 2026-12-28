@@ -361,7 +361,7 @@ if [ -f "$usb_root/flight-box" ]; then
 		log "flight-box: snapshot saved -> ${snap:-flight-logs} (stays armed, no reboot)"
 	fi
 	_more=0
-	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
+	for _m in deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info; do
 		has_marker "$_m" && { _more=1; break; }
 	done
 	for _m in "$usb_root"/aa-dpi-[0-9]* "$usb_root"/aa-precond-soc-[0-9]*; do
@@ -988,23 +988,34 @@ if has_marker lang-en || has_marker lang-de || has_marker lang-fr || has_marker 
 	if has_marker deploy || has_marker deploy-all; then log "lang: deploy pending - continuing"; else exit 0; fi
 fi
 
-if has_marker theme-vehicle || has_marker theme-sensor || has_marker theme-dark || has_marker theme-light; then
+if has_marker theme-vehicle || has_marker theme-sensor || has_marker theme-either || has_marker theme-dark || has_marker theme-light; then
 	mkdir -p /rw_data/om/iap2 /run/iap2bt
 	TV="vehicle"
 	has_marker theme-sensor && TV="sensor"
+	has_marker theme-either && TV="either"
 	has_marker theme-dark && TV="dark"
 	has_marker theme-light && TV="light"
+	_th_ok=0
 	if [ "$TV" = "vehicle" ]; then
 		rm -f /rw_data/om/iap2/theme.conf /run/iap2bt/cpaac.theme
-		log "theme-vehicle: CarPlay light/dark theme synced to vehicle GUI (/tmp/GUI_THEME_DAY vs /tmp/GUI_THEME_NIGHT)"
+		[ ! -e /rw_data/om/iap2/theme.conf ] && _th_ok=1
+		[ "$_th_ok" = "1" ] && log "theme-vehicle: CarPlay and Android Auto light/dark theme synced to vehicle GUI (/tmp/GUI_THEME_DAY vs /tmp/GUI_THEME_NIGHT)"
 	else
-		printf 'theme=%s\n' "$TV" > /rw_data/om/iap2/theme.conf
-		cp /rw_data/om/iap2/theme.conf /run/iap2bt/cpaac.theme
-		open_smack /rw_data/om/iap2/theme.conf
-		open_smack /run/iap2bt/cpaac.theme
-		log "theme-$TV: CarPlay light/dark theme set to $TV (live + persistent)"
+		if printf 'theme=%s\n' "$TV" > /rw_data/om/iap2/theme.conf.tmp && mv /rw_data/om/iap2/theme.conf.tmp /rw_data/om/iap2/theme.conf; then
+			open_smack /rw_data/om/iap2/theme.conf
+			if printf 'theme=%s\n' "$TV" > /run/iap2bt/cpaac.theme.tmp && mv /run/iap2bt/cpaac.theme.tmp /run/iap2bt/cpaac.theme; then
+				open_smack /run/iap2bt/cpaac.theme
+			fi
+			_th_ok=1
+			log "theme-$TV: CarPlay and Android Auto light/dark theme set to $TV (live + persistent)"
+		else
+			rm -f /rw_data/om/iap2/theme.conf.tmp /run/iap2bt/cpaac.theme.tmp
+			log "theme-$TV: failed to write /rw_data/om/iap2/theme.conf (marker kept)"
+		fi
 	fi
-	for m in theme-vehicle theme-sensor theme-dark theme-light; do consume_marker "$m"; done
+	if [ "$_th_ok" = "1" ]; then
+		for m in theme-vehicle theme-sensor theme-either theme-dark theme-light; do consume_marker "$m"; done
+	fi
 	if has_marker deploy || has_marker deploy-all; then log "theme: a deploy is pending - continuing"; else exit 0; fi
 fi
 

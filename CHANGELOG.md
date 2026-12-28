@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.91 (2026-12-28)
+
+- Extends synchronized Day/Night theme support (`#166`) across both CarPlay and Android Auto (wired and wireless): hooks `CAndroidAutoInterface::sendNightModeData(bool)` via GOT in `vendor/aawireless.c` alongside `vendor/cpaac.c`, sharing `cpaac_resolve_night_mode()` and `/run/iap2bt/cpaac.theme` with live 1 s polling serialized against `deinit()` / teardown.
+- Adds `theme=either` (`theme-either` USB marker and live `/run/iap2bt/cpaac.theme` setting): switches CarPlay and Android Auto to Dark whenever either the Hyundai/Kia UI is Dark (`/tmp/GUI_THEME_NIGHT`) or the car's headlight/ambient light sensor is night (tunnels/garages), returning to Light only when both are Day.
+- Applies live `cpaac.theme` switches immediately across `vehicle`, `sensor`, `either`, `dark`, and `light` without waiting for a headlight or schedule toggle, and writes `theme.conf` / `cpaac.theme` atomically in `usb-control/payload.sh`.
+
 ## v1.2.90 (2026-12-28)
 
 - Fixes 5 GHz hotspot startup on TP-Link Archer T2U and other RTL8821AU USB Wi-Fi adapters (`ioniqApp#61`): passes `rtw_regd_src=0` to `8821au.ko` so Realtek's internal regulatory table honors `rtw_country_code` on kernel 4.1 without CRDA (clearing `(no IR)` on channels 36-48), leaving `88x2bu.ko` and `8851bu.ko` untouched.

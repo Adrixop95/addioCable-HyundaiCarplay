@@ -1796,6 +1796,10 @@ long _ZN13TransportBase16setIOErrorStatusEb(void *self, unsigned char status)
 	return aaw_hook_tb_setIOErrorStatus(self, status);
 }
 
+static void aaw_night_lock(void);
+static void aaw_night_unlock(void);
+static int  g_aa_applied_night = -1;
+
 static long aaw_hook_aam_deinit(void *self)
 {
 	AamDeinitFn fn = __atomic_load_n(&g_real_aam_deinit, __ATOMIC_ACQUIRE);
@@ -1806,7 +1810,11 @@ static long aaw_hook_aam_deinit(void *self)
 	if (__atomic_load_n(&g_aaw_hooks_active, __ATOMIC_ACQUIRE)) {
 		cpaac_log_ext("aaw-diag: CAndroidAutoMain::deinit() called");
 	}
-	return fn ? fn(self) : 0L;
+	aaw_night_lock();
+	__atomic_store_n(&g_aa_applied_night, -1, __ATOMIC_RELEASE);
+	long rc = fn ? fn(self) : 0L;
+	aaw_night_unlock();
+	return rc;
 }
 
 __attribute__((visibility("default")))
@@ -2748,38 +2756,118 @@ static void install_lhu_got_hooks(void)
  *      `aaw_dual_nav_grant_aa_focus()` -> real `sendNaviFocusChange(2 = PROJECTED)` directly. */
 typedef void    (*AaIfaceCtorFn)(void *, uint8_t);
 typedef uint8_t (*AaIfaceInitFn)(void *, uint32_t);
+typedef void    (*AaIfaceDeinitFn)(void *);
 typedef void    (*AaIfaceDtorFn)(void *);
 typedef void    (*AaSendNaviFocusFn)(void *, int);
+typedef void    (*AaSendNightModeFn)(void *, uint8_t);
+
+#ifndef AAW_CPAAC_OFF_FLAG
+#define AAW_CPAAC_OFF_FLAG CPAAC_RUNDIR "/cpaac.off"
+#endif
+
+static pthread_once_t   g_aa_night_mu_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t  g_aa_night_mu;
+static void aaw_night_mu_init(void)
+{
+	pthread_mutexattr_t attr;
+	pthread_mutexattr_init(&attr);
+	pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&g_aa_night_mu, &attr);
+	pthread_mutexattr_destroy(&attr);
+}
+static void aaw_night_lock(void)
+{
+	pthread_once(&g_aa_night_mu_once, aaw_night_mu_init);
+	pthread_mutex_lock(&g_aa_night_mu);
+}
+static void aaw_night_unlock(void)
+{
+	pthread_mutex_unlock(&g_aa_night_mu);
+}
 
 static void             *g_aa_iface;
+static int               g_aa_inited;
+static int               g_aa_raw_night;
+static int               g_aa_raw_night_seen;
 static AaIfaceCtorFn     g_real_aa_iface_ctor;
 static AaIfaceInitFn     g_real_aa_iface_init;
+static AaIfaceDeinitFn   g_real_aa_iface_deinit;
 static AaIfaceDtorFn     g_real_aa_iface_dtor;
 static AaSendNaviFocusFn g_real_aa_send_navi_focus;
+static AaSendNightModeFn g_real_aa_send_night_mode;
 
 static void aaw_hook_aa_iface_ctor(void *self, uint8_t arg)
 {
 	AaIfaceCtorFn fn = __atomic_load_n(&g_real_aa_iface_ctor, __ATOMIC_ACQUIRE);
 	if (fn) fn(self, arg);
-	if (self) __atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+	if (self) {
+		aaw_night_lock();
+		__atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_aa_inited, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_aa_applied_night, -1, __ATOMIC_RELEASE);
+		aaw_night_unlock();
+	}
 }
 
 static uint8_t aaw_hook_aa_iface_init(void *self, uint32_t arg)
 {
 	if (self) __atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
 	AaIfaceInitFn fn = __atomic_load_n(&g_real_aa_iface_init, __ATOMIC_ACQUIRE);
-	return fn ? fn(self, arg) : 0;
+	uint8_t ok = fn ? fn(self, arg) : 0;
+	if (self) {
+		int log_want = -1, log_raw = -1;
+		aaw_night_lock();
+		__atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_aa_inited, ok ? 1 : 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_aa_applied_night, -1, __ATOMIC_RELEASE);
+		if (ok && access(AAW_CPAAC_OFF_FLAG, F_OK) != 0) {
+			AaSendNightModeFn nfn = __atomic_load_n(&g_real_aa_send_night_mode, __ATOMIC_ACQUIRE);
+			if (nfn) {
+				int raw = __atomic_load_n(&g_aa_raw_night_seen, __ATOMIC_ACQUIRE)
+					  ? __atomic_load_n(&g_aa_raw_night, __ATOMIC_RELAXED)
+					  : -1;
+				int want = cpaac_resolve_night_mode(raw);
+				if (want >= 0) {
+					nfn(self, (uint8_t)(want ? 1 : 0));
+					__atomic_store_n(&g_aa_applied_night, want, __ATOMIC_RELEASE);
+					log_want = want;
+					log_raw = raw;
+				}
+			}
+		}
+		aaw_night_unlock();
+		if (log_want >= 0) {
+			cpaac_log_ext("aa-theme: init sync -> %s (sensor=%d)",
+				      log_want ? "dark" : "light", log_raw);
+		}
+	}
+	return ok;
+}
+
+static void aaw_hook_aa_iface_deinit(void *self)
+{
+	AaIfaceDeinitFn fn = __atomic_load_n(&g_real_aa_iface_deinit, __ATOMIC_ACQUIRE);
+	aaw_night_lock();
+	__atomic_store_n(&g_aa_inited, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_aa_applied_night, -1, __ATOMIC_RELEASE);
+	if (fn) fn(self);
+	aaw_night_unlock();
 }
 
 static void aaw_hook_aa_iface_dtor(void *self)
 {
+	AaIfaceDtorFn fn = __atomic_load_n(&g_real_aa_iface_dtor, __ATOMIC_ACQUIRE);
+	aaw_night_lock();
 	if (self) {
 		void *expected = self;
-		(void)__atomic_compare_exchange_n(&g_aa_iface, &expected, NULL, 0,
-						  __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		if (__atomic_compare_exchange_n(&g_aa_iface, &expected, NULL, 0,
+						__ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+			__atomic_store_n(&g_aa_inited, 0, __ATOMIC_RELEASE);
+			__atomic_store_n(&g_aa_applied_night, -1, __ATOMIC_RELEASE);
+		}
 	}
-	AaIfaceDtorFn fn = __atomic_load_n(&g_real_aa_iface_dtor, __ATOMIC_ACQUIRE);
 	if (fn) fn(self);
+	aaw_night_unlock();
 }
 
 static void aaw_hook_aa_send_navi_focus(void *self, int focus)
@@ -2806,6 +2894,55 @@ void aaw_dual_nav_grant_aa_focus(void)
 	fn(aa, 2);
 }
 
+static void aaw_hook_aa_send_night_mode(void *self, uint8_t is_night)
+{
+	AaSendNightModeFn fn = __atomic_load_n(&g_real_aa_send_night_mode, __ATOMIC_ACQUIRE);
+	int raw = is_night ? 1 : 0;
+	__atomic_store_n(&g_aa_raw_night, raw, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_aa_raw_night_seen, 1, __ATOMIC_RELEASE);
+	if (access(AAW_CPAAC_OFF_FLAG, F_OK) == 0) {
+		if (fn) fn(self, is_night);
+		return;
+	}
+	int want = cpaac_resolve_night_mode(raw);
+	if (want < 0) want = raw;
+	int prev;
+	aaw_night_lock();
+	if (self) __atomic_store_n(&g_aa_iface, self, __ATOMIC_RELEASE);
+	prev = __atomic_exchange_n(&g_aa_applied_night, want, __ATOMIC_ACQ_REL);
+	if (fn) fn(self, (uint8_t)(want ? 1 : 0));
+	aaw_night_unlock();
+	if (want != raw || want != prev) {
+		cpaac_log_ext("aa-theme: sendNightModeData sensor=%d -> applied=%d", raw, want);
+	}
+}
+
+void aaw_poll_vehicle_gui_theme(void)
+{
+	if (access(AAW_CPAAC_OFF_FLAG, F_OK) == 0) return;
+	int raw = __atomic_load_n(&g_aa_raw_night_seen, __ATOMIC_ACQUIRE)
+		  ? __atomic_load_n(&g_aa_raw_night, __ATOMIC_RELAXED)
+		  : -1;
+	int want = cpaac_resolve_night_mode(raw);
+	int cur = __atomic_load_n(&g_aa_applied_night, __ATOMIC_ACQUIRE);
+	if (want < 0 || want == cur) return;
+	int sent = 0;
+	aaw_night_lock();
+	void *aa = __atomic_load_n(&g_aa_iface, __ATOMIC_ACQUIRE);
+	int inited = __atomic_load_n(&g_aa_inited, __ATOMIC_ACQUIRE);
+	AaSendNightModeFn fn = __atomic_load_n(&g_real_aa_send_night_mode, __ATOMIC_ACQUIRE);
+	if (aa && inited && fn) {
+		fn(aa, (uint8_t)(want ? 1 : 0));
+		__atomic_store_n(&g_aa_applied_night, want, __ATOMIC_RELEASE);
+		sent = 1;
+	}
+	aaw_night_unlock();
+	if (sent) {
+		cpaac_log_ext("aa-theme: live transition -> %s (sensor=%d)",
+			      want ? "dark" : "light", raw);
+	}
+}
+
 static void install_dual_nav_got_hooks(void)
 {
 	static int installed = 0;
@@ -2820,6 +2957,10 @@ static void install_dual_nav_got_hooks(void)
 		  "liblinux-head-unit.so", NULL,
 		  (void *)aaw_hook_aa_iface_init,
 		  (void **)&g_real_aa_iface_init },
+		{ "_ZN21CAndroidAutoInterface6deinitEv",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_iface_deinit,
+		  (void **)&g_real_aa_iface_deinit },
 		{ "_ZN21CAndroidAutoInterfaceD1Ev",
 		  "liblinux-head-unit.so", NULL,
 		  (void *)aaw_hook_aa_iface_dtor,
@@ -2828,6 +2969,10 @@ static void install_dual_nav_got_hooks(void)
 		  "liblinux-head-unit.so", NULL,
 		  (void *)aaw_hook_aa_send_navi_focus,
 		  (void **)&g_real_aa_send_navi_focus },
+		{ "_ZN21CAndroidAutoInterface17sendNightModeDataEb",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_send_night_mode,
+		  (void **)&g_real_aa_send_night_mode },
 	};
 
 	LhuGotWalkCtx ctx;

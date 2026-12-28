@@ -1152,15 +1152,27 @@ static int apps_effective(void)
 	       (access(APPS_FLAG, R_OK) == 0 || (ultra_on() && ultra_split_stepdown()));
 }
 
-/* Vehicle GUI Light/Dark theme resolver (#27):
+/* Vehicle GUI Light/Dark theme resolver (#27, #166):
  * Gen5W_L HMI tracks the car's actual Day/Night UI theme via /tmp/GUI_THEME_DAY and /tmp/GUI_THEME_NIGHT,
  * whereas AppProjection's stock Auto mode follows the raw LCD ambient sensor (flipping to dark mode early
  * at dusk while the car UI is still light). THEME_CONF (/run/iap2bt/cpaac.theme):
- *   "vehicle" (default) -> follow /tmp/GUI_THEME_NIGHT (1) / /tmp/GUI_THEME_DAY (0), else fallback
- *   "sensor" / "stock"  -> stock AppProjection ambient sensor value (fallback)
+ *   "vehicle" (default) -> follow /tmp/GUI_THEME_NIGHT (1) / /tmp/GUI_THEME_DAY (0), else sensor_night
+ *   "sensor" / "stock"  -> stock AppProjection ambient sensor value (sensor_night)
+ *   "either"            -> dark (1) when EITHER /tmp/GUI_THEME_NIGHT or sensor_night==1, else light (0)
  *   "dark" / "night"    -> always dark (1)
  *   "light" / "day"     -> always light (0) */
-static int resolve_night_mode(int fallback)
+#ifndef GUI_THEME_NIGHT_PATH
+#define GUI_THEME_NIGHT_PATH "/tmp/GUI_THEME_NIGHT"
+#endif
+#ifndef GUI_THEME_DAY_PATH
+#define GUI_THEME_DAY_PATH "/tmp/GUI_THEME_DAY"
+#endif
+
+static int g_cp_raw_night;
+static int g_cp_raw_night_seen;
+static int g_cp_applied_night = -1;
+
+int cpaac_resolve_night_mode(int sensor_night)
 {
 	char b[32] = {0};
 	int fd = open(THEME_CONF, O_RDONLY | O_CLOEXEC);
@@ -1177,12 +1189,19 @@ static int resolve_night_mode(int fallback)
 	}
 	const char *m = b;
 	if (strncmp(m, "theme=", 6) == 0) m += 6;
-	if (strcmp(m, "sensor") == 0 || strcmp(m, "stock") == 0) return fallback;
+	if (strcmp(m, "sensor") == 0 || strcmp(m, "stock") == 0) return sensor_night;
 	if (strcmp(m, "dark") == 0 || strcmp(m, "night") == 0) return 1;
 	if (strcmp(m, "light") == 0 || strcmp(m, "day") == 0) return 0;
-	if (access("/tmp/GUI_THEME_NIGHT", F_OK) == 0) return 1;
-	if (access("/tmp/GUI_THEME_DAY", F_OK) == 0) return 0;
-	return fallback;
+	int gui = -1;
+	if (access(GUI_THEME_NIGHT_PATH, F_OK) == 0) gui = 1;
+	else if (access(GUI_THEME_DAY_PATH, F_OK) == 0) gui = 0;
+	if (strcmp(m, "either") == 0) {
+		if (gui == 1 || sensor_night == 1) return 1;
+		if (gui == 0 || sensor_night == 0) return 0;
+		return -1;
+	}
+	if (gui >= 0) return gui;
+	return sensor_night;
 }
 
 /* Mirror AppProjection's rightHandDrive flag into /run/iap2bt/cpaac.rhd ("1\n" or "0\n") so iap2vs
@@ -1949,7 +1968,10 @@ static void ultra_info(void *info)
 
 	void *main_d = c.mdcopy(NULL, 0, d0), *clus_d = cfl_dict(&c), *out_ds = cfl_arr(&c);
 	if (main_d && clus_d && out_ds) {
-		int64_t app_mode = resolve_night_mode(1) ? 1 : 0;
+		int raw_s = __atomic_load_n(&g_cp_raw_night_seen, __ATOMIC_ACQUIRE)
+			    ? __atomic_load_n(&g_cp_raw_night, __ATOMIC_RELAXED)
+			    : 1;
+		int64_t app_mode = cpaac_resolve_night_mode(raw_s) ? 1 : 0;
 		cfl_put(&c, main_d, "uuid", c.str(NULL, "Center_Display", 0x08000100));
 		cfl_int(&c, main_d, "features", dfeat ? (dfeat | 0x02) : 10);
 		/* CarPlay Ultra (`44C9FA31EC`) always uses cornerMasks=false and canonical safeArea on both
@@ -2161,8 +2183,22 @@ EXPORT void *AirPlayCopyServerInfo(void *a, void *b, void *c, void *d, void *e, 
 				info_rhd = (rv == *rc.yes) ? 1 : 0;
 				sync_rhd_flag(info_rhd);
 			}
-			int nm = resolve_night_mode(-1);
-			if (nm >= 0) cfl_set(&rc, info, "nightMode", nm ? *rc.yes : *rc.no);
+			const void *nv = cfl_get(&rc, info, "nightMode");
+			int info_nm = (nv == *rc.yes) ? 1 : ((nv == *rc.no) ? 0 : -1);
+			if (!__atomic_load_n(&g_cp_raw_night_seen, __ATOMIC_ACQUIRE) && info_nm >= 0) {
+				__atomic_store_n(&g_cp_raw_night, info_nm, __ATOMIC_RELAXED);
+				__atomic_store_n(&g_cp_raw_night_seen, 1, __ATOMIC_RELEASE);
+			}
+			int raw_nm = __atomic_load_n(&g_cp_raw_night_seen, __ATOMIC_ACQUIRE)
+				     ? __atomic_load_n(&g_cp_raw_night, __ATOMIC_RELAXED)
+				     : info_nm;
+			int nm = cpaac_resolve_night_mode(raw_nm);
+			if (nm >= 0) {
+				cfl_set(&rc, info, "nightMode", nm ? *rc.yes : *rc.no);
+				__atomic_store_n(&g_cp_applied_night, nm, __ATOMIC_RELEASE);
+			} else if (info_nm >= 0) {
+				__atomic_store_n(&g_cp_applied_night, info_nm, __ATOMIC_RELEASE);
+			}
 		}
 	}
 	int vs = info && vs_effective();
@@ -6976,10 +7012,7 @@ EXPORT int snd_pcm_hw_params_set_rate_resample(snd_pcm_t *pcm, void *params, uns
 }
 #endif /* CPAAC_ALSA_WRITE_HOOKS */
 
-/* ---- Vehicle Light/Dark GUI Theme Sync (#27) ---- */
-static int g_cp_raw_night;
-static int g_cp_applied_night = -1;
-
+/* ---- Vehicle Light/Dark GUI Theme Sync (#27, #166) ---- */
 EXPORT int32_t _Z31CarPlayAppFrameworkSetNightModeP26CarPlayAppFrameworkPrivatei(void *priv, int is_night)
 {
 	typedef int32_t (*SetNightFn)(void *, int);
@@ -6988,13 +7021,15 @@ EXPORT int32_t _Z31CarPlayAppFrameworkSetNightModeP26CarPlayAppFrameworkPrivatei
 	if (!real) return -1;
 	int raw = is_night ? 1 : 0;
 	__atomic_store_n(&g_cp_raw_night, raw, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_cp_raw_night_seen, 1, __ATOMIC_RELEASE);
 	if (disabled()) return real(priv, is_night);
-	int want = resolve_night_mode(raw);
+	int want = cpaac_resolve_night_mode(raw);
+	if (want < 0) want = raw;
 	int prev = __atomic_exchange_n(&g_cp_applied_night, want, __ATOMIC_ACQ_REL);
 	if (want != raw || want != prev) {
 		L("theme: SetNightMode sensor=%d -> applied=%d (/tmp/GUI_THEME_%s)",
-		  raw, want, access("/tmp/GUI_THEME_NIGHT", F_OK) == 0 ? "NIGHT" :
-		  (access("/tmp/GUI_THEME_DAY", F_OK) == 0 ? "DAY" : "NONE"));
+		  raw, want, access(GUI_THEME_NIGHT_PATH, F_OK) == 0 ? "NIGHT" :
+		  (access(GUI_THEME_DAY_PATH, F_OK) == 0 ? "DAY" : "NONE"));
 	}
 	return real(priv, want);
 }
@@ -7002,8 +7037,10 @@ EXPORT int32_t _Z31CarPlayAppFrameworkSetNightModeP26CarPlayAppFrameworkPrivatei
 static void poll_vehicle_gui_theme(void)
 {
 	if (disabled()) return;
-	int raw = __atomic_load_n(&g_cp_raw_night, __ATOMIC_RELAXED);
-	int want = resolve_night_mode(raw);
+	int raw = __atomic_load_n(&g_cp_raw_night_seen, __ATOMIC_ACQUIRE)
+		  ? __atomic_load_n(&g_cp_raw_night, __ATOMIC_RELAXED)
+		  : -1;
+	int want = cpaac_resolve_night_mode(raw);
 	int cur = __atomic_load_n(&g_cp_applied_night, __ATOMIC_ACQUIRE);
 	if (want < 0 || want == cur) return;
 	typedef int32_t (*SessNightFn)(void *session, uint8_t night, void *comp, void *ctx);
@@ -7024,8 +7061,8 @@ static void poll_vehicle_gui_theme(void)
 	note_send_time("SetNightMode", took);
 	if (sent && st == 0) {
 		__atomic_store_n(&g_cp_applied_night, want, __ATOMIC_RELEASE);
-		L("theme: live vehicle GUI transition -> %s (AirPlayReceiverSessionSetNightMode=0)",
-		  want ? "dark" : "light");
+		L("theme: live transition -> %s (sensor=%d AirPlayReceiverSessionSetNightMode=0)",
+		  want ? "dark" : "light", raw);
 	}
 }
 
@@ -7065,6 +7102,7 @@ static void *cp_ctrl_thread(void *arg)
 			slow = now;
 			hot_cfg_refresh();
 			poll_vehicle_gui_theme();
+			aaw_poll_vehicle_gui_theme();
 		}
 		if (now - want_ms >= (open_request ? 250.0 : 500.0)) {
 			want_ms = now;

@@ -1998,7 +1998,7 @@ audio_bind(){
   if [ -n "$tsrc" ]; then cp "$tsrc" "$R/cpaac.theme"; chmod 666 "$R/cpaac.theme"; chsmack -a '*' "$R/cpaac.theme" 2>/dev/null
     L "theme sync from $tsrc: $(tr '\r\n' ' ' < "$R/cpaac.theme")"
   else
-    L "theme sync: vehicle GUI (/tmp/GUI_THEME_DAY vs /tmp/GUI_THEME_NIGHT; theme.conf sensor|dark|light overrides)"
+    L "theme sync: vehicle GUI (/tmp/GUI_THEME_DAY vs /tmp/GUI_THEME_NIGHT; theme.conf sensor|either|dark|light overrides)"
   fi
   dsrc=""
   if [ -f "$OM/iap2/display.conf" ]; then
