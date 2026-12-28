@@ -2,6 +2,13 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.88 (2026-12-28)
+
+- Fixes CarPlay Home button remapping (`ioniqApp#81`): extends the wireless CarPlay Consumer HID descriptor in `vendor/cpaac.c` with `AC Home` (`0x0C / 0x0223`, bit 4 = `0x10`, preserving the 1-byte report format and wired CarPlay isolation) and sends a real HID `AC Home` press/release tap on `/run/iap2bt/cpaac.requi` (`""` or `"home"`), toggling CarPlay Dashboard and App Grid cleanly even when CarPlay is already on screen.
+- Fixes overlapping CarPlay Ultra sessions, 64-bit `snd_pcm_delay` ALSA error handling, live CarPlay audio retention when switching next-boot mode to Android Auto, and `cp_ctrl_thread` availability after `mode=aa` boot (`#163`).
+- Prevents Bluetooth Android Auto starts from interfering with active wired USB Android Auto, clears cluster TBT arrows when the USB cable is unplugged, fixes premature destination arrival blanking after a 0 m turn, and cleans stale `aa.active` / `aa.rx_seq` files (`#163`).
+- Makes `extra.conf` tolerant of malformed optional values (`ev_battery_kwh=72,6`) and `ev=off/false/no`, preserves `IONIQ Tools` `settings.conf` keys on `lang-*` USB markers, and ensures `install.sh --uninstall` replaces foreign `payload.sh` files cleanly (`#163`).
+
 ## v1.2.87 (2026-12-28)
 
 - Bundles `IONIQ Tools v2.8.55` (`ioniqApp#99`): parks `precond` physical key actions cleanly on non-EV vehicles (`*.ev`), anchors `LANG=` lookup in side panels, and reports live CarPlay startup status.

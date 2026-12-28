@@ -670,6 +670,57 @@ EXPORT int32_t AirPlayInfoArrayAddScreenDisplay(void **arr, const void *id, uint
 	return st;
 }
 
+/* Stock AppProjection Consumer Button HID descriptor (0x436080, 33 bytes):
+ * Usage Page (Consumer 0x0C), Usage (Consumer Control 0x01):
+ *   bit 0 (0x01) = Play (0xB0), bit 1 (0x02) = Scan Next (0xB5),
+ *   bit 2 (0x04) = Scan Prev (0xB6), bit 3 (0x08) = Play/Pause (0xCD),
+ *   bits 4..7 = 4 padding bits (1-byte report).
+ * Appending Usage (AC Home = 0x0223) as bit 4 (0x10) with 3 padding bits keeps the exact
+ * 1-byte report format so stock CarPlayAppFrameworkPostButton(0x01..0x08) calls work unchanged
+ * while enabling real CarPlay Dashboard <-> App Grid toggling via HID AC Home (ioniqApp#81). */
+static const uint8_t k_hid_btn_stock[33] = {
+	0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x05, 0x0c,
+	0x09, 0xb0, 0x09, 0xb5, 0x09, 0xb6, 0x09, 0xcd,
+	0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04,
+	0x81, 0x02, 0x75, 0x04, 0x95, 0x01, 0x81, 0x01,
+	0xc0
+};
+static const uint8_t k_hid_btn_with_home[36] = {
+	0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x05, 0x0c,
+	0x09, 0xb0, 0x09, 0xb5, 0x09, 0xb6, 0x09, 0xcd,
+	0x0a, 0x23, 0x02,
+	0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05,
+	0x81, 0x02, 0x75, 0x03, 0x95, 0x01, 0x81, 0x01,
+	0xc0
+};
+static uint32_t g_hid_btn_id;
+static int g_hid_btn_ready;
+
+typedef int32_t (*AddHidFn)(void **, uint32_t, const char *, uint16_t, uint32_t, uint16_t,
+                            const void *, size_t, void *);
+EXPORT int32_t AirPlayInfoArrayAddHIDDevice(void **arr, uint32_t in_id, const char *name,
+                                            uint16_t vid, uint32_t cc, uint16_t pid,
+                                            const void *desc, size_t desc_len, void *disp_uuid)
+{
+	static AddHidFn real;
+	if (!real) real = (AddHidFn)next("AirPlayInfoArrayAddHIDDevice");
+	if (!real) return ERR_PARAM;
+	if (!disabled() && !in_wired_info() && desc && desc_len == sizeof k_hid_btn_stock &&
+	    memcmp(desc, k_hid_btn_stock, sizeof k_hid_btn_stock) == 0) {
+		static int logged;
+		__atomic_store_n(&g_hid_btn_id, in_id, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_hid_btn_ready, 1, __ATOMIC_RELEASE);
+		if (!logged) {
+			L("hid: added AC Home (0x0223, bit 4) to Consumer HID device id=%u (%s)",
+			  (unsigned)in_id, name ? name : "");
+			logged = 1;
+		}
+		return real(arr, in_id, name, vid, cc, pid,
+		            k_hid_btn_with_home, sizeof k_hid_btn_with_home, disp_uuid);
+	}
+	return real(arr, in_id, name, vid, cc, pid, desc, desc_len, disp_uuid);
+}
+
 /* ---- diagnostics: what the phone is actually told ----
  * libAirPlay calls both through its PLT, so we see every /info reply (the audioFormats and
  * audioLatencies as finally serialised, the features word, ...). The first few replies go to the
@@ -3258,15 +3309,52 @@ static int want_poll(double now)
 static int requi_url_allowed(const char *s)
 {
 	return strcmp(s, "") == 0 ||
+	       strcmp(s, "home") == 0 ||
 	       strcmp(s, "maps:") == 0 ||
 	       strcmp(s, "music:") == 0 ||
 	       strcmp(s, "nowplaying:") == 0 ||
 	       strcmp(s, "phone:") == 0;
 }
 
-/* External CarPlay RequestUI trigger (Issue #81): IONIQ Tools writes a URL scheme ("maps:",
- * "nowplaying:", "music:", "phone:", or "") to /run/iap2bt/cpaac.requi. Queued up to 15 s if
- * the wireless CarPlay session is still connecting, unless the driver opens another screen meanwhile. */
+typedef int32_t (*SendHidFn)(void *, uint32_t, const void *, size_t);
+/* Send a real HID Consumer AC Home (0x0223, bit 4 = 0x10) press + release tap on the registered
+ * wireless CarPlay button HID device. Returns 1 if sent, 0 if no wireless session is ready, or
+ * -1 if the HID AC Home path is unavailable (caller should fall back to RequestUI("")). */
+static int send_hid_home_tap(void *priv, int32_t *rc_press, int32_t *rc_rel)
+{
+	static SendHidFn send_hid;
+	if (!send_hid) send_hid = (SendHidFn)next("AirPlayReceiverSessionSendHIDReport");
+	if (!send_hid || !__atomic_load_n(&g_hid_btn_ready, __ATOMIC_ACQUIRE)) return -1;
+	uint32_t dev_id = __atomic_load_n(&g_hid_btn_id, __ATOMIC_ACQUIRE);
+	uint8_t press = 0x10;
+	uint8_t rel = 0x00;
+	int sent = 0;
+
+	pthread_mutex_lock(&g_sess_mu);
+	void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
+	if (g_session != NULL && sess == g_session && session_is_wireless(sess)) {
+		*rc_press = send_hid(sess, dev_id, &press, 1);
+		sent = 1;
+	}
+	pthread_mutex_unlock(&g_sess_mu);
+	if (!sent) return 0;
+
+	usleep(45000);
+
+	pthread_mutex_lock(&g_sess_mu);
+	sess = *(void * const *)((const unsigned char *)priv + 0x240);
+	if (g_session != NULL && sess == g_session && session_is_wireless(sess)) {
+		*rc_rel = send_hid(sess, dev_id, &rel, 1);
+	}
+	pthread_mutex_unlock(&g_sess_mu);
+	return 1;
+}
+
+/* External CarPlay RequestUI / HID Home trigger (Issue #81): IONIQ Tools writes a URL scheme
+ * ("maps:", "nowplaying:", "music:", "phone:", "home", or "") to /run/iap2bt/cpaac.requi. Queued
+ * up to 15 s if the wireless CarPlay session is still connecting, unless the driver opens another
+ * screen meanwhile. For "" or "home", sends a real HID Consumer AC Home (0x0223) tap so iOS
+ * returns to CarPlay Home/Dashboard and toggles Dashboard <-> App Grid when already in CarPlay. */
 static int poll_requi(double now)
 {
 	int fd = open(REQUI_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -3306,6 +3394,32 @@ static int poll_requi(double now)
 	if (!priv) return 1;
 	if (*(const int32_t *)((const unsigned char *)priv + 0x1e8) > 0) return 1;
 	int32_t cur = *(const int32_t *)((const unsigned char *)priv + 0x1f0);
+	int is_home = (g_requi.url[0] == '\0' || strcmp(g_requi.url, "home") == 0);
+	if (is_home) {
+		int32_t rc = 0, ru = -1, hp = -1, hr = -1;
+		if (cur == 1) {
+			int h = send_hid_home_tap(priv, &hp, &hr);
+			if (h == 0) return 1;	/* session still connecting */
+			if (h > 0) {
+				g_requi.pending = 0;
+				L("requi: HID AC Home tap (cur=1 dev=%u press=%d rel=%d)",
+				  (unsigned)__atomic_load_n(&g_hid_btn_id, __ATOMIC_ACQUIRE), (int)hp, (int)hr);
+				return 0;
+			}
+			/* HID unavailable: fall back to RequestUI("") */
+			if (!want_ask_url(priv, 0, "", &rc, &ru)) return 1;
+			g_requi.pending = 0;
+			L("requi: CarPlayAppFrameworkRequestUI('') fallback (untake=0 rc=%d ru=%d)", (int)rc, (int)ru);
+			return 0;
+		}
+		if (!want_ask_url(priv, 1, "", &rc, &ru)) return 1;
+		usleep(100000);
+		int h = send_hid_home_tap(priv, &hp, &hr);
+		g_requi.pending = 0;
+		L("requi: CarPlay Home (untake=1 rc=%d ru=%d hid=%d press=%d rel=%d)",
+		  (int)rc, (int)ru, h, (int)hp, (int)hr);
+		return 0;
+	}
 	int32_t rc = 0, ru = -1;
 	if (!want_ask_url(priv, cur != 1, g_requi.url, &rc, &ru)) return 1;
 	g_requi.pending = 0;

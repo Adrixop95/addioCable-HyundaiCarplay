@@ -53,6 +53,8 @@ static void L(const char *f, ...) { va_list a; va_start(a, f); vsnprintf(last, s
 static pthread_mutex_t g_sess_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *g_cp_priv, *g_session;
 static unsigned g_session_no;
+static uint32_t g_hid_btn_id;
+static int g_hid_btn_ready;
 static int wireless = 1, off;
 static int disabled(void) { return off; }
 #define ERR_PARAM -1
