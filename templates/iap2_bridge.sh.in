@@ -316,8 +316,12 @@ VBTD_260128_NPATCH=$VBTD_NPATCH
 VBTD_260128_P0_OFF=$VBTD_P0_OFF; VBTD_260128_P0_LEN=$VBTD_P0_LEN; VBTD_260128_P0_HEX=$VBTD_P0_HEX
 VBTD_260128_P1_OFF=$VBTD_P1_OFF; VBTD_260128_P1_LEN=$VBTD_P1_LEN; VBTD_260128_P1_HEX=$VBTD_P1_HEX
 VBTD_260128_P2_OFF=$VBTD_P2_OFF; VBTD_260128_P2_LEN=$VBTD_P2_LEN; VBTD_260128_P2_HEX=$VBTD_P2_HEX
+VBTD_260319_STOCK_SHA=e3347501b573d90e533ee915268d9cbe0a00931d8063d082e427c2af3061a387
+VBTD_260319_PATCHED_SHA=ce8b9a52654dcf3736c98fcb6a69903e0dfc7545b9210fe6fc5f6c9a2e9afd7c
+VBTD63_260319_STOCK_SHA=056b3f1474d528c664dc433934112fd3113526801c1ac9f132ee82ef0565eff9
 VBTD63_260820_STOCK_SHA=8de06ef7039c7d48c824419df20448e328525ef50f3ecd34b3bd348cbd5ae75b
 VBTD_FW_BUILD=260128
+VBTD_EXPECT_PATCHED_SHA=""
 select_vbtd_profile(){
   # Resolve the stock daemon path once and cache it in VBTD_STOCK_PATH: after patch_vbtd installs
   # the patched real file at /tmp/vbtd the OEM symlink is gone, so a later call in the same process
@@ -342,6 +346,7 @@ select_vbtd_profile(){
     esac
   fi
   VBTD_STOCK_PATH=$_st
+  VBTD_EXPECT_PATCHED_SHA=""
   _ss=$(sha "$_st")
   if [ -n "${VBTD_260820_STOCK_SHA:-}" ] && [ "$_ss" = "$VBTD_260820_STOCK_SHA" ]; then
     VBTD_FW_BUILD=260820
@@ -368,6 +373,20 @@ select_vbtd_profile(){
       eval "VBTD_P${_pi}_HEX=\$VBTD_VBTD63_P${_pi}_HEX"
       _pi=$((_pi+1))
     done
+  elif [ "$_ss" = "$VBTD_260319_STOCK_SHA" ]; then
+    # Gen5W_L 260319 rootfs (e.g. Kia Sportage NQ5), vbtd-51: patched on-unit by `iap2bt patch-vbtd`
+    # and verified against the pinned 260319 patched SHA-256.
+    VBTD_FW_BUILD=260319
+    VBTD_STOCK_SHA=$VBTD_260319_STOCK_SHA
+    VBTD_PATCHED_SHA=$VBTD_260319_PATCHED_SHA
+    VBTD_EXPECT_PATCHED_SHA=$VBTD_260319_PATCHED_SHA
+    VBTD_NPATCH=0
+  elif [ "$_ss" = "$VBTD63_260319_STOCK_SHA" ]; then
+    # Gen5W_L 260319 rootfs, vbtd-63 active Bluetooth daemon: patched on-unit by `iap2bt patch-vbtd`.
+    VBTD_FW_BUILD=260319-63
+    VBTD_STOCK_SHA=$VBTD63_260319_STOCK_SHA
+    VBTD_PATCHED_SHA=$(cat "$B/vbtd-51.patched.sha" "$OM/iap2/vbtd63-patched.sha" 2>/dev/null | head -n 1)
+    VBTD_NPATCH=0
   elif [ "$_ss" = "$VBTD63_260820_STOCK_SHA" ]; then
     # EV6 260820 rootfs, vbtd-63 active Bluetooth daemon: patched on-unit by `iap2bt patch-vbtd`
     # (self-verifying ELF64 .dynsym + instruction-anchor patcher).
@@ -448,11 +467,17 @@ patch_vbtd(){
         L "dynamic patched vbtd sha mismatch ($s vs $_psha) - ABORT"
         return 1
       }
+      if [ -n "${VBTD_EXPECT_PATCHED_SHA:-}" ] && [ "$s" != "$VBTD_EXPECT_PATCHED_SHA" ]; then
+        L "dynamic patched vbtd sha mismatch ($s vs expected $VBTD_EXPECT_PATCHED_SHA) - ABORT"
+        return 1
+      fi
       VBTD_PATCHED_SHA=$_psha
       printf '%s\n' "$_psha" > "$B/vbtd-51.patched.sha" 2>/dev/null || true
-      if [ "$(cat "$OM/iap2/vbtd63-patched.sha" 2>/dev/null)" != "$_psha" ]; then
-        printf '%s\n' "$_psha" > "$OM/iap2/vbtd63-patched.sha" 2>/dev/null || true
-      fi
+      case "$VBTD_FW_BUILD" in *-63)
+        if [ "$(cat "$OM/iap2/vbtd63-patched.sha" 2>/dev/null)" != "$_psha" ]; then
+          printf '%s\n' "$_psha" > "$OM/iap2/vbtd63-patched.sha" 2>/dev/null || true
+        fi ;;
+      esac
     fi
   elif [ "$(sha "$B/vbtd-51.patched")" != "$VBTD_PATCHED_SHA" ]; then
     how=built
@@ -2070,12 +2095,13 @@ audio_down(){   # back to stock (only restarts AppProjection if the shim was bou
   unbind_fw; p=$(restart_ap)
   L "media audio fix removed: AppProjection restarted as stock (pid ${p:-NONE - it should relaunch; a reboot restores it})"
 }
-# Known ABI-identical stock libCarPlayAppFramework.so hashes (260128 and 260820; .text/.rodata/.data/.dynsym are 100% byte-identical).
+# Known ABI-identical stock libCarPlayAppFramework.so hashes (260128, 260319 and 260820).
 cpaac_fw_known(){
   [ -n "${1:-}" ] && [ -n "${CPAAC_FW_SHA:-}" ] || return 1
   [ "$1" = "$CPAAC_FW_SHA" ] && return 0
   case "$1" in
     e3603e6b0744cf07724cc5cc79ea01ea3d9207d7eaf37c544c7ce26536ecd7a2|\
+    a19b62aea8cb6ca08a4dfd344856676e04910028713391492e4b5d0c3e4e513f|\
     ac95ce65edf575d278f8d89ba4b7d054da28b623d83ccc6c745d489288fd1793)
       return 0 ;;
   esac
@@ -2306,7 +2332,7 @@ hudshim_wanted(){
 hudshim_dlt_ok(){
   case "${1:-}" in
     '') return 1 ;;
-    "${HUDSHIM_DLT_SHA:-}"|"${HUDSHIM_DLT_260820_SHA:-}"|f40763fb5019fe36bc2f42dc3c706e690776ee0fcb199d7bb012943986f02325|476a413decce0430a6a81e53ec4c375ee34532d6ccbfdcb60e59aebedf4ba144) return 0 ;;
+    "${HUDSHIM_DLT_SHA:-}"|"${HUDSHIM_DLT_260820_SHA:-}"|f40763fb5019fe36bc2f42dc3c706e690776ee0fcb199d7bb012943986f02325|c761a3fdfb256554e39ae0e24d3374275d89747f6d17940dc7ad7a62c99d14da|476a413decce0430a6a81e53ec4c375ee34532d6ccbfdcb60e59aebedf4ba144) return 0 ;;
   esac
   return 1
 }

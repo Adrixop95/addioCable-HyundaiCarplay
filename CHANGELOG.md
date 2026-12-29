@@ -2,9 +2,10 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
-## Unreleased
+## v1.2.104-beta1 (2026-12-29)
 
-- Pressing CarPlay or ★ while the iPhone is still connecting no longer breaks that connection off: `/connect` leaves a Bluetooth session that is under way, and a Wi-Fi session of less than 20 s, alone.
+- Adds Gen5W_L `260319` firmware support (experimental, road-test pending on Kia Sportage `NQ5`, `#180`): registers `260319` stock and patched `vbtd-51` hashes, `vbtd-63` dynamic ELF verification, `libCarPlayAppFramework.so`, and `libdlt.so.2.17.0` across `preflight.sh`, `iap2_bridge.sh`, and `iap2bt patch-vbtd`.
+- Pressing CarPlay or Star while the iPhone is still connecting no longer breaks that connection off: `/connect` leaves a Bluetooth session that is under way, and a Wi-Fi session of less than 20 s, alone.
 - `/switch-next` after a late answer: a caller that was told `BUSY` gets no switch later on. With one paired phone it no longer breaks off running Wireless Android Auto.
 - Radio in CarPlay Ultra: the media volume comes back when Ultra is switched off during a pause, when pause and play follow each other quickly, and when the car's AudioManager was away at the moment of the pause.
 - Media sound: a decoder that does not start is tried again every 2 s (at most 10 times) instead of leaving the whole stream silent.
