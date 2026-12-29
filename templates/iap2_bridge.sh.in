@@ -858,6 +858,14 @@ wl_native_bin(){
   command -v wl >/dev/null 2>&1 && { command -v wl; return 0; }
   return 1
 }
+# Reset Broadcom bcmdhd scansuppress when tearing down the SoftAP or returning wlan0 to client Wi-Fi
+# (without clearing scansuppress 1, subsequent `iw dev wlan0 scan` fails with BCME_EPERM / -EAGAIN).
+wl_scansuppress_reset(){
+  [ ! -d "$USB_WIFI" ] || return 0
+  _wlc=$(wl_native_bin || true)
+  [ -n "$_wlc" ] || return 0
+  "$_wlc" -i wlan0 scansuppress 0 >/dev/null 2>&1 || true
+}
 # wl_ap_report: log what the chip runs with after apply_wl_ap_pre (in the same shell)
 wl_ap_report(){
   [ ! -d "$USB_WIFI" ] || return 0
@@ -1679,6 +1687,7 @@ ap_down(){
   if [ -d "$USB_WIFI" ]; then
     for p in $(ap_pids); do kill "$p" 2>/dev/null; done
   fi
+  wl_scansuppress_reset
   # the AP stays (it is the owner's access path); supplicantmanager may run again
   [ -d "$USB_WIFI" ] || systemctl unmask --runtime supplicantmanager.service supplicantmanager.path >/dev/null 2>&1
   ap_fw_down
@@ -3271,6 +3280,8 @@ reload-ap)
       fi
       [ ! -d "$USB_WIFI" ] || start_ap_keeper
     fi
+  else
+    wl_scansuppress_reset
   fi
   exit 0
   ;;

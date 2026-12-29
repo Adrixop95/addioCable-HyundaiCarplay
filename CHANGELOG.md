@@ -2,6 +2,11 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## Unreleased
+
+- CarPlay opens immediately (~2 s instead of ~13 s) when the phone connects before Home finishes loading: ends leftover pre-session screen borrows from the start screen with `ChangeModes(Screen=Take)` before `RequestUI`, without touching audio or active cameras/pop-ups (`#196`).
+- Broadcom `bcmdhd` Wi-Fi teardown (`ap_down` / `off` / `uninstall`, and failed `reload-ap`) now resets `wl -i wlan0 scansuppress 0` so client Wi-Fi scanning (`iw dev wlan0 scan`) works again after stopping the SoftAP (while keeping `scansuppress 1` active whenever the SoftAP is running; `ioniqApp#138`).
+
 ## v1.2.104 (2026-12-29)
 
 - Fixes right-hand-drive (RHD) cold-boot dock side in Wireless CarPlay (`#194`): persists confirmed RHD state to `/rw_data/om/iap2/rhd.cache` (written once on change, zero ongoing flash wear) so `/info["rightHandDrive"]` stays `true` even when wireless CarPlay connects before `AppProjection` receives `GW_HU_PE_01` CAN / DB RHD status, triggers a one-shot reconnect on first-ever RHD `0 -> 1` discovery, and adds optional `rhd.conf` (`rhd-right` / `rhd-left` / `rhd-auto` USB markers).

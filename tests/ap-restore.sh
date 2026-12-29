@@ -136,4 +136,32 @@ grep -q 'reload-ap' "$SRC" || fail "reload-ap missing from skip-marker list"
 	[ "$(tr '\n' ' ' < "$TMP/rel_calls")" = "kp:apkeeper ap_up bn start_keeper " ] || { echo "FAIL: reload-ap USB calls: $(cat "$TMP/rel_calls")"; exit 1; }
 	rmdir "$USB_WIFI"
 ) || exit 1
+
+# --- wl_scansuppress_reset / ap_down: clears scansuppress on Broadcom teardown, skips on USB Wi-Fi ---
+awk 'index($0, "wl_scansuppress_reset(){") == 1 || index($0, "ap_down(){") == 1 { on = 1 } on { print } on && /^}/ { on = 0 }' "$SRC" > "$TMP/apdown.sh"
+[ -s "$TMP/apdown.sh" ] || fail "no wl_scansuppress_reset/ap_down in $SRC"
+grep -q 'wl_scansuppress_reset' "$TMP/apdown.sh" || fail "ap_down does not call wl_scansuppress_reset"
+(
+	set +e
+	. "$TMP/apdown.sh"
+	kill_pidfile() { :; }
+	ap_pids() { echo ""; }
+	ap_fw_down() { :; }
+	systemctl() { :; }
+	# 1. Internal Broadcom: ap_down resets scansuppress to 0
+	wl_native_bin() { echo "$TMP/fake_wl"; }
+	WL_LOG=$TMP/wl.apdown; : > "$WL_LOG"; export WL_LOG
+	rm -rf "$USB_WIFI"
+	ap_down
+	grep -qx -- '-i wlan0 scansuppress 0' "$WL_LOG" || { echo "FAIL: ap_down did not reset scansuppress 0: $(cat "$WL_LOG")"; exit 1; }
+	# 2. USB Wi-Fi: ap_down must not call Broadcom wl
+	mkdir -p "$USB_WIFI"
+	: > "$WL_LOG"
+	ap_down
+	[ ! -s "$WL_LOG" ] || { echo "FAIL: ap_down called wl on USB Wi-Fi: $(cat "$WL_LOG")"; exit 1; }
+	rmdir "$USB_WIFI"
+	# 3. Missing wl binary: ap_down still succeeds cleanly
+	wl_native_bin() { return 1; }
+	ap_down || { echo "FAIL: ap_down failed when wl binary missing"; exit 1; }
+) || exit 1
 echo "ap-restore.sh: OK"
