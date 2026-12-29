@@ -49,7 +49,7 @@ dhcp_listening() { [ -e "$R/dhcpd.pid" ]; }
 dhcp_up() { dhcp_listening || { echo "dhcpd on $(cat "$TMP/net/wlan0/ifindex")" >> "$TMP/calls"; echo 1 > "$R/dhcpd.pid"; }; }
 stop_bridge() { echo "stop iap2bt" >> "$TMP/calls"; }; start_iap2bt() { echo "start iap2bt" >> "$TMP/calls"; }
 ap_ready_set() { echo ready >> "$TMP/calls"; : > "$R/ap.ready"; }
-band_24_wanted() { return 1; }; proj_streaming() { return 1; }; bootrun_running() { return 1; }
+band_24_wanted() { return 1; }; proj_streaming() { return 1; }; ll6_ready() { :; }; bootrun_running() { return 1; }
 for f in capture_ap_recipe usb_mounts sta_pids pidof ip ap_finish cap_log ultra_repair_hint evict_oem_wifi ap_fw_up ensure_ll6 write_aa_env chanim_apply radio_report; do eval "$f() { :; }"; done
 kill() { :; }
 dmesg() { cat "$TMP/dmesg"; }

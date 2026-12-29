@@ -5132,7 +5132,8 @@ typedef struct {
 	uint8_t asc[64];
 	size_t asc_len;
 	void *pipe, *srcpad, *sink;
-	int broken;		/* pipeline could not be built: output silence */
+	int broken;		/* how often the pipeline could not be built: silence until the next try */
+	double retry_ms;	/* when that is */
 	pthread_mutex_t pipe_mu;/* strict lock order: pipe_mu -> mu */
 	pthread_mutex_t mu;
 	uint8_t *pcm;		/* decoded, not yet handed out */
@@ -5218,10 +5219,14 @@ static void pipe_down(Conv *c)
 	c->pipe = c->srcpad = c->sink = NULL;
 }
 
+#define PIPE_TRIES 10		/* each may take 0.1 s, so not for ever */
+#define PIPE_RETRY_MS 2000.0
+
 static int pipe_up(Conv *c)
 {
 	if (c->pipe) return 1;
-	if (c->broken || !gst_load()) { c->broken = 1; return 0; }
+	if (c->broken && (c->broken >= PIPE_TRIES || mono_ms() < c->retry_ms)) return 0;
+	if (!gst_load()) goto fail_early;
 	char hex[2 * sizeof c->asc + 1], desc[640];
 	for (size_t i = 0; i < c->asc_len; i++) snprintf(hex + 2 * i, 3, "%02x", c->asc[i]);
 	hex[2 * c->asc_len] = 0;
@@ -5271,6 +5276,7 @@ static int pipe_up(Conv *c)
 	G.segment_free(seg);
 	G.object_unref(sinkpad);
 	G.object_unref(dec);
+	c->broken = 0;
 	L("decoder up: %s -> S16LE %u Hz x%u (set_state %d)", cs, c->dst.rate, c->dst.channels, sr);
 	return 1;
 fail:
@@ -5279,8 +5285,10 @@ fail:
 	if (sinkpad) G.object_unref(sinkpad);
 	if (dec) G.object_unref(dec);
 	pipe_down(c);
-	c->broken = 1;
-	L("decoder unavailable - this stream plays silence");
+fail_early:
+	c->broken++;
+	c->retry_ms = mono_ms() + PIPE_RETRY_MS;
+	L("decoder unavailable - this stream plays silence%s", c->broken < PIPE_TRIES ? ", next try in 2 s" : "");
 	return 0;
 }
 
