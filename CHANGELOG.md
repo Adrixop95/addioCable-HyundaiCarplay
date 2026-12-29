@@ -2,6 +2,11 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.99 (2026-12-29)
+
+- Adds `GET /switch-next` to `iap2bt` (`127.0.0.1:7099`) for one-press cycling across paired wireless CarPlay and Android Auto phones (`ioniqApp#121`), returning an immediate status reply (`OK`, `ONLY_ONE`, `NO_PHONE`) before Bluetooth and projection handoff and advancing immediately across out-of-range phones on consecutive presses.
+- Bundles `IONIQ Tools v2.8.66`: fixes HUD Auto-Brightness (`Day / Night`) resetting HUD height and rotation to the minimum position on startup on EV6, IONIQ 6, IONIQ 5, and Kona by preserving the `AppSetup` no-change sentinels in the `+120 ms` CAN release frame (`ioniqApp#119`), and adds a **Switch Phone** (`carplay_next`) physical button action across all 6 remappable buttons in all 9 languages (`ioniqApp#121`).
+
 ## v1.2.98 (2026-12-28)
 
 - Bundles `IONIQ Tools v2.8.65` (`ioniqApp#118`): fixes a battery preconditioning regression on Hyundai E-GMP models (IONIQ 5, IONIQ 6) introduced in `v2.8.56` where `is_inster()` matched the shared Gen5W_L Bluetooth hardware code `SWN05LGH` in `VBTConfig.json` and sent Inster `0x558 + 0x227` frames instead of E-GMP `0x4ED + 0x0C7` frames.

@@ -36,7 +36,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use zbus::Connection;
 
 use iap2_link::LinkConfig;
@@ -850,6 +850,89 @@ fn is_connect_auto_req(req: &str) -> bool {
     path == "/connect" || path.starts_with("/connect?")
 }
 
+fn is_switch_next_req(req: &str) -> bool {
+    let Some(line) = req.lines().next() else {
+        return false;
+    };
+    let Some(path) = line.split_whitespace().nth(1) else {
+        return false;
+    };
+    path == "/switch-next" || path.starts_with("/switch-next?")
+}
+
+struct SwitchReq {
+    target: String,
+    reply: Option<oneshot::Sender<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PairedPhone {
+    mac: String,
+    name: String,
+    connected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NextPhoneOutcome {
+    NoPhone,
+    OnlyOneActive { mac: String, name: String },
+    SwitchTo { idx: usize, mac: String, name: String },
+}
+
+fn sanitize_phone_name(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\t' | '\r' | '\n' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn select_next_phone(
+    phones: &[PairedPhone],
+    active_bt_mac: Option<&str>,
+    session_active: bool,
+) -> NextPhoneOutcome {
+    if phones.is_empty() {
+        return NextPhoneOutcome::NoPhone;
+    }
+    if phones.len() == 1 {
+        let p = &phones[0];
+        let name = sanitize_phone_name(&p.name);
+        if session_active && active_bt_mac.is_none_or(|m| mac_eq(m, &p.mac)) {
+            return NextPhoneOutcome::OnlyOneActive {
+                mac: p.mac.clone(),
+                name,
+            };
+        }
+        return NextPhoneOutcome::SwitchTo {
+            idx: 0,
+            mac: p.mac.clone(),
+            name,
+        };
+    }
+    let cur = active_bt_mac
+        .and_then(|m| phones.iter().position(|p| mac_eq(m, &p.mac)))
+        .or_else(|| phones.iter().position(|p| p.connected));
+    let next_idx = cur.map_or(0, |i| (i + 1) % phones.len());
+    let next = &phones[next_idx];
+    NextPhoneOutcome::SwitchTo {
+        idx: next_idx,
+        mac: next.mac.clone(),
+        name: sanitize_phone_name(&next.name),
+    }
+}
+
+fn format_switch_next_reply(outcome: &NextPhoneOutcome) -> String {
+    match outcome {
+        NextPhoneOutcome::NoPhone => "NO_PHONE\n".to_string(),
+        NextPhoneOutcome::OnlyOneActive { mac, name } => format!("ONLY_ONE\t{mac}\t{name}\n"),
+        NextPhoneOutcome::SwitchTo { mac, name, .. } => format!("OK\t{mac}\t{name}\n"),
+    }
+}
+
 fn parse_proto_addr(req: &str) -> Option<String> {
     parse_http_query_addr(req, "/proto?").and_then(|a| aa::extract_mac(&a))
 }
@@ -867,11 +950,11 @@ fn mac_eq(a: &str, b: &str) -> bool {
     }
 }
 
-/// Loopback HTTP trigger (`127.0.0.1:7099/switch?addr=<MAC>` and `/proto?addr=<MAC>`) called by
-/// BluetoothHMI's QML projection button so the driver sees the right per-device CarPlay / AA icon
-/// and can switch wireless projection between paired phones from the head unit.
+/// Loopback HTTP trigger (`127.0.0.1:7099/switch?addr=<MAC>`, `/switch-next`, `/connect`, and
+/// `/proto?addr=<MAC>`) called by BluetoothHMI's QML projection button and IONIQ Tools custom
+/// button actions so the driver can switch wireless projection between paired phones.
 fn spawn_switch_server(
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<SwitchReq>,
     proto_map: Arc<std::sync::RwLock<HashMap<String, aa::SppProto>>>,
 ) {
     tokio::spawn(async move {
@@ -898,7 +981,7 @@ fn spawn_switch_server(
                         );
                     }
                 }
-                log!("switch: listening on 127.0.0.1:7099 for BluetoothHMI projection switcher + /proto");
+                log!("switch: listening on 127.0.0.1:7099 for BluetoothHMI projection switcher + /switch-next + /proto");
                 l
             }
             Err(e) => {
@@ -917,20 +1000,42 @@ fn spawn_switch_server(
                     _ => return,
                 };
                 let req = String::from_utf8_lossy(&buf[..n]);
-                let body = if let Some(addr) = parse_switch_addr(&req) {
-                    let _ = tx.try_send(addr);
-                    "OK"
-                } else if is_connect_auto_req(&req) {
-                    if tx.try_send("AUTO".to_string()).is_ok() {
-                        "CONNECTING"
+                let body: String = if let Some(addr) = parse_switch_addr(&req) {
+                    let _ = tx.try_send(SwitchReq { target: addr, reply: None });
+                    "OK".to_string()
+                } else if is_switch_next_req(&req) {
+                    let (rtx, rrx) = oneshot::channel();
+                    if tx
+                        .try_send(SwitchReq {
+                            target: "NEXT".to_string(),
+                            reply: Some(rtx),
+                        })
+                        .is_ok()
+                    {
+                        match tokio::time::timeout(Duration::from_secs(2), rrx).await {
+                            Ok(Ok(reply)) => reply,
+                            _ => "BUSY\n".to_string(),
+                        }
                     } else {
-                        "BUSY"
+                        "BUSY\n".to_string()
+                    }
+                } else if is_connect_auto_req(&req) {
+                    if tx
+                        .try_send(SwitchReq {
+                            target: "AUTO".to_string(),
+                            reply: None,
+                        })
+                        .is_ok()
+                    {
+                        "CONNECTING".to_string()
+                    } else {
+                        "BUSY".to_string()
                     }
                 } else if let Some(mac) = parse_proto_addr(&req) {
                     let p = proto_map.read().ok().and_then(|g| g.get(&mac).copied());
-                    aa::proto_tag(p)
+                    aa::proto_tag(p).to_string()
                 } else {
-                    "NO"
+                    "NO".to_string()
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2285,7 +2390,7 @@ async fn fill_receiver(cp: &mut CpConfig, ports: &[u32], iface: &str, shim: &str
 async fn run(mut c: conf::Conf) {
     state("start");
     let mut phone_cache = aa::PhoneCache::load(&c.phone_cache_file);
-    let (switch_tx, mut switch_rx) = mpsc::channel::<String>(8);
+    let (switch_tx, mut switch_rx) = mpsc::channel::<SwitchReq>(8);
     spawn_switch_server(switch_tx, phone_cache.shared_map());
     let (aa_nav_tx, mut aa_nav_rx) = mpsc::unbounded_channel::<String>();
     if c.mode.has_aa() {
@@ -3687,7 +3792,9 @@ async fn run(mut c: conf::Conf) {
                     }
                 }
             }
-            Some(target_addr) = switch_rx.recv() => {
+            Some(switch_req) = switch_rx.recv() => {
+                let target_addr = switch_req.target;
+                let mut switch_reply = switch_req.reply;
                 aa_same_peer_verify = None;
                 aa_verify_probed_ms = 0;
                 log!("switch: UI requested wireless projection on {target_addr}");
@@ -3698,7 +3805,73 @@ async fn run(mut c: conf::Conf) {
                         .filter(|o| o.has("ConnectSPP"))
                         .collect();
                     let mut matched = None;
-                    if target_addr == "AUTO" {
+                    if target_addr == "NEXT" {
+                        let mut candidates: Vec<(vbtd::Obj, PairedPhone)> = Vec::with_capacity(all_devs.len());
+                        for d in &all_devs {
+                            let attr_addr = if d.has("getAddressAttribute") {
+                                vbtd::attr(&conn, d, "getAddressAttribute").await
+                            } else {
+                                None
+                            };
+                            let mac = attr_addr
+                                .as_deref()
+                                .and_then(aa::extract_mac)
+                                .or_else(|| aa::extract_mac(&d.path))
+                                .unwrap_or_default();
+                            if mac.is_empty() {
+                                continue;
+                            }
+                            let name = if d.has("getNameAttribute") {
+                                vbtd::attr(&conn, d, "getNameAttribute").await
+                            } else {
+                                None
+                            }
+                            .map(|s| sanitize_phone_name(&s))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| mac.clone());
+                            let connected = d.has("getConnectedAttribute")
+                                && vbtd::attr_bool(&conn, d, "getConnectedAttribute").await
+                                    == Some(true);
+                            candidates.push((
+                                d.clone(),
+                                PairedPhone {
+                                    mac,
+                                    name,
+                                    connected,
+                                },
+                            ));
+                        }
+                        candidates.sort_by(|a, b| a.1.mac.cmp(&b.1.mac).then_with(|| a.0.path.cmp(&b.0.path)));
+                        let phones: Vec<PairedPhone> = candidates.iter().map(|(_, p)| p.clone()).collect();
+                        let sess_active = tun.is_some() || session.is_some() || aa_sess.is_some();
+                        let outcome = select_next_phone(&phones, active_bt_mac.as_deref(), sess_active);
+                        let reply_text = format_switch_next_reply(&outcome);
+                        match outcome {
+                            NextPhoneOutcome::NoPhone => {
+                                log!("switch: /switch-next found 0 paired devices");
+                                if let Some(tx) = switch_reply.take() {
+                                    let _ = tx.send(reply_text);
+                                }
+                            }
+                            NextPhoneOutcome::OnlyOneActive { mac, name } => {
+                                log!("switch: /switch-next only 1 paired device ({mac} '{name}') and already active");
+                                if let Some(tx) = switch_reply.take() {
+                                    let _ = tx.send(reply_text);
+                                }
+                            }
+                            NextPhoneOutcome::SwitchTo { idx, mac, name } => {
+                                let d = candidates[idx].0.clone();
+                                log!("switch: /switch-next selected [{}/{}] {mac} '{name}'", idx + 1, candidates.len());
+                                bt_watch.cancel_pending();
+                                bt_watch.set_preferred(d.path.clone(), Instant::now());
+                                active_bt_mac = Some(mac.clone());
+                                if let Some(tx) = switch_reply.take() {
+                                    let _ = tx.send(reply_text);
+                                }
+                                matched = Some((d, mac));
+                            }
+                        }
+                    } else if target_addr == "AUTO" {
                         let prefer_mac = active_bt_mac
                             .clone()
                             .or_else(|| phone_cache.most_recent_mac());
@@ -3864,11 +4037,14 @@ async fn run(mut c: conf::Conf) {
                             )
                             .await;
                         }
-                    } else {
+                    } else if target_addr != "NEXT" {
                         log!("switch: no paired vbtd device matched {target_addr}");
                     }
                 } else {
                     log!("switch: vbtd not running");
+                    if let Some(tx) = switch_reply.take() {
+                        let _ = tx.send("NO_PHONE\n".to_string());
+                    }
                 }
             }
             _ = hud_tick.tick() => {
@@ -6451,5 +6627,146 @@ mod tests {
         assert_eq!(super::next_active_mac(a.clone(), b.clone(), true), b);
         assert_eq!(super::next_active_mac(a.clone(), None, false), None);
         assert_eq!(super::next_active_mac(None, b.clone(), false), b);
+    }
+
+    #[test]
+    fn switch_next_phone_selection_and_http_format() {
+        use super::{
+            NextPhoneOutcome, PairedPhone, format_switch_next_reply, is_switch_next_req,
+            sanitize_phone_name, select_next_phone,
+        };
+
+        assert!(is_switch_next_req("GET /switch-next HTTP/1.1\r\nHost: 127.0.0.1:7099\r\n\r\n"));
+        assert!(is_switch_next_req("GET /switch-next?src=star HTTP/1.1\r\n"));
+        assert!(!is_switch_next_req("GET /switch?addr=AA:BB:CC:DD:EE:FF HTTP/1.1\r\n"));
+        assert!(!is_switch_next_req("GET /connect HTTP/1.1\r\n"));
+
+        assert_eq!(sanitize_phone_name(" Alice's\tiPhone\r\n "), "Alice's iPhone");
+
+        let a = PairedPhone {
+            mac: "11:22:33:44:55:AA".to_string(),
+            name: "Alice\tPhone".to_string(),
+            connected: false,
+        };
+        let b = PairedPhone {
+            mac: "11:22:33:44:55:BB".to_string(),
+            name: "Bob\nPhone".to_string(),
+            connected: false,
+        };
+        let c = PairedPhone {
+            mac: "11:22:33:44:55:CC".to_string(),
+            name: "Carol Phone".to_string(),
+            connected: false,
+        };
+
+        // 0 paired phones -> NO_PHONE
+        let out = select_next_phone(&[], None, false);
+        assert_eq!(out, NextPhoneOutcome::NoPhone);
+        assert_eq!(format_switch_next_reply(&out), "NO_PHONE\n");
+
+        // 1 paired phone already active -> ONLY_ONE (do not tear down live session)
+        let out = select_next_phone(&[a.clone()], Some(&a.mac), true);
+        assert_eq!(
+            out,
+            NextPhoneOutcome::OnlyOneActive {
+                mac: a.mac.clone(),
+                name: "Alice Phone".to_string(),
+            }
+        );
+        assert_eq!(format_switch_next_reply(&out), "ONLY_ONE\t11:22:33:44:55:AA\tAlice Phone\n");
+
+        // 1 paired phone disconnected -> OK (dial it)
+        let out = select_next_phone(&[a.clone()], Some(&a.mac), false);
+        assert_eq!(
+            out,
+            NextPhoneOutcome::SwitchTo {
+                idx: 0,
+                mac: a.mac.clone(),
+                name: "Alice Phone".to_string(),
+            }
+        );
+        assert_eq!(format_switch_next_reply(&out), "OK\t11:22:33:44:55:AA\tAlice Phone\n");
+
+        // 2 phones toggling A <-> B
+        let two = vec![a.clone(), b.clone()];
+        let out1 = select_next_phone(&two, Some(&a.mac), true);
+        assert_eq!(
+            out1,
+            NextPhoneOutcome::SwitchTo {
+                idx: 1,
+                mac: b.mac.clone(),
+                name: "Bob Phone".to_string(),
+            }
+        );
+        let out2 = select_next_phone(&two, Some(&b.mac), true);
+        assert_eq!(
+            out2,
+            NextPhoneOutcome::SwitchTo {
+                idx: 0,
+                mac: a.mac.clone(),
+                name: "Alice Phone".to_string(),
+            }
+        );
+
+        // 3 phones cycling A -> B -> C -> A (including consecutive presses while B is out of range)
+        let three = vec![
+            PairedPhone { connected: true, ..a.clone() },
+            b.clone(),
+            c.clone(),
+        ];
+        // Press 1 from A -> selects B (active_bt_mac immediately becomes B)
+        let p1 = select_next_phone(&three, Some(&a.mac), true);
+        assert_eq!(
+            p1,
+            NextPhoneOutcome::SwitchTo {
+                idx: 1,
+                mac: b.mac.clone(),
+                name: "Bob Phone".to_string(),
+            }
+        );
+        // Press 2 while B is absent and A still shows connected=true -> advances to C
+        let p2 = select_next_phone(&three, Some(&b.mac), false);
+        assert_eq!(
+            p2,
+            NextPhoneOutcome::SwitchTo {
+                idx: 2,
+                mac: c.mac.clone(),
+                name: "Carol Phone".to_string(),
+            }
+        );
+        // Press 3 from C -> wraps to A
+        let p3 = select_next_phone(&three, Some(&c.mac), true);
+        assert_eq!(
+            p3,
+            NextPhoneOutcome::SwitchTo {
+                idx: 0,
+                mac: a.mac.clone(),
+                name: "Alice Phone".to_string(),
+            }
+        );
+
+        // Unknown active_bt_mac with none connected -> starts at index 0
+        let three_idle = vec![a.clone(), b.clone(), c.clone()];
+        let unk = select_next_phone(&three_idle, Some("99:88:77:66:55:44"), false);
+        assert_eq!(
+            unk,
+            NextPhoneOutcome::SwitchTo {
+                idx: 0,
+                mac: a.mac.clone(),
+                name: "Alice Phone".to_string(),
+            }
+        );
+
+        // Fallback to connected phone when active_bt_mac is None -> advances past connected phone
+        let three_b_conn = vec![a.clone(), PairedPhone { connected: true, ..b.clone() }, c.clone()];
+        let fb = select_next_phone(&three_b_conn, None, false);
+        assert_eq!(
+            fb,
+            NextPhoneOutcome::SwitchTo {
+                idx: 2,
+                mac: c.mac.clone(),
+                name: "Carol Phone".to_string(),
+            }
+        );
     }
 }
