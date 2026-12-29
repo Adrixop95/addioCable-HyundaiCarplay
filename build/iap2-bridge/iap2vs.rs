@@ -1957,7 +1957,7 @@ fn run(
     let fm_gate = radio::Gate::new(RADIO_ON);
     // The car has no known pause for its radio: the media volume goes to 0, and back with Play, another station
     // or another source, and after a restart. The knob in the car ends the pause too.
-    let mut fm_silent: Option<(u8, Instant)> = None;
+    let mut fm_silent: Option<volume::Pause> = None;
     let mut fm_restore: Option<volume::Restore> = None;
     let mut fm_left_silent: Option<u8> = std::fs::read_to_string(RADIO_PAUSED).ok().and_then(|s| s.trim().parse().ok());
     let (radio_tx, radio_rx) = channel::<(radio::Go, radio::Leave)>();
@@ -2341,7 +2341,8 @@ fn run(
                                             vs_log!("[iap2vs] {} radio: pause, media volume {step} -> 0 ({kept:?})", uptime());
                                             if kept.is_ok() {
                                                 let _ = vol_set_tx.send((144, 0));
-                                                fm_silent = Some((step, now));
+                                                fm_silent = Some(volume::Pause::new(step, now));
+                                                fm_restore = None; // of the pause before
                                                 fm.paused = true;
                                             }
                                         }
@@ -2758,20 +2759,19 @@ fn run(
 
         // the end of a pause
         let media = vol_list.get(28).copied();
-        if let Some((step, since)) = fm_silent {
-            let settled = now.saturating_duration_since(since) >= Duration::from_secs(2);
-            let radio_plays = matches!(fm.source(), Some(radio::FM | radio::DAB));
-            let knob = settled && media.is_some_and(|m| m > 0);
-            if knob || !fm.paused || !radio_plays {
-                if !knob {
-                    fm_restore = Some(volume::Restore::new(step, now));
+        if let Some(pause) = fm_silent.as_mut() {
+            let goes_on = fm.paused && matches!(fm.source(), Some(radio::FM | radio::DAB));
+            let end = pause.next(now, media, goes_on);
+            if let Some(end) = end {
+                match end {
+                    volume::PauseEnd::Knob => {
+                        let _ = std::fs::remove_file(RADIO_PAUSED);
+                    }
+                    volume::PauseEnd::Restore(step) => fm_restore = Some(volume::Restore::new(step, now)),
                 }
-                vs_log!("[iap2vs] {} radio: end of the pause{}", uptime(), if knob { ", volume changed in the car" } else { "" });
+                vs_log!("[iap2vs] {} radio: end of the pause ({end:?})", uptime());
                 fm.paused = false;
                 fm_silent = None;
-                if knob {
-                    let _ = std::fs::remove_file(RADIO_PAUSED);
-                }
             }
         } else if let (Some(step), Some(m)) = (fm_left_silent, media) {
             // this program or the car went off during a pause
@@ -3090,6 +3090,43 @@ fn probe_climate_can(ms: u64) {
     }
 }
 
+/// Give the media volume from before a pause of the radio back, without a CarPlay session. AudioManager may not be there
+/// yet right after a start. The file stays when it does not come, for the next start.
+fn unpause(file: &Path, patience: Duration) {
+    let Some(step) = std::fs::read_to_string(file).ok().and_then(|s| s.trim().parse::<u8>().ok()) else {
+        let _ = std::fs::remove_file(file);
+        return;
+    };
+    let (to, lists) = channel();
+    let (set, asked) = channel();
+    volume::watch(move |list: Vec<u8>| drop(to.send(list)), asked);
+    let end = Instant::now() + patience;
+    let mut back: Option<volume::Restore> = None;
+    let mut media = None;
+    while Instant::now() < end {
+        match lists.recv_timeout(Duration::from_millis(100)) {
+            Ok(list) => media = list.get(28).copied(),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return,
+        }
+        let Some(now_at) = media else { continue };
+        if now_at > 0 {
+            vs_log!("[iap2vs] {} radio: media volume is {now_at} after a pause", uptime());
+            let _ = std::fs::remove_file(file);
+            return;
+        }
+        let r = back.get_or_insert_with(|| volume::Restore::new(step.min(volume::STEPS), Instant::now()));
+        match r.next(Instant::now(), media) {
+            volume::Next::Send(step) => drop(set.send((144, step))),
+            volume::Next::Done(_) => {
+                vs_log!("[iap2vs] {} radio: the car did not take the media volume back", uptime());
+                return;
+            }
+            volume::Next::Wait => {}
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -3140,6 +3177,8 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        // Ultra was switched off during a pause of the radio: nothing else would bring the volume back
+        ["unpause"] => unpause(Path::new(RADIO_PAUSED), Duration::from_secs(180)),
         ["call", ref bytes @ ..] if bytes.len() == 11 => {
             let parsed: Option<Vec<u8>> = bytes.iter().map(|b| b.parse().ok()).collect();
             let Some(frame) = parsed.and_then(|v| Frame::try_from(v).ok()).filter(climate_cmd::known) else {

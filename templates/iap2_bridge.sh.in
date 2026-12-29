@@ -1280,6 +1280,15 @@ ap_keeper(){
       ap_back
       fails=0
     fi
+    # Without an address on wlan0 iap2bt never dials the phone. Three tries at once, then one every minute
+    if [ -s "$CONF" ] && [ "$_on_air" -eq 1 ] && [ -e "$R/ap.ready" ] && [ -r /proc/net/if_inet6 ] && ! bootrun_running && ! ll6_ready; then
+      _ak_ll6=$((${_ak_ll6:-0}+1))
+      if [ "$_ak_ll6" -le 3 ] || [ $((_ak_ll6 % 12)) -eq 0 ]; then
+        L "hotspot is on air without a link-local address - try #$_ak_ll6"
+        ensure_ll6
+      fi
+    else _ak_ll6=0
+    fi
     if [ -s "$CONF" ] && [ "$_on_air" -eq 1 ] && ! bootrun_running && ! dhcp_listening; then
       if [ "$dhcp_restarts" -lt 10 ]; then
         dhcp_restarts=$((dhcp_restarts+1))
@@ -1723,7 +1732,16 @@ start_vs(){
       mv -f "$R/cpaac.vspi.tmp" "$R/cpaac.vspi"
     fi
   fi
-  [ -f "$R/cpaac.vspi" ] || { stop_vs; rm -f "$R/cpaac.ultra" "$R/cpaac.apps"; return 0; }
+  if [ ! -f "$R/cpaac.vspi" ]; then
+    stop_vs; rm -f "$R/cpaac.ultra" "$R/cpaac.apps"
+    # Ultra was switched off while the radio was paused: the media volume is still 0
+    if [ -f "$OM/iap2/vs_radio_paused" ] && [ -s "$_vs" ]; then
+      L "vehicle state: off, a paused radio gets its volume back"
+      put_program "$_vs" "$B/iap2vs"
+      setsid "$B/iap2vs" unpause >> "$R/iap2vs.log" 2>&1 < /dev/null &
+    fi
+    return 0
+  fi
   if [ ! -s "$_vs" ]; then L "vehicle state: iap2vs missing - listening only"; return 0; fi
   # Always stage /tmp/CANService atomically so iap2vs can issue read-only SetDATCInitialRequest /
   # SetUSMInitialRequest even in View-only mode without hitting ETXTBSY on an in-flight call;

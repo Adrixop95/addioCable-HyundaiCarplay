@@ -11,6 +11,7 @@ fail() { echo "FAIL: $*"; cat "$TMP/log" 2>/dev/null; exit 1; }
 for f in ap_back ap_keeper; do
 	awk -v n="$f" 'index($0, n "(){") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$SRC"
 done > "$TMP/fns.sh"
+sed "s|/proc/net/if_inet6|$TMP/if_inet6|" "$TMP/fns.sh" > "$TMP/fns.new"; mv "$TMP/fns.new" "$TMP/fns.sh"; : > "$TMP/if_inet6"
 
 R=$TMP/run; CONF=$TMP/conf; APLOG=$TMP/log; BLOG=$TMP/blog; LOG=$APLOG; USB_WIFI=$TMP/none
 mkdir -p "$R"
@@ -19,7 +20,7 @@ for f in cap_log ultra_repair_hint sta_pids evict_oem_wifi ap_brief radio_report
 for f in ap_fw_up ensure_ll6 dhcp_up ap_creds write_aa_env ap_start; do eval "$f() { echo $f >> \"\$TMP/calls\"; }"; done
 ap_ready_set() { echo ready >> "$TMP/calls"; : > "$R/ap.ready"; }
 proj_streaming() { [ -e "$TMP/streaming" ]; }; ap_link_fast_ok() { return 0; }; usb_radio_changed() { return 1; }; dhcp_listening() { return 0; }
-bootrun_running() { [ -e "$TMP/booting" ]; }
+bootrun_running() { [ -e "$TMP/booting" ]; }; ll6_ready() { [ ! -e "$TMP/no-ll6" ]; }
 ap_on_air() { [ -e "$TMP/air" ]; }; wait_ap() { [ -e "$TMP/air" ]; }
 . "$TMP/fns.sh"
 set +e	# like the script itself
@@ -54,4 +55,12 @@ rm -f "$R/ap.ready"; : > "$TMP/booting"; keeper 3 :
 [ -z "$(calls)" ] || fail "the start at boot is still at work: $(calls)"
 rm -f "$TMP/booting" "$CONF"; keeper 3 :
 [ -z "$(calls)" ] || fail "no configuration yet: $(calls)"
+
+# the hotspot works, but its link-local address is gone: without it iap2bt never dials the phone
+echo ssid=x > "$CONF"; : > "$R/ap.ready"; : > "$TMP/no-ll6"
+keeper 3 'case $round in 2) rm -f "$TMP/no-ll6" ;; esac'
+[ "$(calls)" = "ensure_ll6 " ] || fail "address gone once: $(calls)"
+: > "$TMP/no-ll6"; keeper 30 :
+[ "$(calls)" = "ensure_ll6 ensure_ll6 ensure_ll6 ensure_ll6 ensure_ll6 " ] || fail "address does not come back: $(calls)"
+rm -f "$TMP/no-ll6"
 echo "ap-late.sh: OK"

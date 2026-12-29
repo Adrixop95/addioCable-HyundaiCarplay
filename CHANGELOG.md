@@ -2,6 +2,14 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## Unreleased
+
+- Pressing CarPlay or ★ while the iPhone is still connecting no longer breaks that connection off: `/connect` leaves a Bluetooth session that is under way, and a Wi-Fi session of less than 20 s, alone.
+- `/switch-next` after a late answer: a caller that was told `BUSY` gets no switch later on. With one paired phone it no longer breaks off running Wireless Android Auto.
+- Radio in CarPlay Ultra: the media volume comes back when Ultra is switched off during a pause, when pause and play follow each other quickly, and when the car's AudioManager was away at the moment of the pause.
+- Media sound: a decoder that does not start is tried again every 2 s (at most 10 times) instead of leaving the whole stream silent.
+- Hotspot: `ap_keeper` gives `wlan0` its IPv6 link-local address back when it is lost. Without it the phone is never dialled.
+
 ## v1.2.103 (2026-12-29)
 
 - Fixes Wireless Android Auto cold-boot Split-Screen without disconnecting the first session (`#149`, `ioniqApp#132`): queues `CAAPCtrl::onStandbyStatus(11)` strictly before `onStartAAPInterface()` so `AppProjection` loads `APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS` and `APP_SETTING_AW_ENABLE` from OEM PCL before `initProjection()` builds `ServiceDiscoveryResponse`.

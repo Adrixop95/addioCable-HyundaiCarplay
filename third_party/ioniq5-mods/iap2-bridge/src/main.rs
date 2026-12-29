@@ -858,6 +858,15 @@ fn is_connect_auto_req(req: &str) -> bool {
     path == "/connect" || path.starts_with("/connect?")
 }
 
+/// A `/connect` that arrives while the phone is on its way must not start from the beginning: the driver presses again
+/// because it takes a while. `bt` = age of the Bluetooth session and whether it still waits for the phone's marker
+/// (such an old connection may be dead), `tunnel` = age of the Wi-Fi session. An older Wi-Fi session that the car does
+/// not show as CarPlay is dead, and there the press is the way out.
+fn connect_is_under_way(bt: Option<(Duration, bool)>, tunnel: Option<Duration>) -> bool {
+    bt.is_some_and(|(age, gated)| !gated && age < Duration::from_secs(BT_BRINGUP_TIMEOUT_SECS))
+        || tunnel.is_some_and(|age| age < Duration::from_secs(FRESH_TUNNEL_SECS))
+}
+
 fn is_switch_next_req(req: &str) -> bool {
     let Some(line) = req.lines().next() else {
         return false;
@@ -2800,6 +2809,7 @@ async fn run(mut c: conf::Conf) {
     }
     let mut tun: Option<WriteHalf<DuplexStream>> = None;
     let mut tun_n = 0u64;
+    let mut tun_at: Option<Instant> = None;
     let mut bt_frames = framelog::FrameLog::new("iAP2", Instant::now());
     let mut tun_frames = framelog::FrameLog::new("tunnel iAP2", Instant::now());
     let mut hud = hud::Hud::new_for_car(&c.hud_tty, &c.hud_profile, c.detected_name.as_deref().unwrap_or(""));
@@ -3422,6 +3432,7 @@ async fn run(mut c: conf::Conf) {
                         let _ = tun_end_tx.send(my_tun_n);
                     });
                     tun = Some(wr);
+                    tun_at = Some(Instant::now());
                     set_vbtd_cp_projection_state(
                         &conn,
                         &adapters,
@@ -3803,6 +3814,19 @@ async fn run(mut c: conf::Conf) {
             Some(switch_req) = switch_rx.recv() => {
                 let target_addr = switch_req.target;
                 let mut switch_reply = switch_req.reply;
+                if switch_reply.as_ref().is_some_and(|tx| tx.is_closed()) {
+                    log!("switch: {target_addr} came too late, the caller was told BUSY - dropped");
+                    continue;
+                }
+                if target_addr == "AUTO"
+                    && connect_is_under_way(
+                        session.as_ref().map(|s| (s.started_at.elapsed(), s.gated)),
+                        tun_at.filter(|_| tun.is_some()).map(|t| t.elapsed()),
+                    )
+                {
+                    log!("switch: /connect while the phone is already connecting - left alone");
+                    continue;
+                }
                 aa_same_peer_verify = None;
                 aa_verify_probed_ms = 0;
                 log!("switch: UI requested wireless projection on {target_addr}");
@@ -3851,7 +3875,7 @@ async fn run(mut c: conf::Conf) {
                         }
                         candidates.sort_by(|a, b| a.1.mac.cmp(&b.1.mac).then_with(|| a.0.path.cmp(&b.0.path)));
                         let phones: Vec<PairedPhone> = candidates.iter().map(|(_, p)| p.clone()).collect();
-                        let sess_active = tun.is_some() || session.is_some() || aa_sess.is_some();
+                        let sess_active = tun.is_some() || session.is_some() || aa_sess.is_some() || aa_was_active;
                         let outcome = select_next_phone(&phones, active_bt_mac.as_deref(), sess_active);
                         let reply_text = format_switch_next_reply(&outcome);
                         match outcome {
@@ -3868,15 +3892,17 @@ async fn run(mut c: conf::Conf) {
                                 }
                             }
                             NextPhoneOutcome::SwitchTo { idx, mac, name } => {
-                                let d = candidates[idx].0.clone();
-                                log!("switch: /switch-next selected [{}/{}] {mac} '{name}'", idx + 1, candidates.len());
-                                bt_watch.cancel_pending();
-                                bt_watch.set_preferred(d.path.clone(), Instant::now());
-                                active_bt_mac = Some(mac.clone());
-                                if let Some(tx) = switch_reply.take() {
-                                    let _ = tx.send(reply_text);
+                                // no answer in time = the driver was told BUSY: then nothing may happen later either
+                                if switch_reply.take().is_some_and(|tx| tx.send(reply_text).is_err()) {
+                                    log!("switch: /switch-next took too long, the caller was told BUSY - dropped");
+                                } else {
+                                    let d = candidates[idx].0.clone();
+                                    log!("switch: /switch-next selected [{}/{}] {mac} '{name}'", idx + 1, candidates.len());
+                                    bt_watch.cancel_pending();
+                                    bt_watch.set_preferred(d.path.clone(), Instant::now());
+                                    active_bt_mac = Some(mac.clone());
+                                    matched = Some((d, mac));
                                 }
-                                matched = Some((d, mac));
                             }
                         }
                     } else if target_addr == "AUTO" {
@@ -4747,6 +4773,8 @@ const DEFAULT_BT_RECONNECT_DELAY_SECS: u64 = 1;
 const TUNNEL_END_COOLDOWN_SECS: u64 = 3;
 const HANDOVER_WAIT_SECS: u64 = 15;
 const BT_BRINGUP_TIMEOUT_SECS: u64 = 45;
+/// How long a new Wi-Fi session may take until the car offers CarPlay
+const FRESH_TUNNEL_SECS: u64 = 20;
 const BT_POST_START_TIMEOUT_SECS: u64 = 20;
 /// A phone that is going to start CarPlay answers the Wi-Fi config with 0x4300 at once: 0.06-0.43 s in
 /// the 10 starts we have logs of.
@@ -6721,6 +6749,18 @@ mod tests {
         assert_eq!(super::next_active_mac(a.clone(), b.clone(), true), b);
         assert_eq!(super::next_active_mac(a.clone(), None, false), None);
         assert_eq!(super::next_active_mac(None, b.clone(), false), b);
+    }
+
+    #[test]
+    fn a_press_while_the_phone_connects_does_not_start_over() {
+        use super::{BT_BRINGUP_TIMEOUT_SECS, FRESH_TUNNEL_SECS, connect_is_under_way as busy};
+        let s = std::time::Duration::from_secs;
+        assert!(!busy(None, None), "nothing is on: dial");
+        assert!(busy(Some((s(3), false)), None), "Bluetooth session has just begun");
+        assert!(!busy(Some((s(BT_BRINGUP_TIMEOUT_SECS), false)), None), "given up anyway");
+        assert!(!busy(Some((s(3), true)), None), "an old connection that says nothing");
+        assert!(busy(None, Some(s(2))), "Wi-Fi session is up, CarPlay not offered yet");
+        assert!(!busy(None, Some(s(FRESH_TUNNEL_SECS))), "a dead session: the press is the way out");
     }
 
     #[test]
