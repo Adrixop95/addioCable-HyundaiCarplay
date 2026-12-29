@@ -85,8 +85,8 @@ done
 ! grep -E 'new_option|vendor|p2p|inactivity' "$R/plain-wpa_ap.conf" || fail "the plain config still has extras"
 real_check "plain" "$R/plain-wpa_ap.conf"
 # Top-level preamble: usb_mounts must be defined BEFORE refresh_vbt_name runs at startup (zero stderr, honors USB iap2_model_ssid)
-awk '/^SSID=/{on=1} on{print} on && /^refresh_vbt_name$/{exit}' "$SRC" > "$TMP/preamble.sh"
-grep -q '^usb_mounts(){' "$TMP/preamble.sh" || fail "usb_mounts must be defined before top-level refresh_vbt_name"
+awk '/^MOUNTS=/{print; next} index($0, "usb_mounts(){") == 1 {u=1} u{print; if ($0 == "}") u=0; next} /^SSID=/{on=1} on{print} on && $0 == "refresh_vbt_name" {exit}' "$SRC" > "$TMP/preamble.sh"
+awk 'index($0, "usb_mounts(){") == 1 {u=NR} $0 == "refresh_vbt_name" {exit !(u && u < NR)}' "$SRC" || fail "usb_mounts must be defined before top-level refresh_vbt_name"
 printf '/dev/sda1 /media/usb/test vfat rw 0 0\n' > "$TMP/pre_mounts"
 (
     OM=$TMP/om; IAP2_VBT_CONF=$TMP/pre_vbt.json; MOUNTS=$TMP/pre_mounts
