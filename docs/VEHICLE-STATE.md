@@ -213,6 +213,23 @@ Two cuts were observed in the initial `cmd-all` car test of 2026-12-22 (~1 and 2
    - In `libAirPlay.so`, when keepalive times out ~8 s after an abrupt stream drop, `AirPlayReceiverSessionTearDown` (`0x1763e`) frees `MirroredRingBuffer`, `AirTunesClock`, and the event socket *before* `AirPlayReceiverSessionPlatformFinalize` runs, leaving `g_session` non-NULL while `tun_down_thread` (e.g. `EvChannel`'s 10 s `0xA101` heartbeat) could call `AirPlayReceiverSessionSendiAPMessage(g_session)`, and an older session's delayed `Finalize` could shut down listeners already opened by a reconnecting session's `SETUP`.
    - **Fix:** Interposed `AirPlayReceiverSessionTearDown` to clear `g_session` under `g_sess_mu` *before* `libAirPlay` frees session internals, scoped data-stream listeners and `g_vs_tx` sockets to their owning `session` pointer (`ds_shutdown_session`), and added `CFStringGetCString` fallback (`cfstr_read`) wherever `CFStringGetCStringPtr` can return `NULL`.
 
+## Audio in the Classic, Apps and Ultra styles
+
+All three styles use the same decoding and playout code in `vendor/cpaac.c` (exact-frame timeline and smoothed delay,
+see [fixAudio.md](fixAudio.md)). Nothing in it depends on the style. What differs is the session setup: `Classic` needs
+no re-pairing and no theme download. Only the car's radio in CarPlay (`vs-radio`, experimental) has audio handling of
+its own.
+
+A style's audio counts as car-verified only with a log of a real drive in exactly that style (#189):
+
+| Style | Still needed |
+|---|---|
+| `Ultra` | One drive on `v1.2.102` or later with music and at least one Siri request or phone call (stream `102` to `100` and back), and `glitches +0` in `cpaac-run.log`. `iap2bt.log` belongs to it |
+| `Apps` | One drive in `vs-apps` with exact-frame playout and `glitches +0` in `cpaac-run.log` |
+
+An older `Ultra` drive is in #189 (Elantra CN7_PE, `v1.2.64-beta3`): 66 minutes of music without a glitch, then two
+breaks of the connection.
+
 ## Climate controls in the Ultra and Apps styles
 
 Status: **works in the car** in the Ultra style (owner test and photos on `v1.2.42`, IONIQ 6 EU `260128`,
