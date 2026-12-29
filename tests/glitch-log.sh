@@ -57,8 +57,8 @@ int main(void)
 	put(0x61c, 48000), put(0x624, 4), put(0x1a10, 48000), put(0x1a68, 3);	/* 3 glitches before the first read */
 	put(0x1a24, 0);
 	for (int i = 0; i < 50; i++) put(0x1a24, st), rd(10);
-	puts("-- radio");					/* 1.2 s without a packet, then two glitches at once */
-	for (int i = 0; i < 119; i++) rd(10);
+	puts("-- radio");					/* 1.5 s without a packet (past 1.0 s stock + 300 ms default margin), then two glitches at once */
+	for (int i = 0; i < 149; i++) rd(10);
 	put(0x1a68, 5), rd(10);
 	puts("-- thread");					/* packets keep coming, one read is 80 ms late */
 	for (int i = 0; i < 20; i++) put(0x1a24, st), rd(10);
@@ -74,7 +74,8 @@ EOF2
 "$TMP/play" > "$TMP/play.out"
 part() { awk -v a="-- $1" '$0 == a { on = 1; next } /^-- / { on = 0 } on && /^audio glitch: /' "$TMP/play.out"; }
 awk '/^-- /{ exit } /^audio glitch: /{ f = 1 } END { exit f }' "$TMP/play.out" || fail "glitches from before the stream were reported"
-part radio | grep -q '^audio glitch: count 3 -> 5, margin -[0-9]* ms, newest packet 1200 ms ago, read gap 10.0 ms ' || { cat "$TMP/play.out"; fail "radio gap line"; }
+grep -q '^playout (102): margin override +300 ms ' "$TMP/play.out" || { cat "$TMP/play.out"; fail "default +300 ms margin not applied"; }
+part radio | grep -q '^audio glitch: count 3 -> 5, margin -[0-9]* ms, newest packet 1500 ms ago, read gap 10.0 ms ' || { cat "$TMP/play.out"; fail "radio gap line"; }
 part thread | grep -q '^audio glitch: count 5 -> 6, margin [0-9]* ms, newest packet 80 ms ago, read gap 80.0 ms ' || { cat "$TMP/play.out"; fail "late read line"; }
 [ -z "$(part restart)" ] || fail "a restarted count was reported as a glitch"
 [ "$(grep -c '^audio glitch: ' "$TMP/play.out")" = 100 ] && part flood | tail -n 1 | grep -q 'further ones not logged' || fail "limit per stream"

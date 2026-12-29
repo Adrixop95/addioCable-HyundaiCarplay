@@ -99,6 +99,7 @@
 #define AAW_AUDIO_PERSIST_CONF    "/rw_data/om/iap2/aa_audio.conf"
 #define AAW_PREBUF_DEFAULT_FRAMES 4
 #define AAW_REBUF_INIT_FRAMES     8
+#define AAW_REBUF_STALL_FRAMES    22
 #define AAW_REBUF_STEP_FRAMES     6
 #define AAW_REBUF_MAX_FRAMES      28
 #define AAW_REBUF_LIVE_WINDOW_MS  2500.0
@@ -238,6 +239,7 @@ enum {
 	AAW_F_STOCK_RCVTIMEO = 1u << 10,
 	AAW_F_STOCK_RCVBUF   = 1u << 11,
 	AAW_F_PDK15          = 1u << 12,
+	AAW_F_STOCK_ACKS     = 1u << 13,
 };
 
 static pthread_mutex_t g_aaw_flags_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -266,6 +268,7 @@ static uint32_t aaw_flags_get(void)
 		if (access(CPAAC_RUNDIR "/aa.stock_rcvtimeo", F_OK) == 0) m |= AAW_F_STOCK_RCVTIMEO;
 		if (access(CPAAC_RUNDIR "/aa.stock_rcvbuf", F_OK) == 0) m |= AAW_F_STOCK_RCVBUF;
 		if (access(AAW_PDK15_FLAG, F_OK) == 0) m |= AAW_F_PDK15;
+		if (access(CPAAC_RUNDIR "/aa.stock_acks", F_OK) == 0) m |= AAW_F_STOCK_ACKS;
 		long pms = AAW_PING_DIAG_LOG_MS;
 		char pbuf[32];
 		if (read_small_file(AAW_PING_LOG_MS_FILE, pbuf, sizeof(pbuf)) == 0 && pbuf[0]) {
@@ -979,11 +982,14 @@ static int is_aa_5288_sock(int fd)
 	return 1;
 }
 
+static void aaw_ack_reset_all(void);
+
 /* Purge any active/stale TCP :5288 client + server and DeviceListManager entries (both by the
  * phone's real mDeviceId and by the /dev/pts/N rfcommSocketPath) so isPossibleWirelessStart()
  * always returns true on the very next reconnect or CP->AA switch-back. */
 static void reset_aa_dlm_and_tcp(const AawSyms *syms, void *aa_main, const char *rfcomm_path, int wait_gal_stop)
 {
+	aaw_ack_reset_all();
 	int tfd = __atomic_exchange_n(&g_aa_tcp_fd, -1, __ATOMIC_ACQ_REL);
 	if (tfd >= 0 && is_aa_5288_sock(tfd)) {
 		(void)shutdown(tfd, SHUT_RDWR);
@@ -1210,6 +1216,47 @@ static void format_aa_tcp_info(int tfd, char *out, size_t cap)
 #endif
 }
 
+static void aap_note_wifi_stall(void);
+static void aaw_ack_flush_idle(double now_ms);
+
+/* Query kernel TCP_INFO on :5288 to detect Wi-Fi off-channel scan stalls or TX queue pressure. */
+static int aaw_tcp_unacked_ge2(int fd)
+{
+#ifdef TCP_INFO
+	if (fd < 0) return 0;
+	struct tcp_info ti;
+	memset(&ti, 0, sizeof(ti));
+	socklen_t tilen = sizeof(ti);
+	if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &tilen) == 0 &&
+	    tilen >= offsetof(struct tcp_info, tcpi_unacked) + sizeof(uint32_t)) {
+		return (ti.tcpi_unacked >= 2u) ? 1 : 0;
+	}
+#else
+	(void)fd;
+#endif
+	return 0;
+}
+
+static int aaw_tcp_is_stalled_for_bulk(int fd)
+{
+#ifdef TCP_INFO
+	if (fd < 0) return 0;
+	struct tcp_info ti;
+	memset(&ti, 0, sizeof(ti));
+	socklen_t tilen = sizeof(ti);
+	if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &tilen) == 0 &&
+	    tilen >= offsetof(struct tcp_info, tcpi_last_data_recv) + sizeof(uint32_t)) {
+		if (ti.tcpi_unacked >= 2u || ti.tcpi_ca_state != 0u ||
+		    ti.tcpi_retransmits > 0u || ti.tcpi_last_data_recv >= 250u) {
+			return 1;
+		}
+	}
+#else
+	(void)fd;
+#endif
+	return 0;
+}
+
 /* Zero-ioctl kernel TCP_INFO heartbeat for iap2bt: advances /run/iap2bt/aa.rx_seq once per second
  * while :5288 is actively receiving Wi-Fi frames with 0 TCP retransmits, so iap2bt never needs to
  * spawn `wl -i wlan0 assoclist` (PCIe dongle ioctl) every second during active streaming (#61).
@@ -1243,6 +1290,10 @@ static void poll_aa_rx_heartbeat(int *rx_fd, uint64_t *rx_seq)
 			? (ti.tcpi_total_retrans - prev_tot_retrans) : ti.tcpi_total_retrans;
 		prev_tot_retrans = ti.tcpi_total_retrans;
 		if (ti.tcpi_state == TCP_ESTABLISHED &&
+		    (ti.tcpi_last_data_recv >= 350u || ti.tcpi_retransmits > 0u || d_retrans > 0u)) {
+			aap_note_wifi_stall();
+		}
+		if (ti.tcpi_state == TCP_ESTABLISHED &&
 		    (ti.tcpi_last_data_recv >= 400u || ti.tcpi_retransmits > 0u || d_retrans > 0u)) {
 			unsigned int n = ++gap_logs;
 			if (aaw_diag_enabled() || n <= 60u || (n % 20u) == 0u) {
@@ -1255,6 +1306,9 @@ static void poll_aa_rx_heartbeat(int *rx_fd, uint64_t *rx_seq)
 					      (unsigned)(ti.tcpi_rttvar / 1000u), (unsigned)ti.tcpi_snd_cwnd,
 					      (unsigned)ti.tcpi_last_data_recv, (unsigned)ti.tcpi_last_ack_recv);
 			}
+		}
+		if (ti.tcpi_state == TCP_ESTABLISHED && ti.tcpi_unacked < 2u) {
+			aaw_ack_flush_idle(aaw_mono_ms());
 		}
 		if (ti.tcpi_state == TCP_ESTABLISHED &&
 		    ti.tcpi_retransmits == 0 &&
@@ -1586,7 +1640,8 @@ typedef long (*PpcCheckTimeoutFn)(void *, long, long);
 typedef long (*DmSetByeByeFn)(void *, int);
 typedef long (*TbSetIoErrFn)(void *, unsigned char);
 typedef long (*AamDeinitFn)(void *);
-typedef void (*LvsAddSupCfgFn)(void *, int, const void *);
+typedef void (*MsbSendConfigFn)(void *, int);
+typedef void (*MsbAckFramesFn)(void *, int, uint32_t);
 
 static PpcGetTsFn        g_real_ppc_get_ts        = NULL;
 static LhuSetTimerFn     g_real_lhu_set_timer     = NULL;
@@ -1594,7 +1649,8 @@ static PpcCheckTimeoutFn g_real_ppc_check_timeout = NULL;
 static DmSetByeByeFn     g_real_dm_set_byebye     = NULL;
 static TbSetIoErrFn      g_real_tb_set_io_err     = NULL;
 static AamDeinitFn       g_real_aam_deinit        = NULL;
-static LvsAddSupCfgFn    g_real_lvs_add_cfgs      = NULL;
+static MsbSendConfigFn   g_real_msb_send_config   = NULL;
+static MsbAckFramesFn    g_real_msb_ack_frames    = NULL;
 
 static void *aaw_self_dso_base(void)
 {
@@ -1815,6 +1871,7 @@ static long aaw_hook_aam_deinit(void *self)
 	}
 	aaw_night_lock();
 	__atomic_store_n(&g_aa_applied_night, -1, __ATOMIC_RELEASE);
+	aaw_ack_reset_all();
 	long rc = fn ? fn(self) : 0L;
 	aaw_night_unlock();
 	return rc;
@@ -1826,64 +1883,198 @@ long _ZN16CAndroidAutoMain6deinitEv(void *self)
 	return aaw_hook_aam_deinit(self);
 }
 
-/* ---- LinuxVideoSinkBase & VideoSink maxUnacked (1 -> 8) interposers ---- */
-static void aaw_hook_lvs_addSupportedConfigurations(
-	void *self, int max_unacked, const void *screens)
+/* ---- MediaSinkBase::sendConfig (+0x28 mMaxUnacked) & MediaSinkBase::ackFrames coalescing ----
+ * Verified in libreceiver-lib.so:
+ *   - MediaSinkBase+0x20 = available_type (MediaCodecType: 1 = AUDIO_PCM, 3 = VIDEO_H264_BP)
+ *   - MediaSinkBase+0x28 = mMaxUnacked    (100 on VideoSink, 4096 on AudioSink; read in sendConfig @ 0xd493e)
+ * Widen VideoSink mMaxUnacked 100 -> 240 (4.0 s @ 60 fps) without touching +0x20 or AudioSink, and
+ * coalesce outbound 0x8004 Ack frames so :5288 TCP stays in Linux 4.1 thin-stream mode (packets_out < 4)
+ * across phone off-channel Wi-Fi scans instead of hitting exponential RTO backoff. */
+#define AAW_ACK_SLOTS             4
+#define AAW_ACK_VIDEO_BATCH       8u
+#define AAW_ACK_AUDIO_BATCH       4u
+#define AAW_ACK_VIDEO_AGE_MS      135.0
+#define AAW_ACK_AUDIO_AGE_MS      170.0
+#define AAW_ACK_VIDEO_HOLD_MAX    64u
+#define AAW_ACK_AUDIO_HOLD_MAX    128u
+#define AAW_ACK_IDLE_FLUSH_MS     150.0
+#define AAW_VIDEO_MAX_UNACKED     240
+
+typedef struct {
+	void    *sink;
+	int      session_id;
+	uint32_t pending;
+	int      is_video;
+	double   first_ms;
+} AawAckSlot;
+
+static pthread_mutex_t g_aaw_ack_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_aaw_ack_flush_mu = PTHREAD_MUTEX_INITIALIZER;
+static AawAckSlot g_aaw_ack_slots[AAW_ACK_SLOTS];
+
+static int aaw_ack_should_flush(int is_video, uint32_t pending, double age_ms, int tcp_congested)
 {
-	LvsAddSupCfgFn fn = __atomic_load_n(&g_real_lvs_add_cfgs, __ATOMIC_ACQUIRE);
+	if (pending == 0) return 0;
+	if (tcp_congested) {
+		return pending >= (is_video ? AAW_ACK_VIDEO_HOLD_MAX : AAW_ACK_AUDIO_HOLD_MAX);
+	}
+	uint32_t batch = is_video ? AAW_ACK_VIDEO_BATCH : AAW_ACK_AUDIO_BATCH;
+	double max_age = is_video ? AAW_ACK_VIDEO_AGE_MS : AAW_ACK_AUDIO_AGE_MS;
+	return (pending >= batch || age_ms >= max_age) ? 1 : 0;
+}
+
+static void aaw_ack_reset_all(void)
+{
+	pthread_mutex_lock(&g_aaw_ack_flush_mu);
+	pthread_mutex_lock(&g_aaw_ack_mu);
+	memset(g_aaw_ack_slots, 0, sizeof(g_aaw_ack_slots));
+	pthread_mutex_unlock(&g_aaw_ack_mu);
+	pthread_mutex_unlock(&g_aaw_ack_flush_mu);
+}
+
+static void aaw_ack_clear_sink(void *sink)
+{
+	if (!sink) return;
+	pthread_mutex_lock(&g_aaw_ack_mu);
+	for (int i = 0; i < AAW_ACK_SLOTS; i++) {
+		if (g_aaw_ack_slots[i].sink == sink) {
+			memset(&g_aaw_ack_slots[i], 0, sizeof(g_aaw_ack_slots[i]));
+		}
+	}
+	pthread_mutex_unlock(&g_aaw_ack_mu);
+}
+
+static void aaw_ack_flush_idle(double now_ms)
+{
+	MsbAckFramesFn fn = __atomic_load_n(&g_real_msb_ack_frames, __ATOMIC_ACQUIRE);
+	if (!fn) return;
+	if (__atomic_load_n(&g_aa_tcp_fd, __ATOMIC_ACQUIRE) < 0) return;
+
+	pthread_mutex_lock(&g_aaw_ack_flush_mu);
+	if (__atomic_load_n(&g_aa_tcp_fd, __ATOMIC_ACQUIRE) >= 0) {
+		AawAckSlot to_send[AAW_ACK_SLOTS];
+		int n_send = 0;
+		pthread_mutex_lock(&g_aaw_ack_mu);
+		for (int i = 0; i < AAW_ACK_SLOTS; i++) {
+			AawAckSlot *sl = &g_aaw_ack_slots[i];
+			if (sl->sink != NULL && sl->pending > 0 &&
+			    (now_ms - sl->first_ms) >= AAW_ACK_IDLE_FLUSH_MS) {
+				to_send[n_send++] = *sl;
+				sl->pending = 0;
+				sl->first_ms = 0.0;
+			}
+		}
+		pthread_mutex_unlock(&g_aaw_ack_mu);
+		for (int i = 0; i < n_send; i++) {
+			fn(to_send[i].sink, to_send[i].session_id, to_send[i].pending);
+		}
+	}
+	pthread_mutex_unlock(&g_aaw_ack_flush_mu);
+}
+
+static void aaw_hook_msb_sendConfig(void *self, int status)
+{
+	MsbSendConfigFn fn = __atomic_load_n(&g_real_msb_send_config, __ATOMIC_ACQUIRE);
 	if (!fn) {
-		fn = (LvsAddSupCfgFn)resolve_lhu_real_sym(
-			"_ZN18LinuxVideoSinkBase26addSupportedConfigurationsEiRKSt6vectorI10ScreenInfoSaIS1_EE");
-		if (fn) __atomic_store_n(&g_real_lvs_add_cfgs, fn, __ATOMIC_RELEASE);
+		fn = (MsbSendConfigFn)dlsym(RTLD_NEXT, "_ZN13MediaSinkBase10sendConfigEi");
+		if (fn && !aaw_is_self_addr((const void *)fn)) {
+			__atomic_store_n(&g_real_msb_send_config, fn, __ATOMIC_RELEASE);
+		} else {
+			fn = NULL;
+		}
 	}
 	if (!fn) return;
 
-	if (__atomic_load_n(&g_aaw_hooks_active, __ATOMIC_ACQUIRE) &&
-	    (aaw_flags_get() & (AAW_F_OFF | AAW_F_STOCK_UNACKED)) == 0 &&
-	    max_unacked > 0 && max_unacked < 64) {
-		cpaac_log_ext("aaw: increased VideoSink maxUnacked %d -> 64 for 60 FPS Wi-Fi streaming", max_unacked);
-		max_unacked = 64;
-	}
-	fn(self, max_unacked, screens);
-}
+	aaw_ack_clear_sink(self);
 
-__attribute__((visibility("default")))
-void _ZN18LinuxVideoSinkBase26addSupportedConfigurationsEiRKSt6vectorI10ScreenInfoSaIS1_EE(
-	void *self, int max_unacked, const void *screens)
-{
-	aaw_hook_lvs_addSupportedConfigurations(self, max_unacked, screens);
-}
-
-/* Direct PLT interposer on `libreceiver-lib.so` (loaded AFTER libcpaac.so, same as AudioSink):
- * LinuxVideoSinkBase::addSupportedConfigurations (0x33444) stores `max_unacked` into
- * `VideoSink+0x20` (`MediaSinkBase::max_unacked`) right before calling
- * `VideoSink::addSupportedConfiguration`. Raising `VideoSink+0x20` here guarantees `max_unacked = 8`
- * even without GOT rebinding. */
-__attribute__((visibility("default")))
-int _ZN9VideoSink25addSupportedConfigurationEiiiiiiii(
-	void *video_sink, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8)
-{
-	typedef int (*AddVideoCfgFn)(void *, int, int, int, int, int, int, int, int);
-	static AddVideoCfgFn real = NULL;
-	AddVideoCfgFn fn = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
-	if (!fn) {
-		fn = (AddVideoCfgFn)dlsym(RTLD_NEXT, "_ZN9VideoSink25addSupportedConfigurationEiiiiiiii");
-		if (fn) __atomic_store_n(&real, fn, __ATOMIC_RELEASE);
-	}
-	if (!fn) return 0;
-
-	if (video_sink != NULL &&
+	if (self != NULL &&
 	    __atomic_load_n(&g_aaw_hooks_active, __ATOMIC_ACQUIRE) &&
-	    (aaw_flags_get() & (AAW_F_OFF | AAW_F_STOCK_UNACKED)) == 0) {
-		int32_t *p_max_unacked = (int32_t *)((unsigned char *)video_sink + 0x20);
-		int32_t cur = *p_max_unacked;
-		if (cur >= 1 && cur < 64) {
-			*p_max_unacked = 64;
-			cpaac_log_ext("aaw: increased VideoSink maxUnacked %d -> 64 for 60 FPS Wi-Fi streaming (VideoSink)",
-				      (int)cur);
+	    (aaw_flags_get() & (AAW_F_OFF | AAW_F_STOCK_UNACKED)) == 0 &&
+	    (__atomic_load_n(&g_aa_tcp_fd, __ATOMIC_ACQUIRE) >= 0 || access(AAW_ACTIVE_FILE, F_OK) == 0)) {
+		int32_t avail_type = *(const int32_t *)((const unsigned char *)self + 0x20);
+		int32_t *p_max_unacked = (int32_t *)((unsigned char *)self + 0x28);
+		if (avail_type == 3 && *p_max_unacked == 100) {
+			*p_max_unacked = AAW_VIDEO_MAX_UNACKED;
+			cpaac_log_ext("aaw: increased VideoSink mMaxUnacked 100 -> %d (+0x28, avail_type=3) for Wi-Fi streaming",
+				      AAW_VIDEO_MAX_UNACKED);
 		}
 	}
-	return fn(video_sink, a1, a2, a3, a4, a5, a6, a7, a8);
+	fn(self, status);
+}
+
+static void aaw_hook_msb_ackFrames(void *self, int session_id, uint32_t num_frames)
+{
+	MsbAckFramesFn fn = __atomic_load_n(&g_real_msb_ack_frames, __ATOMIC_ACQUIRE);
+	if (!fn) {
+		fn = (MsbAckFramesFn)dlsym(RTLD_NEXT, "_ZN13MediaSinkBase9ackFramesEij");
+		if (fn && !aaw_is_self_addr((const void *)fn)) {
+			__atomic_store_n(&g_real_msb_ack_frames, fn, __ATOMIC_RELEASE);
+		} else {
+			fn = NULL;
+		}
+	}
+	if (!fn) return;
+
+	int tfd = __atomic_load_n(&g_aa_tcp_fd, __ATOMIC_ACQUIRE);
+	if (self == NULL || num_frames == 0 || tfd < 0 ||
+	    !__atomic_load_n(&g_aaw_hooks_active, __ATOMIC_ACQUIRE) ||
+	    (aaw_flags_get() & (AAW_F_OFF | AAW_F_STOCK_ACKS)) != 0) {
+		fn(self, session_id, num_frames);
+		return;
+	}
+
+	int is_video = (*(const int32_t *)((const unsigned char *)self + 0x20) == 3) ? 1 : 0;
+	double now_ms = aaw_mono_ms();
+	int congested = aaw_tcp_unacked_ge2(tfd);
+
+	int flush_prev = 0;
+	int prev_sid = 0;
+	uint32_t prev_cnt = 0;
+	int flush_cur = 0;
+	uint32_t cur_cnt = 0;
+
+	pthread_mutex_lock(&g_aaw_ack_mu);
+	int slot = -1;
+	for (int i = 0; i < AAW_ACK_SLOTS; i++) {
+		if (g_aaw_ack_slots[i].sink == self) {
+			slot = i;
+			break;
+		}
+		if (slot < 0 && g_aaw_ack_slots[i].sink == NULL) {
+			slot = i;
+		}
+	}
+	if (slot < 0) {
+		pthread_mutex_unlock(&g_aaw_ack_mu);
+		fn(self, session_id, num_frames);
+		return;
+	}
+	AawAckSlot *sl = &g_aaw_ack_slots[slot];
+	if (sl->sink == self && sl->pending > 0 && sl->session_id != session_id) {
+		flush_prev = 1;
+		prev_sid = sl->session_id;
+		prev_cnt = sl->pending;
+		sl->pending = 0;
+		sl->first_ms = 0.0;
+	}
+	sl->sink = self;
+	sl->session_id = session_id;
+	sl->is_video = is_video;
+	if (sl->pending == 0) sl->first_ms = now_ms;
+	if (UINT32_MAX - sl->pending < num_frames) sl->pending = UINT32_MAX;
+	else sl->pending += num_frames;
+
+	double age_ms = (now_ms >= sl->first_ms) ? (now_ms - sl->first_ms) : 0.0;
+	if (aaw_ack_should_flush(is_video, sl->pending, age_ms, congested)) {
+		flush_cur = 1;
+		cur_cnt = sl->pending;
+		sl->pending = 0;
+		sl->first_ms = 0.0;
+	}
+	pthread_mutex_unlock(&g_aaw_ack_mu);
+
+	if (flush_prev && prev_cnt > 0) fn(self, prev_sid, prev_cnt);
+	if (flush_cur && cur_cnt > 0) fn(self, session_id, cur_cnt);
 }
 
 /* ---- ELF GOT binder for liblinux-head-unit.so & libAAPMediaFramework.so ---- */
@@ -2100,6 +2291,19 @@ static void aap_clear_rebuf_for_pipe_locked(void *pipe)
 	}
 }
 
+/* Arm 22-frame (1,179 ms) cushion proactively as soon as :5288 sees a Wi-Fi scan stall or retransmit. */
+static void aap_note_wifi_stall(void)
+{
+	pthread_mutex_lock(&g_aap_gst_mu);
+	for (int i = 0; i < 4; i++) {
+		if (g_aap_rebuf_slots[i].player != NULL &&
+		    g_aap_rebuf_slots[i].target_rebuf_frames < AAW_REBUF_STALL_FRAMES) {
+			g_aap_rebuf_slots[i].target_rebuf_frames = AAW_REBUF_STALL_FRAMES;
+		}
+	}
+	pthread_mutex_unlock(&g_aap_gst_mu);
+}
+
 /* Stock AudioPlayer::startPipeline (libAAPMediaFramework.so 0xb38d / 0xb424 / 0xb4e9):
  *   1. Caps appsrc (+0xf8) `max-bytes` at 200,000 B (~1.04 s of 48 kHz 16-bit stereo PCM).
  *   2. Leaves downstream GstQueue (+0x108) at its 1.0 s `max-size-time` / 200-buffer defaults, AND
@@ -2277,7 +2481,9 @@ static uint8_t aaw_hook_ap_dequeueEncodedFrame(void *self, void *out_vec)
 			sl->last_growth_ms = 0.0;
 			if (!rebuf_explicit && !was_initial && !was_stale &&
 			    since_underrun >= 0.0 && since_underrun <= AAW_REBUF_LIVE_WINDOW_MS) {
-				int stepped = sl->target_rebuf_frames + AAW_REBUF_STEP_FRAMES;
+				int stepped = (sl->target_rebuf_frames < AAW_REBUF_STALL_FRAMES)
+					? AAW_REBUF_STALL_FRAMES
+					: (sl->target_rebuf_frames + AAW_REBUF_STEP_FRAMES);
 				if (stepped > AAW_REBUF_MAX_FRAMES) stepped = AAW_REBUF_MAX_FRAMES;
 				sl->target_rebuf_frames = stepped;
 			}
@@ -2566,6 +2772,7 @@ static int lhu_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
 
 	int is_def_mod = (name[0] != '\0' &&
 			  (strstr(name, "liblinux-head-unit.so") != NULL ||
+			   strstr(name, "libreceiver-lib.so") != NULL ||
 			   strstr(name, "libAAPMediaFramework.so") != NULL ||
 			   strstr(name, "libgstreamer-1.0.so") != NULL));
 	if (ctx->pass == 1 && !is_def_mod) return 0;
@@ -2731,10 +2938,14 @@ static void install_lhu_got_hooks(void)
 		  "liblinux-head-unit.so", NULL,
 		  (void *)aaw_hook_ppc_checkTimeout,
 		  (void **)&g_real_ppc_check_timeout },
-		{ "_ZN18LinuxVideoSinkBase26addSupportedConfigurationsEiRKSt6vectorI10ScreenInfoSaIS1_EE",
-		  "liblinux-head-unit.so", NULL,
-		  (void *)aaw_hook_lvs_addSupportedConfigurations,
-		  (void **)&g_real_lvs_add_cfgs },
+		{ "_ZN13MediaSinkBase10sendConfigEi",
+		  "libreceiver-lib.so", NULL,
+		  (void *)aaw_hook_msb_sendConfig,
+		  (void **)&g_real_msb_send_config },
+		{ "_ZN13MediaSinkBase9ackFramesEij",
+		  "libreceiver-lib.so", "liblinux-head-unit.so",
+		  (void *)aaw_hook_msb_ackFrames,
+		  (void **)&g_real_msb_ack_frames },
 		{ "_ZN13DeviceManager15setByeByeReasonE12ByeByeReason",
 		  "liblinux-head-unit.so", NULL,
 		  (void *)aaw_hook_dm_setByeByeReason,
@@ -3044,40 +3255,8 @@ static void install_dual_nav_got_hooks(void)
 		      ctx.patched, ctx.modules_patched);
 }
 
-/* ---- AudioSink::addSupportedConfiguration PLT interposer ----
- * Stock LinuxAudioSinkBase::init (liblinux-head-unit.so 0x2f406) copies `max_unacked = 1`
- * (from CAndroidAutoMain::init 0x4fb57) into `AudioSink+0x20` (`MediaSinkBase::max_unacked`)
- * before calling `AudioSink::addSupportedConfiguration(sample_rate, num_bits, num_channels)`.
- * Because stock Gen5W_L Android Auto media audio streams uncompressed 48 kHz 16-bit stereo PCM
- * (~1 packet every 10-21 ms), `max_unacked = 1` forces stop-and-wait application ACKs over Wi-Fi,
- * causing Spotify/media underruns whenever RF jitter or 5 GHz contention delays a single ACK.
- * Raise `AudioSink+0x20` (`max_unacked`) from 1 -> 16 (opt-out: /run/iap2bt/aa.stock_audio_unacked). */
-__attribute__((visibility("default")))
-int _ZN9AudioSink25addSupportedConfigurationEjjj(
-	void *audio_sink, unsigned int sample_rate, unsigned int num_bits, unsigned int num_channels)
-{
-	typedef int (*AddAudioCfgFn)(void *, unsigned int, unsigned int, unsigned int);
-	static AddAudioCfgFn real = NULL;
-	AddAudioCfgFn fn = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
-	if (!fn) {
-		fn = (AddAudioCfgFn)dlsym(RTLD_NEXT, "_ZN9AudioSink25addSupportedConfigurationEjjj");
-		if (fn) __atomic_store_n(&real, fn, __ATOMIC_RELEASE);
-	}
-	if (!fn) return 0;
-
-	if (audio_sink != NULL &&
-	    __atomic_load_n(&g_aaw_hooks_active, __ATOMIC_ACQUIRE) &&
-	    (aaw_flags_get() & (AAW_F_OFF | AAW_F_STOCK_UNACKED | AAW_F_STOCK_AUNACKED)) == 0) {
-		int32_t *p_max_unacked = (int32_t *)((unsigned char *)audio_sink + 0x20);
-		int32_t cur = *p_max_unacked;
-		if (cur >= 1 && cur < 128) {
-			*p_max_unacked = 128;
-			cpaac_log_ext("aaw: increased AudioSink maxUnacked %d -> 128 (%u Hz %u-bit %u-ch PCM) for stutter-free Wi-Fi audio",
-				      (int)cur, sample_rate, num_bits, num_channels);
-		}
-	}
-	return fn(audio_sink, sample_rate, num_bits, num_channels);
-}
+/* AudioSink::mMaxUnacked (+0x28) is already 4096 in stock libreceiver-lib.so; +0x20 is
+ * available_type (1 = AUDIO_PCM) and must stay untouched. */
 
 /* ---- CAndroidAutoMain::initOptionalServices PLT interposer ---- */
 __attribute__((visibility("default")))
@@ -4038,8 +4217,9 @@ void _ZN13MessageRouter13queueOutgoingEhPvm(void *router, uint8_t ch, void *buf,
 					double gap = (g_aa_ev.hdr.seq != g_aa_ev.last_pushed_seq)
 						? 1000.0
 						: (double)g_aa_ev.period_ms;
-					if (g_aa_ev.last_push_ms <= 0.0 ||
-					    (now_ms - g_aa_ev.last_push_ms) >= gap) {
+					if ((g_aa_ev.last_push_ms <= 0.0 ||
+					     (now_ms - g_aa_ev.last_push_ms) >= gap) &&
+					    !aaw_tcp_is_stalled_for_bulk(__atomic_load_n(&g_aa_tcp_fd, __ATOMIC_ACQUIRE))) {
 						batch = aa_ev_build_batch_locked(&batch_len);
 						if (batch != NULL) {
 							send_ch = g_aa_ev.sensor_ch;

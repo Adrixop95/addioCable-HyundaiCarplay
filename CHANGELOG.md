@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.102 (2026-12-29)
+
+- Eliminates multi-second Wireless Android Auto `:5288` TCP backoff freezes (`#61`): batches outbound `MediaSinkBase::ackFrames` frames (holding flushes when `tcpi_unacked >= 2` so `packets_out < 4` preserves Linux 4.1 `TCP_THIN_LINEAR_TIMEOUTS` linear retransmits), sets `rto_min 80ms` and `ssthresh 64` on `10.42.0.0/24` so the first off-channel scan exits initial slow-start immediately, defers 2.2 KB EV `SensorBatch` frames during Wi-Fi stalls, and widens `VideoSink->mMaxUnacked` at its real `+0x28` offset (`100 -> 240` frames, `4.0 s`) without altering `+0x20` `MediaCodecType`.
+- Defaults `Automatic` 5 GHz hotspot bandwidth on European units (`14 dBm` SRD channel 149) to `20 MHz` HT20 (`bw_cap=0x1`, `vhtmode=0`, `+3` to `+6 dB` SNR margin over `40 MHz` VHT with `144 Mbps` 2x2 MIMO PHY headroom), strips stale `p2p_go_ht40`/`p2p_go_vht` lines from cached `boot-ap.conf` on upgrade, and sets `scan_freq` in `wpa_supplicant` (`#34`, `#61`, `#115`).
+- Absorbs single-pass phone off-channel Wi-Fi scans out of the box without adding voice or track-skip latency (`#34`, `#61`, `#115`, `#177`): raises CarPlay `type 102` buffered-music `extra_ms` default from `0` to `300 ms` (`~1.1 s` steady margin, configurable via `margin.conf`, leaving `type 100` Siri/calls/navigation untouched), and steps Wireless Android Auto 48 kHz media cushion directly `8 -> 22 -> 28` frames on the first `:5288` Wi-Fi stall or underrun.
+
 ## v1.2.101 (2026-12-29)
 
 - Hotspot recovery and reconnect fixes (`#187`, `#188`): `ap_keeper` now runs `ap_back` to write `/run/iap2bt/ap.ready` and configure DHCP/credentials when the hotspot finishes coming up after the initial `wait_ap` window, and `iap2bt` holds post-drop redials for up to 6 seconds while the hotspot or receiver becomes ready.

@@ -6060,8 +6060,9 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	double now = mono_ms();
 	int32_t latency = (int32_t)AT(s, 0x1a10), rtp_ofs = (int32_t)AT(s, 0x394);
 	if (session != P.session) {
-		long extra_ms = 0;
-		if (!off && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
+		long extra_ms = 300;
+		(void)conf_get(MARGIN_CONF, "extra_ms", &extra_ms);
+		if (!off && extra_ms > 0) {
 			uint32_t add = (uint32_t)((double)extra_ms * rate / 1000.0);
 			uint32_t cur = *(volatile const uint32_t *)((const char *)s + 0x1a10);
 			*(volatile uint32_t *)((char *)s + 0x1a10) = cur + add;
@@ -6081,9 +6082,10 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	} else if (latency != P.latency || rtp_ofs != P.rtp_ofs) {
 		L("playout (102): latency %d -> %d samples, rtp offset %d -> %d", P.latency, latency, P.rtp_ofs, rtp_ofs);
 		P.latency = latency, P.rtp_ofs = rtp_ofs;
-		long extra_ms = 0;
+		long extra_ms = 300;
 		int32_t sender = (int32_t)AT(s, 0x18f4);
-		if (!off && sender > 0 && latency == sender && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
+		(void)conf_get(MARGIN_CONF, "extra_ms", &extra_ms);
+		if (!off && sender > 0 && latency == sender && extra_ms > 0) {
 			uint32_t add = (uint32_t)((double)extra_ms * rate / 1000.0);
 			*(volatile uint32_t *)((char *)s + 0x1a10) = (uint32_t)latency + add;
 			L("playout (102): margin re-armed after the stream reset (+%ld ms), latency %d -> %u", extra_ms, latency, latency + add);
