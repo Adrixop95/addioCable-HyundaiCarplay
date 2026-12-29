@@ -8,6 +8,7 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 - Broadcom `bcmdhd` Wi-Fi teardown (`ap_down` / `off` / `uninstall`, and failed `reload-ap`) now resets `wl -i wlan0 scansuppress 0` so client Wi-Fi scanning (`iw dev wlan0 scan`) works again after stopping the SoftAP (while keeping `scansuppress 1` active whenever the SoftAP is running; `ioniqApp#138`).
 - Collecting logs is much faster: the privacy filter no longer runs its slow rules on lines that cannot need them (28 s to 0.3 s for one file, same result). `tests/redact-gate.sh` compares both ways with made-up private data for every rule.
 - `addioCable-logs.tar.gz` has `00-index.txt`: what each file is, where it comes from and whether it is whole. All logs in it end in `.log`, `iap2vs.log` is filtered once, and hotspot names, `password=` and SSH keys are masked as in IONIQ Tools.
+- `ht40-on` and `vht80-on` on the USB stick now also work after "5 GHz, narrow" was selected: they left `no_vht` in place, which wins, so the hotspot stayed at 20 MHz (#115).
 
 ## v1.2.104 (2026-12-29)
 

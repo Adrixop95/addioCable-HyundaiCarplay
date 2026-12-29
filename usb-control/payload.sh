@@ -1543,7 +1543,7 @@ if has_marker chanim-on; then
 fi
 
 if has_marker ht40-on; then
-	mkdir -p /rw_data/om/iap2; rm -f /rw_data/om/iap2/vht80; : > /rw_data/om/iap2/ht40; open_smack /rw_data/om/iap2/ht40
+	mkdir -p /rw_data/om/iap2; rm -f /rw_data/om/iap2/vht80 /rw_data/om/iap2/no_vht; : > /rw_data/om/iap2/ht40; open_smack /rw_data/om/iap2/ht40
 	consume_marker ht40-on
 	log "ht40-on: 5 GHz AP pinned to 40 MHz HT40 (ch 149+153, clear of 5.8 GHz DSRC) - rebooting"
 	reboot_hu; exit 0
@@ -1557,7 +1557,7 @@ if has_marker ht40-off; then
 fi
 
 if has_marker vht80-on; then
-	mkdir -p /rw_data/om/iap2; rm -f /rw_data/om/iap2/ht40; : > /rw_data/om/iap2/vht80; open_smack /rw_data/om/iap2/vht80
+	mkdir -p /rw_data/om/iap2; rm -f /rw_data/om/iap2/ht40 /rw_data/om/iap2/no_vht; : > /rw_data/om/iap2/vht80; open_smack /rw_data/om/iap2/vht80
 	consume_marker vht80-on
 	log "vht80-on: 5 GHz AP pinned to 80 MHz VHT80 (ch 149/80) - rebooting"
 	reboot_hu; exit 0
