@@ -2,8 +2,10 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
-## v1.2.104-beta1 (2026-12-29)
+## v1.2.104 (2026-12-29)
 
+- Fixes right-hand-drive (RHD) cold-boot dock side in Wireless CarPlay (`#194`): persists confirmed RHD state to `/rw_data/om/iap2/rhd.cache` (written once on change, zero ongoing flash wear) so `/info["rightHandDrive"]` stays `true` even when wireless CarPlay connects before `AppProjection` receives `GW_HU_PE_01` CAN / DB RHD status, triggers a one-shot reconnect on first-ever RHD `0 -> 1` discovery, and adds optional `rhd.conf` (`rhd-right` / `rhd-left` / `rhd-auto` USB markers).
+- Adds optional two-finger touch (pinch-to-zoom) for Wireless CarPlay (experimental, opt-in via `/rw_data/om/iap2/multitouch`, `#193`).
 - Adds Gen5W_L `260319` firmware support (experimental, road-test pending on Kia Sportage `NQ5`, `#180`): registers `260319` stock and patched `vbtd-51` hashes, `vbtd-63` dynamic ELF verification, `libCarPlayAppFramework.so`, and `libdlt.so.2.17.0` across `preflight.sh`, `iap2_bridge.sh`, and `iap2bt patch-vbtd`.
 - Pressing CarPlay or Star while the iPhone is still connecting no longer breaks that connection off: `/connect` leaves a Bluetooth session that is under way, and a Wi-Fi session of less than 20 s, alone.
 - `/switch-next` after a late answer: a caller that was told `BUSY` gets no switch later on. With one paired phone it no longer breaks off running Wireless Android Auto.

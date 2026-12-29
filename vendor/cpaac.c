@@ -1057,6 +1057,12 @@ EXPORT int32_t TXTRecordSetValue(void *txt, const char *key, uint8_t len, const 
 #define ULTRA_REPAIR_FLAG CPAAC_RUNDIR "/cpaac.ultra.repair"
 #define ULTRA_SPLIT_FORCE_FLAG CPAAC_RUNDIR "/cpaac.ultra.split_force"
 #define RHD_FLAG CPAAC_RUNDIR "/cpaac.rhd"
+#ifndef RHD_PERSIST_CACHE
+#define RHD_PERSIST_CACHE "/rw_data/om/iap2/rhd.cache"
+#endif
+#ifndef RHD_CONF_FILE
+#define RHD_CONF_FILE "/rw_data/om/iap2/rhd.conf"
+#endif
 #define SPLIT_FLAG CPAAC_RUNDIR "/cpaac.split"
 #define VS_DUMP CPAAC_RUNDIR "/vs-%d.bin"
 #define VS_DUMP_MAX (1u << 20)
@@ -1264,6 +1270,105 @@ static void sync_rhd_flag(int rhd)
 		}
 	}
 }
+
+/* ---- rhd persistence (#194) ----
+ * On cold boot AppProjection initializes isRHD (+0x1ff) = 0 and calls CarPlayAppFrameworkSetConfig
+ * with inRightHandDrive = 0 before CAN GW_HU_PE_01 / DB arrives. Wireless CarPlay can serve /info
+ * with rightHandDrive=false before AppProjection learns RHD=1. Persist confirmed RHD=1 once to
+ * RHD_PERSIST_CACHE (zero ongoing flash wear) and allow an optional manual override in RHD_CONF_FILE. */
+static double g_rhd_proc_start_ms;
+static int g_last_served_info_rhd = -1;
+static int g_rhd_reconn_done;
+static pthread_mutex_t g_rhd_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static double rhd_proc_age_ms(void)
+{
+	double now = mono_ms();
+	if (g_rhd_proc_start_ms <= 0.0) g_rhd_proc_start_ms = now;
+	return now - g_rhd_proc_start_ms;
+}
+
+static int rhd_read_conf(void)
+{
+	int fd = open(RHD_CONF_FILE, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	char buf[64];
+	ssize_t n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	if (n <= 0) return -1;
+	buf[n] = '\0';
+	char *p = buf;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	char *e = p + strlen(p);
+	while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = '\0';
+	if (strncasecmp(p, "rhd=", 4) == 0) p += 4;
+	while (*p == ' ' || *p == '\t') p++;
+	if (strcmp(p, "1") == 0 || strcasecmp(p, "right") == 0 || strcasecmp(p, "rhd") == 0 ||
+	    strcasecmp(p, "true") == 0 || strcasecmp(p, "on") == 0)
+		return 1;
+	if (strcmp(p, "0") == 0 || strcasecmp(p, "left") == 0 || strcasecmp(p, "lhd") == 0 ||
+	    strcasecmp(p, "false") == 0 || strcasecmp(p, "off") == 0)
+		return 0;
+	return -1;
+}
+
+static int rhd_read_cache(void)
+{
+	int fd = open(RHD_PERSIST_CACHE, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	char buf[16];
+	ssize_t n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	if (n <= 0) return -1;
+	buf[n] = '\0';
+	char *p = buf;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p == '1') return 1;
+	if (*p == '0') return 0;
+	return -1;
+}
+
+static void rhd_write_cache(int val)
+{
+	int v = val ? 1 : 0;
+	pthread_mutex_lock(&g_rhd_cache_mu);
+	if (rhd_read_cache() == v) {
+		pthread_mutex_unlock(&g_rhd_cache_mu);
+		return;
+	}
+	int fd = open(RHD_PERSIST_CACHE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd >= 0) {
+		const char *s = v ? "1\n" : "0\n";
+		ssize_t nw = write(fd, s, 2);
+		(void)fchmod(fd, 0644);
+		(void)fsetxattr(fd, "security.SMACK64", "*", 1, 0);
+		close(fd);
+		if (nw == 2 && rename(RHD_PERSIST_CACHE ".tmp", RHD_PERSIST_CACHE) == 0)
+			L("rhd: persisted %d -> %s", v, RHD_PERSIST_CACHE);
+		else
+			(void)unlink(RHD_PERSIST_CACHE ".tmp");
+	}
+	pthread_mutex_unlock(&g_rhd_cache_mu);
+}
+
+static int resolve_effective_rhd(int live_rhd)
+{
+	int conf = rhd_read_conf();
+	if (conf >= 0) return conf;
+	if (live_rhd == 1) {
+		rhd_write_cache(1);
+		return 1;
+	}
+	if (rhd_read_cache() == 1) {
+		if (live_rhd == 0 && rhd_proc_age_ms() >= 90000.0) {
+			rhd_write_cache(0);
+			return 0;
+		}
+		return 1;
+	}
+	return live_rhd;
+}
+/* ---- end of rhd persistence ---- */
 
 /* Mirror AppProjection's Split-Screen display state (1 when widthPixels <= 1360, e.g. 1280x720;
  * 0 when full-screen 1920x720) into /run/iap2bt/cpaac.split ("1\n" or "0\n") so iap2vs automatically
@@ -2218,9 +2323,16 @@ EXPORT void *AirPlayCopyServerInfo(void *a, void *b, void *c, void *d, void *e, 
 		struct cfl rc;
 		if (cfl_load(&rc)) {
 			const void *rv = cfl_get(&rc, info, "rightHandDrive");
-			if (rv && (rv == *rc.yes || rv == *rc.no)) {
-				info_rhd = (rv == *rc.yes) ? 1 : 0;
-				sync_rhd_flag(info_rhd);
+			int raw_rhd = (rv == *rc.yes) ? 1 : ((rv == *rc.no) ? 0 : -1);
+			int eff_rhd = resolve_effective_rhd(raw_rhd);
+			if (eff_rhd >= 0) {
+				if (eff_rhd != raw_rhd) {
+					cfl_set(&rc, info, "rightHandDrive", eff_rhd ? *rc.yes : *rc.no);
+					L("rhd: /info rightHandDrive overridden %d -> %d", raw_rhd, eff_rhd);
+				}
+				info_rhd = eff_rhd;
+				__atomic_store_n(&g_last_served_info_rhd, eff_rhd, __ATOMIC_RELEASE);
+				sync_rhd_flag(eff_rhd);
 			}
 			const void *nv = cfl_get(&rc, info, "nightMode");
 			int info_nm = (nv == *rc.yes) ? 1 : ((nv == *rc.no) ? 0 : -1);
@@ -3171,14 +3283,28 @@ static void mt_qt_event(const struct qt_list *list)
 }
 
 /* QWindowSystemInterface::handleTouchEvent(QWindow *, [ulong time,] QTouchDevice *, const QList<TouchPoint> &,
- * Qt::KeyboardModifiers). The one without a time may call the other one. */
-static __thread int mt_in_qt;
+ * Qt::KeyboardModifiers). The one without a time may call the other one. Use pthread_key_t instead of __thread
+ * so -nostdlib -Wl,--no-undefined builds against unit/libs/ never emit an undefined __tls_get_addr reference. */
+static pthread_once_t mt_qt_once = PTHREAD_ONCE_INIT;
+static pthread_key_t mt_qt_key;
+static int mt_qt_key_ok;
+static void mt_qt_key_init(void) { mt_qt_key_ok = (pthread_key_create(&mt_qt_key, NULL) == 0); }
+static uintptr_t mt_in_qt_get(void)
+{
+	pthread_once(&mt_qt_once, mt_qt_key_init);
+	return mt_qt_key_ok ? (uintptr_t)pthread_getspecific(mt_qt_key) : 0;
+}
+static void mt_in_qt_set(uintptr_t v)
+{
+	pthread_once(&mt_qt_once, mt_qt_key_init);
+	if (mt_qt_key_ok) (void)pthread_setspecific(mt_qt_key, (const void *)v);
+}
 EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowmP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE(
 	void *win, unsigned long time, void *dev, const struct qt_list *points, int mods)
 {
 	static void (*real)(void *, unsigned long, void *, const struct qt_list *, int);
 	if (!real) real = (void (*)(void *, unsigned long, void *, const struct qt_list *, int))mt_qt_real(__func__);
-	if (!mt_in_qt) mt_qt_event(points);
+	if (!mt_in_qt_get()) mt_qt_event(points);
 	if (real) real(win, time, dev, points, mods);
 }
 EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE(
@@ -3187,9 +3313,10 @@ EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDevi
 	static void (*real)(void *, void *, const struct qt_list *, int);
 	if (!real) real = (void (*)(void *, void *, const struct qt_list *, int))mt_qt_real(__func__);
 	mt_qt_event(points);
-	mt_in_qt++;
+	uintptr_t d = mt_in_qt_get();
+	mt_in_qt_set(d + 1);
 	if (real) real(win, dev, points, mods);
-	mt_in_qt--;
+	mt_in_qt_set(d);
 }
 /* ---- end of two fingers ---- */
 
@@ -4085,6 +4212,116 @@ static void maybe_schedule_resize_reconnect(void *priv, void *sess_hint, const c
 	}
 }
 
+typedef struct {
+	void       *priv;
+	void       *sess;
+	const char *where;
+} RhdReconnArg;
+
+static void *rhd_reconn_thread(void *argp)
+{
+	RhdReconnArg *a = (RhdReconnArg *)argp;
+	usleep(200000);
+	if (disabled() || access(NORESIZE_RECONN_FLAG, F_OK) == 0 ||
+	    __atomic_load_n(&g_last_served_info_rhd, __ATOMIC_ACQUIRE) != 0 ||
+	    __atomic_load_n(&g_rhd_reconn_done, __ATOMIC_ACQUIRE)) {
+		pthread_mutex_lock(&g_sess_mu);
+		if (g_resize_sess == a->sess) g_resize_sess = NULL;
+		pthread_mutex_unlock(&g_sess_mu);
+		free(a);
+		return NULL;
+	}
+	void *cur_srv = NULL, *cur_sess = NULL;
+	pthread_mutex_lock(&g_sess_mu);
+	cur_srv = *(void * const *)((const unsigned char *)a->priv + 0x238);
+	cur_sess = *(void * const *)((const unsigned char *)a->priv + 0x240);
+	int still_same = (cur_srv != NULL && cur_sess == a->sess);
+	if (!still_same && g_resize_sess == a->sess) g_resize_sess = NULL;
+	pthread_mutex_unlock(&g_sess_mu);
+	if (!still_same || !session_is_wireless(cur_sess)) {
+		free(a);
+		return NULL;
+	}
+
+	static pthread_mutex_t cf_mu = PTHREAD_MUTEX_INITIALIZER;
+	static SrvCtlFn srv_ctl;
+	static void *cf_session_died;
+	pthread_mutex_lock(&cf_mu);
+	if (!srv_ctl)
+		srv_ctl = (SrvCtlFn)dlsym(RTLD_DEFAULT, "AirPlayReceiverServerControl");
+	if (!cf_session_died) {
+		void *(*cfstr_mk)(void *, const char *, uint32_t) =
+			(void *(*)(void *, const char *, uint32_t))dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
+		if (cfstr_mk)
+			cf_session_died = cfstr_mk(NULL, "sessionDied", 0x08000100 /* kCFStringEncodingUTF8 */);
+	}
+	SrvCtlFn fn = srv_ctl;
+	void *cmd = cf_session_died;
+	pthread_mutex_unlock(&cf_mu);
+
+	if (!fn || !cmd) {
+		L("rhd: cannot request RHD reconnect (AirPlayReceiverServerControl/CFString missing)");
+		pthread_mutex_lock(&g_sess_mu);
+		if (g_resize_sess == a->sess) g_resize_sess = NULL;
+		pthread_mutex_unlock(&g_sess_mu);
+		free(a);
+		return NULL;
+	}
+	__atomic_store_n(&g_rhd_reconn_done, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_resize_reconnect, 1, __ATOMIC_RELEASE);
+	L("rhd: rightHandDrive changed 0 -> 1 (%s) during wireless session -> requesting reconnect for RHD dock", a->where);
+	int32_t st = fn(cur_srv, 1 /* kCFObjectFlagAsync */, cmd, cur_sess, NULL, NULL);
+	if (st != 0) {
+		__atomic_store_n(&g_rhd_reconn_done, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_resize_reconnect, 0, __ATOMIC_RELEASE);
+		L("rhd: AirPlayReceiverServerControl(sessionDied) returned %d", (int)st);
+	}
+	free(a);
+	return NULL;
+}
+
+static void maybe_schedule_rhd_reconnect(void *priv, const char *where)
+{
+	if (!priv || disabled() || access(NORESIZE_RECONN_FLAG, F_OK) == 0) return;
+	if (__atomic_load_n(&g_last_served_info_rhd, __ATOMIC_ACQUIRE) != 0) return;
+	if (__atomic_load_n(&g_rhd_reconn_done, __ATOMIC_ACQUIRE)) return;
+	void *srv = *(void * const *)((const unsigned char *)priv + 0x238);
+	void *sess = *(void * const *)((const unsigned char *)priv + 0x240);
+	if (!srv || !sess || !session_is_wireless(sess)) return;
+
+	pthread_mutex_lock(&g_sess_mu);
+	if (g_resize_sess == sess) {
+		pthread_mutex_unlock(&g_sess_mu);
+		return;
+	}
+	g_resize_sess = sess;
+	pthread_mutex_unlock(&g_sess_mu);
+
+	RhdReconnArg *a = (RhdReconnArg *)malloc(sizeof(*a));
+	if (!a) {
+		pthread_mutex_lock(&g_sess_mu);
+		if (g_resize_sess == sess) g_resize_sess = NULL;
+		pthread_mutex_unlock(&g_sess_mu);
+		return;
+	}
+	a->priv = priv;
+	a->sess = sess;
+	a->where = where ? where : "SetConfig";
+
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_t tid;
+	int prc = pthread_create(&tid, &attr, rhd_reconn_thread, a);
+	pthread_attr_destroy(&attr);
+	if (prc != 0) {
+		pthread_mutex_lock(&g_sess_mu);
+		if (g_resize_sess == sess) g_resize_sess = NULL;
+		pthread_mutex_unlock(&g_sess_mu);
+		free(a);
+	}
+}
+
 EXPORT int32_t _Z24CarPlayAppFrameworkStartP26CarPlayAppFrameworkPrivate(void *priv)
 {
 	static CpStartFn real;
@@ -4118,7 +4355,12 @@ EXPORT int32_t _Z28CarPlayAppFrameworkSetConfigP26CarPlayAppFrameworkPrivateP25C
 			                                __atomic_load_n(&g_cp_started, __ATOMIC_ACQUIRE));
 		}
 		int32_t rhd = *(const int32_t *)((const unsigned char *)cfg + 0x3c);
-		if (rhd == 0 || rhd == 1) sync_rhd_flag(rhd);
+		if (rhd == 0 || rhd == 1) {
+			int eff_rhd = resolve_effective_rhd(rhd);
+			if (eff_rhd >= 0) sync_rhd_flag(eff_rhd);
+			if (rhd == 1 && eff_rhd == 1)
+				maybe_schedule_rhd_reconnect(priv, "SetConfig");
+		}
 	}
 	return rc;
 }
@@ -4130,7 +4372,13 @@ EXPORT int32_t _Z36CarPlayAppFrameworkSetRightHandDriveP26CarPlayAppFrameworkPri
 	if (!real)
 		real = (CpSetRhdFn)next("_Z36CarPlayAppFrameworkSetRightHandDriveP26CarPlayAppFrameworkPrivatei");
 	if (!real) return ERR_PARAM;
-	if (!disabled() && rhd >= 0) sync_rhd_flag(rhd != 0);
+	if (!disabled() && rhd >= 0) {
+		int live = rhd != 0 ? 1 : 0;
+		int eff_rhd = resolve_effective_rhd(live);
+		if (eff_rhd >= 0) sync_rhd_flag(eff_rhd);
+		if (live == 1 && eff_rhd == 1)
+			maybe_schedule_rhd_reconnect(priv, "SetRightHandDrive");
+	}
 	return real(priv, rhd);
 }
 
@@ -7712,6 +7960,7 @@ __attribute__((constructor)) static void hello(void)
 	size_t elen = strlen(exe), slen = sizeof app_suffix - 1;
 	int is_app_proj = (elen >= slen && strcmp(exe + elen - slen, app_suffix) == 0);
 	if (is_app_proj) {
+		g_rhd_proc_start_ms = mono_ms();
 		snapshot_prev_log_on_restart();
 		(void)unlink(WIRED_ACTIVE_FLAG);
 	}
@@ -7734,6 +7983,8 @@ __attribute__((constructor)) static void hello(void)
 	}
 	/* also in mode=aa: IONIQ Tools can switch to CarPlay later without a new AppProjection */
 	if (!off && is_app_proj) {
+		int init_rhd = resolve_effective_rhd(-1);
+		if (init_rhd >= 0) sync_rhd_flag(init_rhd);
 		pthread_t tid;
 		pthread_attr_t attr;
 		pthread_attr_init(&attr);

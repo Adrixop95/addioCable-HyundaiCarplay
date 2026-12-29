@@ -31,6 +31,7 @@
 #   cmd-off        nothing goes to the car any more (at once + next boots)
 #   dock-bottom    CarPlay dock at the bottom of the screen (iOS shows the climate there); same rules
 #   dock-default   back to the stock dock
+#   rhd-right/left/auto  force CarPlay right-hand drive (dock right), left-hand drive (dock left), or auto (default)
 #   frames-on/off  live exact-frame playout timeline toggle (default: on)
 #   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
 #   aa-precond-on/off  live: battery preconditioning on the way to a fast charger in Google Maps / Apple Maps EV Routing (default: off)
@@ -164,7 +165,7 @@ find_marker() {
 }
 has_marker() { [ -n "$(find_marker "$1")" ]; }
 # All markers, except those for the flight recorder itself.
-MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
+MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
 # Windows hides ".txt", so a file made as "diag-on" is often "diag-on.txt". Many markers are looked up by their exact
 # name; give them that one.
 plain_markers() {
@@ -1041,6 +1042,37 @@ if has_marker theme-vehicle || has_marker theme-sensor || has_marker theme-eithe
 		for m in theme-vehicle theme-sensor theme-either theme-dark theme-light; do consume_marker "$m"; done
 	fi
 	if has_marker deploy || has_marker deploy-all; then log "theme: a deploy is pending - continuing"; else exit 0; fi
+fi
+
+if has_marker rhd-right || has_marker rhd-left || has_marker rhd-auto; then
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	RV="auto"
+	has_marker rhd-left && RV="left"
+	has_marker rhd-right && RV="right"
+	_rhd_ok=0
+	if [ "$RV" = "auto" ]; then
+		rm -f /rw_data/om/iap2/rhd.conf
+		[ ! -e /rw_data/om/iap2/rhd.conf ] && _rhd_ok=1
+		[ "$_rhd_ok" = "1" ] && log "rhd-auto: CarPlay RHD/LHD mode returned to automatic detection (from next CarPlay connect)"
+	else
+		if printf '%s\n' "$RV" > /rw_data/om/iap2/rhd.conf.tmp && mv /rw_data/om/iap2/rhd.conf.tmp /rw_data/om/iap2/rhd.conf; then
+			open_smack /rw_data/om/iap2/rhd.conf
+			if [ "$RV" = "right" ]; then
+				printf '1\n' > /run/iap2bt/cpaac.rhd.tmp 2>/dev/null && mv /run/iap2bt/cpaac.rhd.tmp /run/iap2bt/cpaac.rhd && open_smack /run/iap2bt/cpaac.rhd
+			else
+				printf '0\n' > /run/iap2bt/cpaac.rhd.tmp 2>/dev/null && mv /run/iap2bt/cpaac.rhd.tmp /run/iap2bt/cpaac.rhd && open_smack /run/iap2bt/cpaac.rhd
+			fi
+			_rhd_ok=1
+			log "rhd-$RV: CarPlay driver side forced to $RV (persistent; reconnect CarPlay to apply)"
+		else
+			rm -f /rw_data/om/iap2/rhd.conf.tmp /run/iap2bt/cpaac.rhd.tmp
+			log "rhd-$RV: failed to write /rw_data/om/iap2/rhd.conf (marker kept)"
+		fi
+	fi
+	if [ "$_rhd_ok" = "1" ]; then
+		for m in rhd-right rhd-left rhd-auto; do consume_marker "$m"; done
+	fi
+	if has_marker deploy || has_marker deploy-all; then log "rhd: a deploy is pending - continuing"; else exit 0; fi
 fi
 
 if [ -f "$usb_root/altopus48-on" ] || [ -f "$usb_root/altopus48-off" ]; then

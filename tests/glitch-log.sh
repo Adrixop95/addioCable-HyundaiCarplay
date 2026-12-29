@@ -98,6 +98,8 @@ static int cfl_load(struct cfl *c) { (void)c; return 0; }
 static const void *cfl_get(const struct cfl *c, const void *d, const char *k) { (void)c, (void)d, (void)k; return NULL; }
 static void cfl_set(const struct cfl *c, void *d, const char *k, const void *v) { (void)c, (void)d, (void)k, (void)v; }
 static void sync_rhd_flag(int r) { (void)r; }
+static int g_last_served_info_rhd = -1;
+static int resolve_effective_rhd(int r) { return r; }
 static int g_cp_raw_night, g_cp_raw_night_seen, g_cp_applied_night = -1;
 static int cpaac_resolve_night_mode(int v) { return v; }
 static int vs_effective(void) { return vs_flag || apps_flag || classic_vs_flag; }

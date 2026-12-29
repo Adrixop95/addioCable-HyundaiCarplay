@@ -150,6 +150,7 @@ jobs:
           sh tests/tun-record.sh
           sh tests/np-resync.sh
           sh tests/multitouch.sh
+          sh tests/rhd-persist.sh
           sh tests/dual-nav.sh
           sh tests/aa-dpi.sh
           sh tests/aa-split.sh
