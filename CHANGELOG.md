@@ -2,6 +2,10 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.100 (2026-12-29)
+
+- Prevents a rare `systemd` 225 boot freeze on built-in Wi-Fi head units (`#180`, `#181`): `oem_wifi_stop()` now stops `supplicantmanager.path` and `supplicantmanager.service` before running `systemctl mask --runtime`, and only masks once `ActiveState` is `inactive` or `failed` so `daemon-reload` never clears `ExecStart` while the `Type=notify` unit is mid-start (`s->type == SERVICE_ONESHOT`).
+
 ## v1.2.99 (2026-12-29)
 
 - Adds `GET /switch-next` to `iap2bt` (`127.0.0.1:7099`) for one-press cycling across paired wireless CarPlay and Android Auto phones (`ioniqApp#121`), returning an immediate status reply (`OK`, `ONLY_ONE`, `NO_PHONE`) before Bluetooth and projection handoff and advancing immediately across out-of-range phones on consecutive presses.
