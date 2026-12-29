@@ -2269,7 +2269,8 @@ audio_bind(){
   fi
   if [ -f "$OM/iap2/aa_dhu" ]; then
     cp "$OM/iap2/aa_dhu" "$R/aa.dhu"; chmod 644 "$R/aa.dhu"; chsmack -a '*' "$R/aa.dhu" 2>/dev/null
-    L "Android Auto head unit names: Google / Desktop Head Unit (aa.dhu: $(tr -d '\r\n' < "$R/aa.dhu"))"
+    _dhu_v=$(tr -d '\r\n' < "$R/aa.dhu" 2>/dev/null || true)
+    L "Android Auto head unit names: Google / Desktop Head Unit (aa.dhu: ${_dhu_v:-both})"
   fi
   _aadpi=""; _aadpi_src=""
   for _dpf in /rw_data/ioniqapp/aa_dpi "$OM/iap2/aa_dpi"; do

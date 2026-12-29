@@ -574,7 +574,7 @@ if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has
 			echo "== display override =="; ls -l /rw_data/om/iap2/display.conf /rw_data/om/iap2/display_stock 2>&1; cat /rw_data/om/iap2/display.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.display 2>&1
 			echo "== display corners =="; cat /rw_data/om/iap2/corners.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.corners 2>&1; grep -a 'corners:' /run/iap2bt/cpaac.log 2>/dev/null | tail -3
 			echo "== aa dpi =="; ls -l /rw_data/ioniqapp/aa_dpi /rw_data/om/iap2/aa_dpi /run/iap2bt/aa.dpi 2>&1; cat /rw_data/ioniqapp/aa_dpi /rw_data/om/iap2/aa_dpi /run/iap2bt/aa.dpi 2>&1; grep -a 'aaw-dpi:' /run/iap2bt/cpaac.log 2>/dev/null | tail -3
-			echo "== aa dhu =="; ls -l /rw_data/om/iap2/aa_dhu /run/iap2bt/aa.dhu 2>&1; cat /run/iap2bt/aa.dhu 2>&1; grep -a 'aaw-dhu:' /run/iap2bt/cpaac.log 2>/dev/null | tail -3
+			echo "== aa dhu =="; ls -l /rw_data/om/iap2/aa_dhu /run/iap2bt/aa.dhu 2>&1; cat /run/iap2bt/aa.dhu 2>&1; grep 'aaw-dhu:' /run/iap2bt/cpaac.log 2>/dev/null | tail -3
 			echo "-- descriptor --"; grep -a 'screenDisplay' /run/iap2bt/cpaac.log 2>/dev/null | tail -3; grep -a 'display override' /rw_data/om/iap2-bridge-boot.log 2>/dev/null | tail -2
 			echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
 			echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
