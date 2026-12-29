@@ -106,6 +106,15 @@ jobs:
           PUBLIC_RELEASE=1 CPINC=build/iap2-bridge/out/cpaac-sock/cpaac.inc ./build/iap2-bridge/make_bundle.sh
           ./scripts/make-release.sh --zips-dir dist/zips
           . ./third_party/ioniqapp.env
+          case "${{ github.ref_type }}:${{ github.ref_name }}" in
+            tag:*-beta*|tag:*-rc*|tag:*-alpha*) ;;
+            tag:v*)
+              case "$IONIQAPP_VERSION" in
+                *-beta*|*-rc*|*-alpha*)
+                  echo "error: stable release ${{ github.ref_name }} cannot bundle pre-release IONIQ Tools ($IONIQAPP_VERSION)" >&2
+                  exit 1 ;;
+              esac ;;
+          esac
           git init /tmp/ioniqApp-src
           git -C /tmp/ioniqApp-src remote add origin https://github.com/LocalPaperAI/ioniqApp.git
           git -C /tmp/ioniqApp-src fetch --depth 1 origin "$IONIQAPP_REF"
