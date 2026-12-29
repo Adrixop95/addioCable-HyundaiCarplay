@@ -339,7 +339,7 @@ int main(void)
 	return 0;
 }
 EOC
-	"$CC_BIN" -Wall -Wextra -Werror -D_GNU_SOURCE -I"$TMP" "$TMP/test_aaw.c" -o "$TMP/test_aaw"
+	"$CC_BIN" -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -D_GNU_SOURCE -I"$TMP" "$TMP/test_aaw.c" -o "$TMP/test_aaw"
 	"$TMP/test_aaw" || fail "aawireless 0x8006 strip / deinit test failed"
 
 	# Part D: wired USB ncm0 passthrough + wireless teardown peer classifier from vendor/cpaac.c
@@ -425,7 +425,7 @@ int main(void) {
 	return 0;
 }
 EOC
-	"$CC_BIN" -Wall -Wextra -Werror -Wno-unused-function -I"$TMP" "$TMP/test_wired.c" -o "$TMP/test_wired"
+	"$CC_BIN" -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -I"$TMP" "$TMP/test_wired.c" -o "$TMP/test_wired"
 	"$TMP/test_wired" || fail "cpaac wired ncm0 passthrough test failed"
 	echo "vehicle-matrix: ok ($n_veh vehicles + 0x8006 PNG strip + deinit UAF + wired ncm0)"
 else
