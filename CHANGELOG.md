@@ -2,8 +2,10 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
-## Unreleased
+## v1.2.105-beta1 (2026-12-29)
 
+- Experimental opt-in MAX20037 SDP reconfiguration for direct-plugged USB Wi-Fi adapters on Wi-Fi-less units (`max20037-sdp-on` / `max20037-sdp-off` USB markers, off by default, `ioniqApp#136`): switches the front USB port's Maxim MAX20037 from stock BC1.2 CDP (`0x4c`) to pure High-Speed SDP pass-through (`0x0c`) with a 1 s VBUS cold-cycle once per boot before loading the USB Wi-Fi driver. Skips automatically if USB storage is attached and restores CDP (`0x4c`) after 6 s if no supported USB Wi-Fi adapter enumerates so direct-plugged phones keep 1.5 A charging.
+- Wireless Android Auto shim (`AudioPlayer::startPipeline`): checks GLib `g_object_class_find_property` and `g_signal_lookup` before applying GstQueue-only `max-size-*` properties or connecting `underrun` to `AudioPlayer+0x108` (`GstAudioConvert` on Gen5W_L `260128`/`260319`/`260820`), eliminating harmless GLib warnings while keeping `appsrc`/`alsasink` tuning and Media rebuffering active (`#180`).
 - CarPlay opens immediately (~2 s instead of ~13 s) when the phone connects before Home finishes loading: ends leftover pre-session screen borrows from the start screen with `ChangeModes(Screen=Take)` before `RequestUI`, without touching audio or active cameras/pop-ups (`#196`).
 - Broadcom `bcmdhd` Wi-Fi teardown (`ap_down` / `off` / `uninstall`, and failed `reload-ap`) now resets `wl -i wlan0 scansuppress 0` so client Wi-Fi scanning (`iw dev wlan0 scan`) works again after stopping the SoftAP (while keeping `scansuppress 1` active whenever the SoftAP is running; `ioniqApp#138`).
 - Collecting logs is much faster: the privacy filter no longer runs its slow rules on lines that cannot need them (28 s to 0.3 s for one file, same result). `tests/redact-gate.sh` compares both ways with made-up private data for every rule.

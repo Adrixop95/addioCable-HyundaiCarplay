@@ -23,6 +23,120 @@ case "$(basename "$0")" in *uninstall*) MODE=uninstall ;; *off*) MODE=off ;; *st
 [ -n "${1:-}" ] && MODE=$1
 USB_WIFI=$OM/iap2/usb-wifi
 USB_LOCK=/run/addio-usb-start
+MOUNTS=${MOUNTS:-/proc/mounts}
+usb_mounts(){
+  while read -r _um_dev _um_dir _um_rest; do
+    case "$_um_dir" in /media/usb*|/run/media*|/mnt/usb*) printf '%s\n' "$_um_dir" ;; esac
+  done 2>/dev/null < "$MOUNTS"
+}
+MAX20037_SYSFS=${MAX20037_SYSFS:-/sys}
+MAX20037_VBUS_SLEEP=${MAX20037_VBUS_SLEEP:-1}
+MAX20037_POLL_MAX=${MAX20037_POLL_MAX:-6}
+MAX20037_POLL_STEP=${MAX20037_POLL_STEP:-1}
+max20037_log(){
+  if command -v L >/dev/null 2>&1 && [ -n "${LOG:-}" ]; then
+    L "$*"
+  else
+    mkdir -p "$R" 2>/dev/null
+    printf '[%s] %s\n' "$(date '+%H:%M:%S' 2>/dev/null)" "$*" >> "$R/max20037.log" 2>/dev/null || :
+    if command -v usb_watch >/dev/null 2>&1; then usb_watch "$*"; fi
+  fi
+}
+max20037_replay_log(){
+  [ -s "$R/max20037.log" ] || return 0
+  cat "$R/max20037.log" >> "$LOG" 2>/dev/null || :
+  rm -f "$R/max20037.log" 2>/dev/null || :
+}
+# Opt-in (ioniqApp#136): switch the front USB port's Maxim MAX20037 charger emulator from stock
+# BC1.2 CDP (reg 0x02 = 0x4c) to pure High-Speed SDP pass-through (0x0c) with a 1 s VBUS cold-cycle
+# once per boot before USB Wi-Fi driver load. Never cuts VBUS while USB storage is attached, and
+# restores CDP 0x4c automatically if no supported USB Wi-Fi adapter enumerates within ~6 s.
+max20037_sdp_apply(){
+  [ -f "$OM/iap2/max20037_sdp" ] && [ -d "$USB_WIFI" ] || return 0
+  [ ! -e "$R/max20037.done" ] || return 0
+  if [ -n "$(usb_mounts)" ]; then
+    max20037_log "max20037: skipped (USB storage mounted)"
+    return 0
+  fi
+  for _m37_sd in "$MAX20037_SYSFS"/block/sd*; do
+    [ -e "$_m37_sd" ] || continue
+    if [ "$(cat "$_m37_sd/removable" 2>/dev/null)" = 1 ]; then
+      max20037_log "max20037: skipped (removable USB storage ${_m37_sd##*/} present)"
+      return 0
+    fi
+    case "$(readlink -f "$_m37_sd" 2>/dev/null || readlink "$_m37_sd" 2>/dev/null || true)" in
+      */usb*)
+        max20037_log "max20037: skipped (USB block device ${_m37_sd##*/} present)"
+        return 0 ;;
+    esac
+  done
+  _m37_set=$(command -v i2cset 2>/dev/null || true)
+  [ -n "$_m37_set" ] || { [ -x /usr/sbin/i2cset ] && _m37_set=/usr/sbin/i2cset; }
+  _m37_get=$(command -v i2cget 2>/dev/null || true)
+  [ -n "$_m37_get" ] || { [ -x /usr/sbin/i2cget ] && _m37_get=/usr/sbin/i2cget; }
+  if [ -z "$_m37_set" ] || [ -z "$_m37_get" ]; then
+    max20037_log "max20037: skipped (i2cset/i2cget not found)"
+    return 0
+  fi
+  _m37_addr=""; _m37_dev=""
+  if [ -d "$MAX20037_SYSFS/bus/i2c/devices/7-0030" ]; then
+    _m37_addr=0x30; _m37_dev="$MAX20037_SYSFS/bus/i2c/devices/7-0030"
+  elif [ -d "$MAX20037_SYSFS/bus/i2c/devices/7-0033" ]; then
+    _m37_addr=0x33; _m37_dev="$MAX20037_SYSFS/bus/i2c/devices/7-0033"
+  else
+    max20037_log "max20037: skipped (no 7-0030 or 7-0033 I2C device)"
+    return 0
+  fi
+  mkdir -p "$R" 2>/dev/null
+  : > "$R/max20037.done" 2>/dev/null || :
+  _m37_r0_pre=$("$_m37_get" -f -y 7 "$_m37_addr" 0x00 2>/dev/null || true)
+  _m37_r2_pre=$("$_m37_get" -f -y 7 "$_m37_addr" 0x02 2>/dev/null || true)
+  max20037_log "max20037: i2c-7 $_m37_addr before: reg00=${_m37_r0_pre:-err} reg02=${_m37_r2_pre:-err}"
+  if ! "$_m37_set" -f -y 7 "$_m37_addr" 0x02 0x0c 2>/dev/null; then
+    max20037_log "max20037: i2cset reg02=0x0c failed - leaving VBUS untouched"
+    return 0
+  fi
+  if [ -w "$_m37_dev/vbus" ]; then
+    echo 0 > "$_m37_dev/vbus" 2>/dev/null || true
+    [ "$MAX20037_VBUS_SLEEP" = 0 ] || sleep "$MAX20037_VBUS_SLEEP"
+    echo 1 > "$_m37_dev/vbus" 2>/dev/null || true
+    _m37_vbus_how="sysfs vbus"
+  else
+    case "$_m37_r0_pre" in
+      0x[0-9a-fA-F]*)
+        _m37_r0_off=$(printf '0x%02x' $(( $_m37_r0_pre & 0xdf )))
+        _m37_r0_on=$(printf '0x%02x' $(( $_m37_r0_pre | 0x20 )))
+        "$_m37_set" -f -y 7 "$_m37_addr" 0x00 "$_m37_r0_off" 2>/dev/null || true
+        [ "$MAX20037_VBUS_SLEEP" = 0 ] || sleep "$MAX20037_VBUS_SLEEP"
+        "$_m37_set" -f -y 7 "$_m37_addr" 0x00 "$_m37_r0_on" 2>/dev/null || true
+        _m37_vbus_how="reg00 EN_DCDC ($_m37_r0_off->$_m37_r0_on)" ;;
+      *)
+        _m37_vbus_how="skipped (no vbus sysfs and unreadable reg00)" ;;
+    esac
+  fi
+  _m37_t0=""; read -r _m37_t0 _m37_rest 2>/dev/null < "${UPTIME_FILE:-/proc/uptime}" || _m37_t0=""
+  _m37_found=0; _m37_i=0
+  while [ "$_m37_i" -lt "$MAX20037_POLL_MAX" ]; do
+    if sh "$USB_WIFI/usb-wifi.sh" present >/dev/null 2>&1; then
+      _m37_found=1; break
+    fi
+    [ "$MAX20037_POLL_STEP" = 0 ] || sleep "$MAX20037_POLL_STEP"
+    _m37_i=$((_m37_i + 1))
+  done
+  if [ "$_m37_found" = 0 ] && sh "$USB_WIFI/usb-wifi.sh" present >/dev/null 2>&1; then
+    _m37_found=1
+  fi
+  _m37_r0_post=$("$_m37_get" -f -y 7 "$_m37_addr" 0x00 2>/dev/null || true)
+  _m37_r2_post=$("$_m37_get" -f -y 7 "$_m37_addr" 0x02 2>/dev/null || true)
+  if [ "$_m37_found" = 1 ]; then
+    _m37_t1=""; read -r _m37_t1 _m37_rest 2>/dev/null < "${UPTIME_FILE:-/proc/uptime}" || _m37_t1=""
+    max20037_log "max20037: SDP 0x0c + VBUS cycle ($_m37_vbus_how) OK: reg00=${_m37_r0_post:-err} reg02=${_m37_r2_post:-err}, USB Wi-Fi enumerated after ${_m37_i}s (t0=${_m37_t0:-?} t1=${_m37_t1:-?})"
+  else
+    "$_m37_set" -f -y 7 "$_m37_addr" 0x02 0x4c 2>/dev/null || true
+    _m37_r2_rst=$("$_m37_get" -f -y 7 "$_m37_addr" 0x02 2>/dev/null || true)
+    max20037_log "max20037: no USB Wi-Fi adapter enumerated within ${MAX20037_POLL_MAX}s after VBUS cycle ($_m37_vbus_how; reg00=${_m37_r0_post:-err} reg02=${_m37_r2_post:-err}) - restored CDP 0x4c (reg02=${_m37_r2_rst:-err}) for 1.5 A phone charging"
+  fi
+}
 if [ -d "$USB_WIFI" ] && [ -r "$USB_WIFI/usb-projection.sh" ]; then
   . "$USB_WIFI/usb-projection.sh"
   usb_enter "$MODE"
@@ -50,13 +164,7 @@ DEFAULT_SSID=Hyundai-CarPlay
 VBT_CONF=${IAP2_VBT_CONF:-/app/data/vbt/VBTConfig.json}
 WLAN_ADDR_FILE=${IAP2_WLAN_ADDR_FILE:-/sys/class/net/wlan0/address}
 # No awk: this is asked some 20 times before the phone is dialled, and a process start takes ~65 ms at boot.
-# Defined before vbt_custom_name so top-level refresh_vbt_name can check USB iap2_model_ssid cleanly.
-MOUNTS=${MOUNTS:-/proc/mounts}
-usb_mounts(){
-  while read -r _um_dev _um_dir _um_rest; do
-    case "$_um_dir" in /media/usb*|/run/media*|/mnt/usb*) printf '%s\n' "$_um_dir" ;; esac
-  done 2>/dev/null < "$MOUNTS"
-}
+# usb_mounts is defined above (before usb_enter) so both MAX20037 and top-level refresh_vbt_name can use it.
 # Auto-name the AP SSID from the car's custom Bluetooth "Device Name" when set in Hyundai Bluetooth
 # Settings (ioniqApp#25; opt-out: $OM/iap2/model_ssid or USB iap2_model_ssid), otherwise per vehicle
 # model (VBTConfig.json "Default Device Name"). LG firmware writes "Soul" as an early-boot placeholder:
@@ -2904,6 +3012,8 @@ start_flight_watch(){
 if [ -d "$USB_WIFI" ] && { [ "$MODE" = usbboot ] || [ "$MODE" = on ]; }; then
   if [ "$MODE" = usbboot ]; then UP=1; LOG=$BOOTLOG; rotate_boot_history; fi
   : > "$LOG"
+  max20037_replay_log
+  max20037_sdp_apply
   if usb_start; then
     [ "$MODE" = usbboot ] && exit 0
     finish DONE "USB Wi-Fi ready"
@@ -3089,6 +3199,7 @@ connect_early=20"
   evict_oem_wifi
   if [ "${USB_EARLY:-0}" = 1 ]; then
     # USB adapter present at boot (usb_enter boot): its driver instead of bcmdhd
+    max20037_sdp_apply
     sh "$USB_WIFI/usb-wifi.sh" load "$AP_COUNTRY" >> "$LOG" 2>&1 || { L "USB Wi-Fi: driver load or binding failed"; trial_write "$TRIAL.failed" 1; usb_wifi_failed; vs_wait; exit 1; }
   else
     [ -e /sys/class/net/wlan0 ] || load_wifi

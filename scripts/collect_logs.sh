@@ -1162,7 +1162,7 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	done
 	echo "-- flags --"
 	ls -la "$RW_OM/iap2/autostart" "$RW_OM/iap2/nohudshim" "$RW_OM/iap2/wiredboot" "$RW_OM/iap2/display.conf" "$RW_OM/iap2/display_stock" \
-	       "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_radio" "$RW_OM/iap2/multitouch" "$RW_OM/iap2/rhd.conf" "$RW_OM/iap2/rhd.cache" \
+	       "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_radio" "$RW_OM/iap2/multitouch" "$RW_OM/iap2/rhd.conf" "$RW_OM/iap2/rhd.cache" "$RW_OM/iap2/max20037_sdp" \
 	       "$RUN_DIR/cpaac.ultra" "$RUN_DIR/cpaac.apps" "$RUN_DIR/cpaac.vspi" /tmp/CANService 2>&1 || true
 	echo ""
 

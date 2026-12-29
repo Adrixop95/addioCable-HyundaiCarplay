@@ -32,6 +32,7 @@
 #   dock-bottom    CarPlay dock at the bottom of the screen (iOS shows the climate there); same rules
 #   dock-default   back to the stock dock
 #   rhd-right/left/auto  force CarPlay right-hand drive (dock right), left-hand drive (dock left), or auto (default)
+#   max20037-sdp-on/off  experimental (USB Wi-Fi only): switch front port MAX20037 from BC1.2 CDP (0x4c) to SDP (0x0c) + 1 s VBUS cycle at boot (off by default)
 #   frames-on/off  live exact-frame playout timeline toggle (default: on)
 #   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
 #   aa-precond-on/off  live: battery preconditioning on the way to a fast charger in Google Maps / Apple Maps EV Routing (default: off)
@@ -165,7 +166,7 @@ find_marker() {
 }
 has_marker() { [ -n "$(find_marker "$1")" ]; }
 # All markers, except those for the flight recorder itself.
-MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
+MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off max20037-sdp-on max20037-sdp-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
 # Windows hides ".txt", so a file made as "diag-on" is often "diag-on.txt". Many markers are looked up by their exact
 # name; give them that one.
 plain_markers() {
@@ -1306,7 +1307,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if [ ! -f "$usb_root/iap2/alertpcm" ] && [ -z "${_alertpcm_now:-}" ]; then
 		rm -f /rw_data/om/iap2/alertpcm /run/iap2bt/cpaac.alertpcm
 	fi
-	for f in mode.conf display.conf display_stock margin.conf alsa.conf extra.conf sniff nosniff diag chanim_on lane_default smooth.conf delay.conf scale.conf corners.conf theme.conf nohudshim ht40 vht80 no_vht band_24 apsd_on p2p_on alertpcm altopus48 altopusall no_aa_ev aa_audio.conf aa_ping_log_ms model_ssid vspi.bplist; do
+	for f in mode.conf display.conf display_stock margin.conf alsa.conf extra.conf sniff nosniff diag chanim_on lane_default smooth.conf delay.conf scale.conf corners.conf theme.conf nohudshim ht40 vht80 no_vht band_24 apsd_on p2p_on max20037_sdp alertpcm altopus48 altopusall no_aa_ev aa_audio.conf aa_ping_log_ms model_ssid vspi.bplist; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (clear-display removes it)"
@@ -1341,6 +1342,8 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if has_marker ampdu-txaggr-off; then rm -f /rw_data/om/iap2/ampdu_txaggr_on; consume_marker ampdu-txaggr-off; log "ampdu-txaggr-off with deploy"; fi
 	if has_marker p2p-on; then : > /rw_data/om/iap2/p2p_on; open_smack /rw_data/om/iap2/p2p_on; consume_marker p2p-on; log "p2p-on with deploy"; fi
 	if has_marker p2p-off; then rm -f /rw_data/om/iap2/p2p_on; consume_marker p2p-off; log "p2p-off with deploy"; fi
+	if has_marker max20037-sdp-on; then : > /rw_data/om/iap2/max20037_sdp; open_smack /rw_data/om/iap2/max20037_sdp; consume_marker max20037-sdp-on; log "max20037-sdp-on with deploy (USB Wi-Fi SDP 0x0c + VBUS cycle at boot)"; fi
+	if has_marker max20037-sdp-off; then rm -f /rw_data/om/iap2/max20037_sdp; consume_marker max20037-sdp-off; log "max20037-sdp-off with deploy (restored stock MAX20037 CDP)"; fi
 	if [ -f "$usb_root/vs-classic" ]; then rm -f /rw_data/om/iap2/vs_ultra /rw_data/om/iap2/vs_apps; : > /rw_data/om/iap2/vs_classic; open_smack /rw_data/om/iap2/vs_classic; mv "$usb_root/vs-classic" "$usb_root/vs-classic.done"; log "vs-classic with deploy (Classic CarPlay Climate & Car Page)"; fi
 	if [ -f "$usb_root/vs-apps" ]; then rm -f /rw_data/om/iap2/vs_classic /rw_data/om/iap2/vs_ultra; : > /rw_data/om/iap2/vs_apps; open_smack /rw_data/om/iap2/vs_apps; mv "$usb_root/vs-apps" "$usb_root/vs-apps.done"; log "vs-apps with deploy (CarPlay Apps 'Ultra Light' mode)"; fi
 	if [ -f "$usb_root/vs-ultra" ]; then rm -f /rw_data/om/iap2/vs_classic /rw_data/om/iap2/vs_apps; : > /rw_data/om/iap2/vs_ultra; open_smack /rw_data/om/iap2/vs_ultra; mv "$usb_root/vs-ultra" "$usb_root/vs-ultra.done"; log "vs-ultra with deploy (Experimental CarPlay Ultra theme)"; fi
@@ -1610,6 +1613,20 @@ if has_marker apsd-off; then
 	rm -f /rw_data/om/iap2/apsd_on
 	consume_marker apsd-off
 	log "apsd-off: SoftAP WMM U-APSD disabled (default) - rebooting"
+	reboot_hu; exit 0
+fi
+
+if has_marker max20037-sdp-on; then
+	mkdir -p /rw_data/om/iap2; : > /rw_data/om/iap2/max20037_sdp; open_smack /rw_data/om/iap2/max20037_sdp
+	consume_marker max20037-sdp-on
+	log "max20037-sdp-on: enabled experimental MAX20037 SDP (0x0c) + VBUS cycle for direct-plugged USB Wi-Fi - rebooting"
+	reboot_hu; exit 0
+fi
+
+if has_marker max20037-sdp-off; then
+	rm -f /rw_data/om/iap2/max20037_sdp
+	consume_marker max20037-sdp-off
+	log "max20037-sdp-off: disabled MAX20037 SDP reconfiguration (back to stock CDP) - rebooting"
 	reboot_hu; exit 0
 fi
 

@@ -2091,6 +2091,8 @@ typedef int  (*VpStartPipeFn)(void *);
 typedef int  (*GstSetStateFn)(void *, int);
 typedef void (*MfiQueueEosFn)(void *, int, long);
 typedef void (*GObjectSetFn)(void *, const char *, ...);
+typedef void *(*GObjectClassFindPropFn)(void *, const char *);
+typedef unsigned int (*GSignalLookupFn)(const char *, size_t);
 typedef unsigned long (*GSignalConnectDataFn)(void *, const char *, void *, void *, void *, int);
 
 static ApStartPipeFn g_real_ap_start_pipe  = NULL;
@@ -2099,6 +2101,8 @@ static VpStartPipeFn g_real_vp_start_pipe  = NULL;
 static GstSetStateFn g_real_gst_set_state  = NULL;
 static MfiQueueEosFn g_real_mfi_queue_eos  = NULL;
 static GObjectSetFn  g_real_g_object_set   = NULL;
+static GObjectClassFindPropFn g_real_g_object_class_find_property = NULL;
+static GSignalLookupFn g_real_g_signal_lookup = NULL;
 static GSignalConnectDataFn g_real_g_signal_connect_data = NULL;
 
 typedef struct {
@@ -2162,6 +2166,26 @@ static GObjectSetFn aaw_get_g_object_set(void)
 	if (!fn) {
 		fn = (GObjectSetFn)dlsym(RTLD_DEFAULT, "g_object_set");
 		if (fn) __atomic_store_n(&g_real_g_object_set, fn, __ATOMIC_RELEASE);
+	}
+	return fn;
+}
+
+static GObjectClassFindPropFn aaw_get_g_object_class_find_property(void)
+{
+	GObjectClassFindPropFn fn = __atomic_load_n(&g_real_g_object_class_find_property, __ATOMIC_ACQUIRE);
+	if (!fn) {
+		fn = (GObjectClassFindPropFn)dlsym(RTLD_DEFAULT, "g_object_class_find_property");
+		if (fn) __atomic_store_n(&g_real_g_object_class_find_property, fn, __ATOMIC_RELEASE);
+	}
+	return fn;
+}
+
+static GSignalLookupFn aaw_get_g_signal_lookup(void)
+{
+	GSignalLookupFn fn = __atomic_load_n(&g_real_g_signal_lookup, __ATOMIC_ACQUIRE);
+	if (!fn) {
+		fn = (GSignalLookupFn)dlsym(RTLD_DEFAULT, "g_signal_lookup");
+		if (fn) __atomic_store_n(&g_real_g_signal_lookup, fn, __ATOMIC_RELEASE);
 	}
 	return fn;
 }
@@ -2322,6 +2346,31 @@ static void aap_note_wifi_stall(void)
  * Media, widen appsrc + GstQueue to 2,097,152 B, set `alsasink` `buffer-time` to 240 ms, and start
  * `aaw_hook_ap_dequeueEncodedFrame` at an 8-frame cushion that steps up (+6 -> 14 -> 20 -> 26 -> 28)
  * only after genuine live mid-stream GstQueue underruns (ignoring pauses / stale tail flushes). */
+/* GObject starts with GTypeInstance { GTypeClass *g_class; }, whose first field is GType (size_t).
+ * AudioPlayer+0x108 holds GstAudioConvert on Gen5W_L 260128/260319/260820 rather than GstQueue (#180);
+ * check GLib property/signal metadata before touching queue-only members so GLib emits zero warnings. */
+static int aaw_gobj_has_property(void *obj, const char *prop)
+{
+	if (!ptr_plausible(obj) || !prop) return 0;
+	void *g_class = *(void * const *)obj;
+	if (!ptr_plausible(g_class)) return 0;
+	GObjectClassFindPropFn find_prop = aaw_get_g_object_class_find_property();
+	if (!find_prop) return 0;
+	return find_prop(g_class, prop) != NULL;
+}
+
+static int aaw_gobj_has_signal(void *obj, const char *sig)
+{
+	if (!ptr_plausible(obj) || !sig) return 0;
+	void *g_class = *(void * const *)obj;
+	if (!ptr_plausible(g_class)) return 0;
+	size_t g_type = *(const size_t *)g_class;
+	if (g_type == 0) return 0;
+	GSignalLookupFn lookup = aaw_get_g_signal_lookup();
+	if (!lookup) return 0;
+	return lookup(sig, g_type) != 0u;
+}
+
 static int aaw_hook_ap_startPipeline(void *self)
 {
 	ApStartPipeFn fn = __atomic_load_n(&g_real_ap_start_pipe, __ATOMIC_ACQUIRE);
@@ -2353,34 +2402,43 @@ static int aaw_hook_ap_startPipeline(void *self)
 				if (appsrc != NULL && gset != NULL) {
 					gset(appsrc, "max-bytes", (uint64_t)2097152ULL, (const char *)NULL);
 				}
-				if (ptr_plausible(aqueue) && gset != NULL) {
+				int queue_tuned = 0;
+				if (aaw_gobj_has_property(aqueue, "max-size-time") && gset != NULL) {
 					gset(aqueue,
 					     "max-size-bytes", (unsigned int)2097152U,
 					     "max-size-buffers", (unsigned int)0U,
 					     "max-size-time", (uint64_t)0ULL,
 					     (const char *)NULL);
+					queue_tuned = 1;
 				}
 				if (ptr_plausible(alsasink) && gset != NULL) {
 					int64_t buf_us = (int64_t)alsabuf_ms * 1000LL;
 					gset(alsasink, "buffer-time", buf_us, (const char *)NULL);
 				}
-				if (pipe != NULL && ptr_plausible(aqueue) &&
-				    (!rebuf_explicit || rebuf_frames > 0)) {
-					GSignalConnectDataFn gsig = aaw_get_g_signal_connect_data();
-					if (gsig != NULL) {
-						aap_register_media_rebuf(self, pipe, aqueue);
-						(void)gsig(aqueue, "underrun", (void *)aaw_on_audio_queue_underrun,
-							   self, NULL, 0);
+				int underrun_hooked = 0;
+				if (pipe != NULL && (!rebuf_explicit || rebuf_frames > 0)) {
+					aap_register_media_rebuf(self, pipe, aqueue);
+					if (aaw_gobj_has_signal(aqueue, "underrun")) {
+						GSignalConnectDataFn gsig = aaw_get_g_signal_connect_data();
+						if (gsig != NULL) {
+							(void)gsig(aqueue, "underrun", (void *)aaw_on_audio_queue_underrun,
+								   self, NULL, 0);
+							underrun_hooked = 1;
+						}
 					}
 				}
 				static int logged = 0;
 				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_ACQ_REL)) {
 					if (rebuf_explicit) {
-						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc/GstQueue -> 2097152 B, alsasink -> %d ms, Media rebuf -> %d frames (fixed; 16kHz voice untouched)",
-							      alsabuf_ms, rebuf_frames);
+						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc -> 2097152 B, queue -> %s, alsasink -> %d ms, Media rebuf -> %d frames (fixed, underrun-sig=%s; 16kHz voice untouched)",
+							      queue_tuned ? "2097152 B" : "skipped",
+							      alsabuf_ms, rebuf_frames,
+							      underrun_hooked ? "on" : "n/a");
 					} else {
-						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc/GstQueue -> 2097152 B, alsasink -> %d ms, Media rebuf -> %d..%d frames (adaptive; 16kHz voice untouched)",
-							      alsabuf_ms, AAW_REBUF_INIT_FRAMES, AAW_REBUF_MAX_FRAMES);
+						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc -> 2097152 B, queue -> %s, alsasink -> %d ms, Media rebuf -> %d..%d frames (adaptive, underrun-sig=%s; 16kHz voice untouched)",
+							      queue_tuned ? "2097152 B" : "skipped",
+							      alsabuf_ms, AAW_REBUF_INIT_FRAMES, AAW_REBUF_MAX_FRAMES,
+							      underrun_hooked ? "on" : "n/a");
 					}
 				}
 			}

@@ -69,10 +69,27 @@ static void trim_right(char *s) {
 typedef int (*ApStartPipeFn)(void *);
 typedef uint8_t (*ApDeqEncFn)(void *, void *);
 typedef void (*GObjectSetFn)(void *, const char *, ...);
+typedef void *(*GObjectClassFindPropFn)(void *, const char *);
+typedef unsigned int (*GSignalLookupFn)(const char *, size_t);
 typedef unsigned long (*GSignalConnectDataFn)(void *, const char *, void *, void *, void *, int);
 
 static void *g_fake_vtable[4] = { 0, 0, (void *)0x1111, (void *)0x2222 };
 static void **aaw_vtv_audio_player(void) { return g_fake_vtable; }
+
+typedef struct {
+	size_t g_type;
+	int    has_queue_prop;
+	int    has_underrun_sig;
+} FakeGTypeClass;
+
+typedef struct {
+	FakeGTypeClass *g_class;
+} FakeGObject;
+
+static FakeGTypeClass g_queue_class = { 101, 1, 1 };
+static FakeGTypeClass g_audioconvert_class = { 102, 0, 0 };
+static FakeGObject g_fake_queue_obj = { &g_queue_class };
+static FakeGObject g_fake_audioconvert_obj = { &g_audioconvert_class };
 
 static int g_gset_calls = 0;
 static int64_t g_last_alsabuf_us = -1;
@@ -80,8 +97,25 @@ static uint64_t g_last_appsrc_max = 0;
 static unsigned int g_last_queue_max = 0;
 static void *g_fake_appsrc = (void *)0x1001;
 static void *g_fake_alsasink = (void *)0x1002;
-static void *g_fake_queue = (void *)0x1003;
+static void *g_fake_queue = &g_fake_queue_obj;
 static void *g_fake_pipe = (void *)0x1004;
+
+static void *fake_g_object_class_find_property(void *g_class, const char *prop)
+{
+	FakeGTypeClass *cls = (FakeGTypeClass *)g_class;
+	if (cls && cls->has_queue_prop && strcmp(prop, "max-size-time") == 0) {
+		return (void *)0x5555;
+	}
+	return NULL;
+}
+
+static unsigned int fake_g_signal_lookup(const char *sig, size_t g_type)
+{
+	if (g_type == g_queue_class.g_type && strcmp(sig, "underrun") == 0) {
+		return 77u;
+	}
+	return 0u;
+}
 
 static void fake_g_object_set(void *obj, const char *first, ...)
 {
@@ -116,6 +150,8 @@ static unsigned long fake_g_signal_connect_data(void *inst, const char *sig, voi
 }
 
 static GObjectSetFn aaw_get_g_object_set(void) { return fake_g_object_set; }
+static GObjectClassFindPropFn aaw_get_g_object_class_find_property(void) { return fake_g_object_class_find_property; }
+static GSignalLookupFn aaw_get_g_signal_lookup(void) { return fake_g_signal_lookup; }
 static GSignalConnectDataFn aaw_get_g_signal_connect_data(void) { return fake_g_signal_connect_data; }
 static void aap_track_audio_pipe(void *pipe) { (void)pipe; }
 
@@ -363,6 +399,29 @@ int main(void)
 	/* Teardown pipe cleanup clears slot cleanly */
 	aap_clear_rebuf_for_pipe_locked(g_fake_pipe);
 	assert(g_aap_rebuf_slots[0].player == NULL && g_aap_rebuf_slots[0].rebuf_armed == 0);
+
+	/* 3b. GstAudioConvert at AudioPlayer+0x108 (260128/260319/260820, #180): skips queue-only
+	 * max-size-* property & underrun signal, while still tuning appsrc/alsasink and arming Media rebuf. */
+	g_gset_calls = 0;
+	g_gsig_calls = 0;
+	g_last_appsrc_max = 0;
+	g_last_queue_max = 0;
+	g_last_alsabuf_us = -1;
+	FakePlayer ac_media;
+	init_player(&ac_media, 48000u, 2u);
+	*(void **)(ac_media.raw + 0x108) = &g_fake_audioconvert_obj;
+	assert(aaw_hook_ap_startPipeline(&ac_media) == 0);
+	assert(g_last_appsrc_max == 2097152ULL);
+	assert(g_last_queue_max == 0U);
+	assert(g_last_alsabuf_us == 240000LL);
+	assert(g_gsig_calls == 0);
+	assert(g_aap_rebuf_slots[0].player == &ac_media);
+	assert(g_aap_rebuf_slots[0].rebuf_armed == 1);
+	assert(g_aap_rebuf_slots[0].target_rebuf_frames == 8);
+	aap_note_wifi_stall();
+	assert(g_aap_rebuf_slots[0].target_rebuf_frames == 22);
+	aap_clear_rebuf_for_pipe_locked(g_fake_pipe);
+	assert(g_aap_rebuf_slots[0].player == NULL);
 
 	/* 4. MediaSinkBase::sendConfig widens VideoSink +0x28 (100 -> 240) without touching +0x20 or AudioSink */
 	unsigned char vsink[0x40], asink[0x40];
