@@ -39,6 +39,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <math.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -53,6 +54,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -727,6 +729,7 @@ static int g_hid_btn_ready;
 static int g_hid_has_pause;
 static int64_t g_mic_ms;	/* when the phone last got sound from the microphone, 0 = never */
 
+static size_t mt_offer(uint32_t dev, const uint8_t *desc, size_t len, int wireless, const void *caller, uint8_t *out);
 typedef int32_t (*AddHidFn)(void **, uint32_t, const char *, uint16_t, uint32_t, uint16_t,
                             const void *, size_t, void *);
 EXPORT int32_t AirPlayInfoArrayAddHIDDevice(void **arr, uint32_t in_id, const char *name,
@@ -752,7 +755,9 @@ EXPORT int32_t AirPlayInfoArrayAddHIDDevice(void **arr, uint32_t in_id, const ch
 		            pause ? k_hid_btn_with_pause : k_hid_btn_with_home,
 		            pause ? sizeof k_hid_btn_with_pause : sizeof k_hid_btn_with_home, disp_uuid);
 	}
-	return real(arr, in_id, name, vid, cc, pid, desc, desc_len, disp_uuid);
+	uint8_t two[128];
+	size_t n = mt_offer(in_id, desc, desc_len, !disabled() && !in_wired_info(), __builtin_return_address(0), two);
+	return real(arr, in_id, name, vid, cc, pid, n ? two : desc, n ? n : desc_len, disp_uuid);
 }
 
 /* ---- diagnostics: what the phone is actually told ----
@@ -2826,6 +2831,367 @@ EXPORT void AirPlayReceiverSessionPlatformFinalize(void *session)
 	}
 	if (real) real(session);
 }
+
+/* ---- two fingers in CarPlay (ioniqApp#131), only with MULTITOUCH_FLAG ----
+ * AppProjection describes the touchscreen to the phone as a pen with one tip and sends 5 bytes for it: tip, x, y.
+ * With the flag the phone gets a touchscreen with two fingers instead, and what AppProjection sends goes out as
+ * finger 1. Finger 2 comes from Qt's own touch events, which AppProjection gets but does not use for CarPlay.
+ * Everything AppProjection does stays as it is; when anything looks different from what is expected here, the phone
+ * keeps the stock description. The phone reads it when it connects, so the flag counts from the next connection. */
+#define MULTITOUCH_FLAG "/rw_data/om/iap2/multitouch"
+#define MT_REPORT 12	/* per finger: number, down, x, y */
+#define MT_LAG 150	/* px that AppProjection may be behind Qt */
+struct mt_finger { int id, down, x, y, px, py; };	/* px, py: where it went down */
+static struct {
+	pthread_mutex_t mu;	/* also held while sending, so that reports leave in order; after g_sess_mu */
+	int on;			/* the phone was told about two fingers on device `dev` */
+	uint32_t dev;
+	int max_x, max_y;
+	struct mt_finger first, second;	/* in Qt's coordinates of the whole screen; id -1 = none */
+	int tip, x, y;		/* finger 1 as AppProjection sent it last */
+	int fits, off_x, off_y;	/* from Qt's coordinates to the phone's: learned at every touch */
+	int seen, missed, failed;
+	int told_down;		/* finger 2 is down for the phone */
+	int tx, ty;
+	unsigned long gestures;
+} g_mt = { .mu = PTHREAD_MUTEX_INITIALIZER, .first = { .id = -1 }, .second = { .id = -1 } };
+
+/* The largest x and y of a stock touchscreen description whose report is 1 bit + 7 bits + 16 bits x + 16 bits y */
+static int mt_stock_size(const uint8_t *d, size_t len, int *max_x, int *max_y)
+{
+	int page = 0, max = 0, size = 0, count = 0, bits = 0, touch = 0, tip = -1, x = -1, y = -1, usage[4], n = 0;
+	for (size_t i = 0; i < len;) {
+		int item = d[i] & 0xfc, bytes = (d[i] & 3) == 3 ? 4 : d[i] & 3;
+		uint32_t v = 0;
+		if (i + 1 + (size_t)bytes > len) return 0;
+		for (int b = 0; b < bytes; b++) v |= (uint32_t)d[i + 1 + (size_t)b] << (8 * b);
+		i += 1 + (size_t)bytes;
+		switch (item) {
+		case 0x04: page = (int)v; break;
+		case 0x24: max = (int)v; break;
+		case 0x74: size = (int)v; break;
+		case 0x94: count = (int)v; break;
+		case 0x84: return 0;		/* numbered reports: not the one we know */
+		case 0x08:
+			if (page == 0x0d && v == 0x04) touch = 1;
+			if (n < 4) usage[n++] = page << 16 | (int)v;
+			break;
+		case 0x80:
+			if (size <= 0 || count <= 0 || size > 32 || count > 16) return 0;
+			for (int k = 0; k < count; k++, bits += size) {
+				int u = k < n ? usage[k] : 0;
+				if ((u == 0x0d0042 || u == 0x0d0033) && size == 1) tip = bits;
+				if (u == 0x010030 && size == 16) x = bits, *max_x = max;
+				if (u == 0x010031 && size == 16) y = bits, *max_y = max;
+			}
+			n = 0;
+			break;
+		case 0xa0: case 0xc0: n = 0; break;
+		}
+	}
+	return touch && tip == 0 && x == 8 && y == 24 && bits == 40 &&
+	       *max_x >= 320 && *max_x <= 8192 && *max_y >= 200 && *max_y <= 8192;
+}
+
+static size_t mt_describe(uint8_t *out, int max_x, int max_y)
+{
+	const uint8_t finger[] = {
+		0x05, 0x0d, 0x09, 0x22, 0xa1, 0x02,			/* Digitizers, Finger, Collection (Logical) */
+		0x09, 0x38, 0x15, 0x00, 0x25, 0x01, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,	/* Transducer Index, 8 bits */
+		0x09, 0x33, 0x75, 0x01, 0x81, 0x02,			/* Touch, 1 bit */
+		0x95, 0x07, 0x81, 0x03,					/* 7 bits padding */
+		0x05, 0x01, 0x75, 0x10, 0x95, 0x01,			/* Generic Desktop, 16 bits */
+		0x26, (uint8_t)max_x, (uint8_t)(max_x >> 8), 0x09, 0x30, 0x81, 0x02,	/* X */
+		0x26, (uint8_t)max_y, (uint8_t)(max_y >> 8), 0x09, 0x31, 0x81, 0x02,	/* Y */
+		0xc0
+	};
+	const uint8_t head[] = { 0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01 };	/* Digitizers, Touch Screen, Collection */
+	size_t n = 0;
+	memcpy(out, head, sizeof head), n += sizeof head;
+	for (int i = 0; i < 2; i++) memcpy(out + n, finger, sizeof finger), n += sizeof finger;
+	out[n++] = 0xc0;
+	return n;
+}
+
+/* Qt 5.4's QWindowSystemInterface::TouchPoint and QList (public headers, x86-64) */
+struct qt_touch_point {
+	int id;
+	double normal[2], area[4], pressure;	/* area: x, y, width, height on the whole screen */
+	int state;
+	float velocity[2];
+	int flags;
+	void *raw;
+};
+_Static_assert(offsetof(struct qt_touch_point, area) == 24 && offsetof(struct qt_touch_point, state) == 64 &&
+	       sizeof(struct qt_touch_point) == 88, "Qt 5.4 TouchPoint");
+struct qt_list { struct { int ref, alloc, begin, end; void *item[1]; } *d; };
+
+/* Qt's own function, not ours. Without it nothing is hooked. */
+static void *mt_qt_real(const char *name)
+{
+	static void *gui;
+	if (!gui) gui = dlopen("libQt5Gui.so.5", RTLD_LAZY | RTLD_NOLOAD);
+	return gui ? dlsym(gui, name) : NULL;
+}
+
+typedef int32_t (*MtSendFn)(void *, uint32_t, const void *, size_t);
+#define MT_QT "_ZN22QWindowSystemInterface16handleTouchEventEP7QWindow"
+#define MT_QT_REST "P12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE"
+EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowmP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE(
+	void *win, unsigned long time, void *dev, const struct qt_list *points, int mods);
+EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE(
+	void *win, void *dev, const struct qt_list *points, int mods);
+
+/* What a loaded library calls in others. Two questions:
+ * - Does the library that builds the description (`at` is an address in it) also send its reports through a call that
+ *   we see? Else the phone would wait for two-finger reports and get stock ones: no touch at all.
+ * - Who hands touch events to Qt? AppProjection may have loaded Qt before us, then the plain name does not lead here,
+ *   so that call is pointed at our functions below. */
+struct mt_walk { uintptr_t at, self; int found, hooked, qt; };
+static int mt_walk_cb(struct dl_phdr_info *info, size_t size, void *arg)
+{
+	(void)size;
+	struct mt_walk *w = arg;
+	const ElfW(Dyn) *dyn = NULL;
+	uintptr_t ro = 0, ro_end = 0;
+	int caller = 0;
+	for (int i = 0; i < info->dlpi_phnum; i++) {
+		const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+		uintptr_t from = info->dlpi_addr + p->p_vaddr, to = from + p->p_memsz;
+		if (p->p_type == PT_LOAD && w->self >= from && w->self < to) return 0;
+		if (p->p_type == PT_LOAD && w->at >= from && w->at < to) caller = 1;
+		if (p->p_type == PT_DYNAMIC) dyn = (const ElfW(Dyn) *)from;
+		if (p->p_type == PT_GNU_RELRO) ro = from, ro_end = to;
+	}
+	const char *name = info->dlpi_name ? info->dlpi_name : "";
+	if (!dyn || strstr(name, "vdso") || strstr(name, "libQt5Gui")) return 0;
+	const ElfW(Rela) *rel[2] = { NULL, NULL };
+	const ElfW(Sym) *sym = NULL;
+	const char *str = NULL;
+	size_t len[2] = { 0, 0 };
+	for (; dyn->d_tag != DT_NULL; dyn++) {
+		uintptr_t p = dyn->d_un.d_ptr;
+		if (p < info->dlpi_addr) p += info->dlpi_addr;
+		if (dyn->d_tag == DT_JMPREL) rel[0] = (const void *)p;
+		else if (dyn->d_tag == DT_PLTRELSZ) len[0] = dyn->d_un.d_val;
+		else if (dyn->d_tag == DT_RELA) rel[1] = (const void *)p;
+		else if (dyn->d_tag == DT_RELASZ) len[1] = dyn->d_un.d_val;
+		else if (dyn->d_tag == DT_SYMTAB) sym = (const void *)p;
+		else if (dyn->d_tag == DT_STRTAB) str = (const char *)p;
+	}
+	long page = sysconf(_SC_PAGESIZE);
+	for (int t = 0; sym && str && t < 2; t++)
+		for (size_t i = 0; rel[t] && i < len[t] / sizeof *rel[t]; i++) {
+			unsigned type = (unsigned)ELF64_R_TYPE(rel[t][i].r_info);
+			if (type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT) continue;
+			const char *s = str + sym[ELF64_R_SYM(rel[t][i].r_info)].st_name;
+			if (caller && strcmp(s, "AirPlayReceiverSessionSendHIDReport") == 0) w->found = 1;
+			void *ours = strcmp(s, MT_QT "m" MT_QT_REST) == 0
+				? (void *)_ZN22QWindowSystemInterface16handleTouchEventEP7QWindowmP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE
+				: strcmp(s, MT_QT MT_QT_REST) == 0
+				? (void *)_ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE
+				: NULL;
+			if (!ours || !w->qt) continue;
+			void **slot = (void **)(info->dlpi_addr + rel[t][i].r_offset);
+			uintptr_t from = (uintptr_t)slot & ~(uintptr_t)(page - 1);
+			if (*slot != ours) {
+				if (mprotect((void *)from, (size_t)page, PROT_READ | PROT_WRITE) != 0) continue;
+				__atomic_store_n(slot, ours, __ATOMIC_RELEASE);
+				if ((uintptr_t)slot >= ro && (uintptr_t)slot < ro_end && from + (uintptr_t)page <= ro_end)
+					(void)mprotect((void *)from, (size_t)page, PROT_READ);
+			}
+			w->hooked++;
+		}
+	return 0;
+}
+
+/* Called for every HID device of /info. Returns the length of the description to use instead, 0 = the stock one. */
+static size_t mt_offer(uint32_t dev, const uint8_t *desc, size_t len, int wireless, const void *caller, uint8_t *out)
+{
+	int mx = 0, my = 0;
+	if (!desc || len < 8 || desc[0] != 0x05 || desc[1] != 0x0d) return 0;	/* not a touchscreen */
+	pthread_mutex_lock(&g_mt.mu);
+	int before = g_mt.on;
+	g_mt.on = 0;
+	if (wireless && !g_mt.failed && access(MULTITOUCH_FLAG, F_OK) == 0) {
+		/* looked up before the walk: dlopen() inside dl_iterate_phdr() can lock up with another thread's */
+		int qt = mt_qt_real(MT_QT MT_QT_REST) && mt_qt_real(MT_QT "m" MT_QT_REST);
+		struct mt_walk w = { (uintptr_t)caller, (uintptr_t)mt_offer, 0, 0, qt };
+		if (!mt_stock_size(desc, len, &mx, &my)) {
+			char hex[2 * 64 + 1] = "";
+			for (size_t i = 0; i < len && i < 64; i++) snprintf(hex + 2 * i, 3, "%02x", desc[i]);
+			L("multitouch: unknown touchscreen description (%zu bytes: %s) - one finger as before", len, hex);
+		} else if (dl_iterate_phdr(mt_walk_cb, &w), !w.found) {
+			L("multitouch: the touch reports are not sent through a call that can be seen - one finger as before");
+		} else if (!w.hooked) {
+			L("multitouch: nobody hands touch events to Qt - one finger as before");
+		} else {
+			g_mt.on = 1;
+			g_mt.dev = dev;
+			g_mt.max_x = mx, g_mt.max_y = my;
+			g_mt.fits = g_mt.tip = g_mt.told_down = g_mt.seen = g_mt.missed = 0;
+			if (!before) L("multitouch: the phone is told about two fingers, %d x %d, device %u", mx, my, (unsigned)dev);
+		}
+	}
+	size_t n = g_mt.on ? mt_describe(out, mx, my) : 0;
+	pthread_mutex_unlock(&g_mt.mu);
+	return n;
+}
+
+static int mt_clamp(int v, int max) { return v < 0 ? 0 : v > max ? max : v; }
+
+/* under g_mt.mu */
+static void mt_report(uint8_t r[MT_REPORT])
+{
+	int down = g_mt.second.down && g_mt.fits && (g_mt.tip || g_mt.told_down);
+	if (down) {
+		g_mt.tx = mt_clamp(g_mt.second.x + g_mt.off_x, g_mt.max_x);
+		g_mt.ty = mt_clamp(g_mt.second.y + g_mt.off_y, g_mt.max_y);
+		if (!g_mt.told_down && ++g_mt.gestures <= 5)
+			L("multitouch: two fingers #%lu, %d,%d and %d,%d", g_mt.gestures, g_mt.x, g_mt.y, g_mt.tx, g_mt.ty);
+	}
+	g_mt.told_down = down;
+	const int v[2][3] = { { g_mt.tip, g_mt.x, g_mt.y }, { down, g_mt.tx, g_mt.ty } };
+	for (int i = 0; i < 2; i++) {
+		uint8_t *f = r + 6 * i;
+		f[0] = (uint8_t)i, f[1] = (uint8_t)v[i][0];
+		f[2] = (uint8_t)v[i][1], f[3] = (uint8_t)(v[i][1] >> 8);
+		f[4] = (uint8_t)v[i][2], f[5] = (uint8_t)(v[i][2] >> 8);
+	}
+}
+
+/* A report of AppProjection for the touchscreen, under g_mt.mu */
+static void mt_stock_report(const uint8_t *p, uint8_t r[MT_REPORT])
+{
+	int tip = p[0] & 1, x = p[1] | p[2] << 8, y = p[3] | p[4] << 8;
+	g_mt.seen = 1;
+	if (tip && !g_mt.tip) {	/* where is that on the screen? Split screen and the dock move the picture */
+		g_mt.fits = g_mt.first.id >= 0;
+		g_mt.off_x = x - g_mt.first.px, g_mt.off_y = y - g_mt.first.py;
+	} else if (tip && g_mt.first.id >= 0 && (abs(x - g_mt.first.x - g_mt.off_x) > MT_LAG || abs(y - g_mt.first.y - g_mt.off_y) > MT_LAG)) {
+		g_mt.fits = 0;	/* another scale than ours: finger 2 would be in the wrong place */
+	}
+	g_mt.tip = tip, g_mt.x = x, g_mt.y = y;
+	mt_report(r);
+}
+
+EXPORT int32_t AirPlayReceiverSessionSendHIDReport(void *session, uint32_t dev, const void *report, size_t len)
+{
+	static MtSendFn real;
+	if (!real) real = (MtSendFn)next("AirPlayReceiverSessionSendHIDReport");
+	if (!real) return ERR_PARAM;
+	pthread_mutex_lock(&g_mt.mu);
+	if (g_mt.on && dev == g_mt.dev && report && len == 5) {
+		uint8_t r[MT_REPORT];
+		mt_stock_report(report, r);
+		int32_t rc = real(session, dev, r, sizeof r);
+		pthread_mutex_unlock(&g_mt.mu);
+		return rc;
+	}
+	pthread_mutex_unlock(&g_mt.mu);
+	return real(session, dev, report, len);
+}
+
+/* One finger of a touch event, under g_mt.mu. state: 1 = pressed, 2 = moved, 4 = still there, 8 = lifted. Qt makes
+ * the mouse that AppProjection follows from the first finger that goes down while none is followed. Returns 1 when
+ * finger 2 has changed. */
+static int mt_finger(int id, int state, double fx, double fy)
+{
+	int x = (int)(fx + 0.5), y = (int)(fy + 0.5);
+	if (state == 1) {
+		if (g_mt.first.id == id) g_mt.first.id = -1;
+		if (g_mt.first.id < 0) {
+			if (g_mt.second.id == id) g_mt.second = (struct mt_finger){ .id = -1 };
+			g_mt.first = (struct mt_finger){ id, 1, x, y, x, y };
+			return 0;
+		}
+		if (g_mt.second.id >= 0 && g_mt.second.id != id) return 0;	/* a third one */
+		g_mt.second = (struct mt_finger){ id, 1, x, y, x, y };
+		return 1;
+	}
+	struct mt_finger *f = g_mt.first.id == id ? &g_mt.first : g_mt.second.id == id ? &g_mt.second : NULL;
+	if (!f) return 0;
+	int moved = f->x != x || f->y != y;
+	if (state == 8) {
+		*f = (struct mt_finger){ .id = -1 };
+		return f == &g_mt.second;
+	}
+	if (state != 2) return 0;
+	f->x = x, f->y = y;
+	return moved && f == &g_mt.second;
+}
+
+static void *mt_give_up(void *arg)
+{
+	(void)arg;
+	(void)cpaac_teardown_wireless_session();
+	return NULL;
+}
+
+static void mt_qt_event(const struct qt_list *list)
+{
+	if (!__atomic_load_n(&g_mt.on, __ATOMIC_ACQUIRE) || !list || !list->d) return;
+	int n = list->d->end - list->d->begin, changed = 0, lost = 0;
+	if (list->d->begin < 0 || n <= 0 || n > 20) return;
+	void *priv = __atomic_load_n(&g_cp_priv, __ATOMIC_ACQUIRE);
+	int front = priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1;
+	pthread_mutex_lock(&g_sess_mu);
+	pthread_mutex_lock(&g_mt.mu);
+	/* Every event names all fingers. One that is missing was taken away without "lifted" (the car can cancel a touch). */
+	int have1 = 0, have2 = 0;
+	for (int i = 0; i < n; i++) {
+		const struct qt_touch_point *p = list->d->item[list->d->begin + i];
+		if (p && p->id == g_mt.first.id) have1 = 1;
+		if (p && p->id == g_mt.second.id) have2 = 1;
+	}
+	if (!have1) g_mt.first = (struct mt_finger){ .id = -1 };
+	if (!have2 && g_mt.second.id >= 0) g_mt.second = (struct mt_finger){ .id = -1 }, changed = 1;
+	for (int i = 0; i < n; i++) {
+		const struct qt_touch_point *p = list->d->item[list->d->begin + i];
+		if (!p) continue;
+		if (p->state == 1 && front && !g_mt.seen && ++g_mt.missed == 6) lost = 1;
+		changed |= mt_finger(p->id, p->state, p->area[0] + p->area[2] / 2, p->area[1] + p->area[3] / 2);
+	}
+	static MtSendFn real;
+	if (!real) real = (MtSendFn)next("AirPlayReceiverSessionSendHIDReport");
+	if (changed && g_mt.on && g_mt.seen && real && g_session && session_is_wireless(g_session) &&
+	    (g_mt.told_down || (g_mt.tip && g_mt.second.down))) {
+		uint8_t r[MT_REPORT];
+		mt_report(r);
+		(void)real(g_session, g_mt.dev, r, sizeof r);
+	}
+	if (lost && g_session && session_is_wireless(g_session)) {	/* no touch at all: back to the stock description */
+		pthread_t t;
+		g_mt.failed = 1;
+		L("multitouch: 6 touches in CarPlay and no report from AppProjection - off until the next start, connecting again");
+		if (pthread_create(&t, NULL, mt_give_up, NULL) == 0) pthread_detach(t);
+	}
+	pthread_mutex_unlock(&g_mt.mu);
+	pthread_mutex_unlock(&g_sess_mu);
+}
+
+/* QWindowSystemInterface::handleTouchEvent(QWindow *, [ulong time,] QTouchDevice *, const QList<TouchPoint> &,
+ * Qt::KeyboardModifiers). The one without a time may call the other one. */
+static __thread int mt_in_qt;
+EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowmP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE(
+	void *win, unsigned long time, void *dev, const struct qt_list *points, int mods)
+{
+	static void (*real)(void *, unsigned long, void *, const struct qt_list *, int);
+	if (!real) real = (void (*)(void *, unsigned long, void *, const struct qt_list *, int))mt_qt_real(__func__);
+	if (!mt_in_qt) mt_qt_event(points);
+	if (real) real(win, time, dev, points, mods);
+}
+EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE(
+	void *win, void *dev, const struct qt_list *points, int mods)
+{
+	static void (*real)(void *, void *, const struct qt_list *, int);
+	if (!real) real = (void (*)(void *, void *, const struct qt_list *, int))mt_qt_real(__func__);
+	mt_qt_event(points);
+	mt_in_qt++;
+	if (real) real(win, dev, points, mods);
+	mt_in_qt--;
+}
+/* ---- end of two fingers ---- */
 
 /* ---- CarPlay first-tap RequestUI screen-take promotion (Issue #9) ----
  * When Wireless CarPlay connects while the head unit is still on the boot Safety Disclaimer
