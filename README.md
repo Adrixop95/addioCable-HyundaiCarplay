@@ -320,7 +320,7 @@ Whenever you want Wireless CarPlay/Android Auto back, create an empty file named
 Running into a connection snag, Android Auto hang, or missing Turn-by-Turn on a new car model? Please open a [**GitHub Issue**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/issues/new/choose) (rather than Discord chat, where logs get buried) and attach **`addioCable-bugreport.txt`**:
 
 1. **Prepare your USB stick:** Download **`addioCable-USB-Collect-Logs.zip`** from [**Releases**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/releases/latest) and unzip it onto your USB stick - **or** simply create an empty file named **`collect.txt`** *(or `collect`)* on your existing addioCable USB stick *(Mac/Linux CLI: `./install.sh --collect`)*.
-2. **Plug into your car (~15 seconds, no reboot):** Right after the issue happens (car **ON** and parked), plug the USB stick in and wait **10–15 seconds** until **"addioCable - Logs Ready"** pops up on the car screen, then unplug it.
+2. **Plug into your car (a minute or two, no reboot):** Right after the issue happens (car **ON** and parked), plug the USB stick in and wait until **"addioCable - Logs Ready"** pops up on the car screen, then unplug it.
 3. **Open a GitHub Issue:** Go to [**New Issue**](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/issues/new/choose) and drag **`addioCable-bugreport.txt`** from your USB stick directly into the issue box.
 
 > [!TIP]
@@ -389,7 +389,7 @@ Drop an empty file with any of these names at the root of the USB stick and plug
 | `uninstall` or `uninstall.txt` | Yes | Complete removal + reboot to 100% factory stock (writes `UNINSTALLED.txt`) |
 | `mode-carplay` / `mode-aa` / `mode-both` | Yes | Switch wireless mode offline |
 | `disable-ap` / `enable-ap` | Yes | Temporarily pause addioCable (stock home Wi-Fi + SSH) or re-enable it |
-| `collect` / `collect-keep` | No | Copy logs & diagnostics to `collected/` and `diag/` on the USB stick |
+| `collect` / `collect-keep` | No | Copy logs & diagnostics to `collected/` and `diag/` on the USB stick; `00-index.txt` in `addioCable-logs.tar.gz` says what each file is |
 | `hudshim-off` / `hudshim-on` | No / Yes | Disable or re-enable the early `libhudshim.so` cluster compass filter (on by default) |
 | `flight-box` / `flight-off` | No | Start or stop the persistent low-wear in-drive anomaly recorder |
 | `diag-on` / `diag-off` | No | Toggle heavy diagnostics (off by default to reduce eMMC wear) |

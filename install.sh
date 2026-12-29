@@ -373,7 +373,7 @@ if [ "$MODE" = "collect" ]; then
 	echo "In your car (parked, car ON — does NOT reboot or change settings):"
 	echo "  1. Safely eject this USB stick from your computer."
 	echo "  2. Plug the USB stick into the car's front USB data port."
-	echo "  3. Wait ~15 seconds until the car screen pops up 'addioCable - Logs Ready'."
+	echo "  3. Wait a minute or two until the car screen pops up 'addioCable - Logs Ready'."
 	echo "  4. Unplug the USB stick, plug it into your computer, and attach"
 	echo "     'addioCable-bugreport.txt' to your GitHub Issue:"
 	echo "       https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/issues/new/choose"

@@ -96,6 +96,18 @@ redact_stream() {
 		sub(/[[:space:]]+$/, "", s)
 		return s
 	}
+	# BusyBox awk compiles a pattern that is built from strings again for every line, and that was nearly all the time a
+	# report took. A pattern between slashes is compiled once. So each line marked "gate" asks with such a pattern
+	# whether the slow ones can match at all. A new rule below needs its word here: tests/redact-gate.sh compares.
+	function plain(s) {
+		if (s ~ /[Pp][Aa][Ss][Ss]|[Pp][Ss][Kk]|vendor_elements|_ie[[:space:]]|ssh-|[Ss][Ss][Ii][Dd]|chars |uuid|identifier|Serial|ATD|\+C|len=|len:|ch=|hexdump|bplist|MMUS|wifi_connect/) return 0
+		if (s ~ /[Rr]oad|[Ss]treet|toward|[Dd]est|[Mm]aneuver|[Dd]esc|instruction|Some\(/) return 0
+		if (s ~ /[0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f]/) return 0
+		if (s ~ /[Mm][Aa][Cc]|evice|ID: |[Bb][Dd]_?[Aa][Dd]|:[Ff][Ee][0-9A-Fa-f][0-9A-Fa-f]:|000080FE/) return 0
+		if (s ~ /[0-9][[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,/) return 0
+		if (s ~ /[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]/) return 0
+		return 1
+	}
 	function mask_sep_macs(str, re, sep,    out, m, pre, post, ok) {
 		out = ""
 		while (match(str, re)) {
@@ -116,6 +128,7 @@ redact_stream() {
 		return out str
 	}
 	function mask_dec_macs(str,    out, m, inner, nb, b, j, ok, ctx) {
+		if (str !~ /[0-9][[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,/) return str	# gate
 		out = ""
 		while (match(str, dec_arr_re)) {
 			m = substr(str, RSTART, RLENGTH)
@@ -158,6 +171,7 @@ redact_stream() {
 		return head substr(h, 1, 30) "<HEX-REDACTED>"
 	}
 	function mask_hex12_macs(str,    out, m, h, low) {
+		if (str !~ /[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/) return str	# gate
 		out = ""
 		while (match(str, "(bt_mac=0x|bt_mac=|mac=0x|mac=|bssid=0x|bssid=|device_id=0x|device_id=|Device ID is 0x|ID: |[Bb][Dd]_?[Aa][Dd][Dd][Rr]([Ee][Ss][Ss])?[[:space:]]*[:=]?[[:space:]]*(0x)?)" hex12_re)) {
 			m = substr(str, RSTART, RLENGTH)
@@ -200,11 +214,20 @@ redact_stream() {
 		}
 		return out str
 	}
-	function mask_macs(str) {
-		str = mask_eui64(str)
+	function mask_joined_macs(str) {
+		if (str !~ /[0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f]/) return str	# gate
 		str = mask_sep_macs(str, mac_re, ":")
 		str = mask_sep_macs(str, mac_us_re, "_")
-		str = mask_sep_macs(str, mac_hy_re, "-")
+		return mask_sep_macs(str, mac_hy_re, "-")
+	}
+	function mask_vin(str) {
+		if (str !~ /[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]/) return str	# gate
+		gsub(vin_re, "<VIN-REDACTED>", str)
+		return str
+	}
+	function mask_macs(str) {
+		str = mask_eui64(str)
+		str = mask_joined_macs(str)
 		if (str ~ /(P2P|Beacon|Probe|Action|EAPOL)/ && str ~ /hexdump\(len=[0-9]+\):/) {
 			sub(/hexdump\(len=[0-9]+\):.*$/, "hexdump: <FRAME-HEX-REDACTED>", str)
 		}
@@ -246,6 +269,7 @@ redact_stream() {
 		return out str
 	}
 	function mask_nav(str,    val_re, road_k, dest_k, desc_k) {
+		if (str !~ /[Rr]oad|[Ss]treet|toward|[Dd]est|[Mm]aneuver|[Dd]esc|instruction|Some\(|MMUS/) return str	# gate
 		# 1. Exact iap2bt hud.rs log formats (0x5201, 0x5202, 0x5204)
 		gsub("after Some\\(" qstr "\\)", "after Some(\"<ROAD-REDACTED>\")", str)
 		gsub("road Some\\(" qstr "\\)", "road Some(\"<ROAD-REDACTED>\")", str)
@@ -298,6 +322,7 @@ redact_stream() {
 			print line
 			next
 		}
+		if (plain(line)) { print line; next }	# gate
 		gsub(/wpa_passphrase[[:space:]]*=[[:space:]]*"[^"]*"/, "wpa_passphrase=\"<PSK-REDACTED>\"", line)
 		gsub(/wpa_passphrase[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "wpa_passphrase=<PSK-REDACTED>", line)
 		gsub(/passphrase[[:space:]]*=[[:space:]]*"[^"]*"/, "passphrase=\"<PSK-REDACTED>\"", line)
@@ -307,13 +332,20 @@ redact_stream() {
 		gsub(/psk[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "psk=<PSK-REDACTED>", line)
 		gsub(/PSK[[:space:]]*=[[:space:]]*"[^"]*"/, "PSK=\"<PSK-REDACTED>\"", line)
 		gsub(/PSK[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "PSK=<PSK-REDACTED>", line)
+		gsub(/password[[:space:]]*=[[:space:]]*"[^"]*"/, "password=\"<PSK-REDACTED>\"", line)
+		gsub(/password[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "password=<PSK-REDACTED>", line)
+		gsub(/ssh-(rsa|ed25519|dss|ecdsa)[[:space:]]+[A-Za-z0-9+\/=]+/, "ssh-key <SSH-KEY-REDACTED>", line)
+		# wpa_cli, iw and wl status lines
+		sub(/^ssid=.*/, "ssid=<SSID-REDACTED>", line)
+		sub(/^[[:space:]]+ssid .*/, "ssid <SSID-REDACTED>", line)
+		sub(/^SSID: .*/, "SSID: <SSID-REDACTED>", line)
 		gsub(/ap_vendor_elements[[:space:]]*=[[:space:]]*"?[0-9A-Fa-f]+"?/, "ap_vendor_elements=<CARPLAY-IE-REDACTED>", line)
 		gsub(/(add_ie|del_ie)[[:space:]]+[0-9]+[[:space:]]+([0-9]+[[:space:]]+)?00:?[Aa]0:?40[[:space:]]+([0-9]+[[:space:]]+)?[0-9A-Fa-f]+/, "add_ie <CARPLAY-IE-REDACTED>", line)
 		gsub(/ chars \047.*\.\.\.\047 from /, " chars from ", line)
 		line = mask_hex_dump(line)
 		line = mask_macs(line)
 		line = mask_nav(line)
-		gsub(vin_re, "<VIN-REDACTED>", line)
+		line = mask_vin(line)
 		gsub(/ATD[0-9+*#]+/, "ATD<PHONE-REDACTED>", line)
 		gsub(/\+CLIP:[[:space:]]*"[^"]*"/, "+CLIP: \"<PHONE-REDACTED>\"", line)
 		# the other answers of the phone with a number: call list, second call, own number (it may come after a name)
@@ -1061,13 +1093,15 @@ redact_wait() {
 	_job_pids=""; _job_n=0
 }
 
-redact_file() {
+redact_file() {	# <source> <result> [max bytes] [name of the source for the index]
 	_src=$1; _dst=$2; _max=${3:-0}
 	[ -f "$_src" ] || return 0
 	if [ "$_max" -gt 0 ] 2>/dev/null && [ "$(wc -c < "$_src")" -gt "$_max" ]; then
+		printf '%s\tend\t%s\n' "${_dst##*/}" "${4:-$_src}" >> "$STAGE/index.tmp"
 		# Drop the first line: tail can cut off the label the filter needs.
 		tail -c "$_max" "$_src" 2>/dev/null | sed 1d | redact_stream > "$_dst"
 	else
+		printf '%s\tall\t%s\n' "${_dst##*/}" "${4:-$_src}" >> "$STAGE/index.tmp"
 		redact_stream < "$_src" > "$_dst"
 	fi
 }
@@ -1298,19 +1332,27 @@ done
 for _cf in "$RW_OM/iap2/boot-ap.conf" "$RW_OM/iap2/boot.conf"; do
 	[ -f "$_cf" ] || continue
 	sed -e 's/^\([[:space:]]*psk=\).*/\1<redacted>/' -e 's/^\(passphrase=\).*/\1<redacted>/' "$_cf" |
-		redact_stream > "$STAGE/logs/saved-${_cf##*/}.txt"
+		redact_stream > "$STAGE/logs/saved-${_cf##*/}"
 done
 
 redact_bg "$RUN_DIR/cpaac.log" "$STAGE/logs/cpaac-run.log" 393216
 redact_bg "$RUN_DIR/cpaac-prev.log" "$STAGE/logs/cpaac-prev.log" 262144
 redact_bg "$RUN_DIR/cpaac-ultra.log" "$STAGE/logs/cpaac-ultra.log" 262144
-redact_bg "$RUN_DIR/iap2vs.log" "$STAGE/logs/iap2vs.log" 262144
+# What the phone asked for and set in CarPlay Ultra: the start and the end of a long drive
+if [ -f "$RUN_DIR/iap2vs.log" ]; then
+	if [ "$(wc -l < "$RUN_DIR/iap2vs.log")" -le 5000 ]; then
+		redact_bg "$RUN_DIR/iap2vs.log" "$STAGE/logs/iap2vs.log"
+	else
+		{ head -n 1500 "$RUN_DIR/iap2vs.log"; echo "[... cut ...]"; tail -n 3500 "$RUN_DIR/iap2vs.log"; } > "$STAGE/iap2vs.tmp" 2>/dev/null
+		redact_bg "$STAGE/iap2vs.tmp" "$STAGE/logs/iap2vs.log" 0 "$RUN_DIR/iap2vs.log (start and end)"
+	fi
+fi
 redact_bg "$RUN_DIR/hud-shim.log" "$STAGE/logs/hud-shim.log" 262144
 for _btf in aprojection_backtrace.txt AppManager_deregister.txt AppManager_backtrace.txt AppManager_info.txt; do
 	if [ -f "$LOG_DATA/backtrace/$_btf" ]; then
 		# AppManager_info.txt has the screen requests of several days; one drive can fill 64 KB
 		_btn=65536; [ "$_btf" = AppManager_info.txt ] && _btn=393216
-		tail -c "$_btn" "$LOG_DATA/backtrace/$_btf" 2>/dev/null | tr -cd '\11\12\15\40-\176' | redact_stream > "$STAGE/logs/$_btf"
+		tail -c "$_btn" "$LOG_DATA/backtrace/$_btf" 2>/dev/null | tr -cd '\11\12\15\40-\176' | redact_stream > "$STAGE/logs/${_btf%.txt}.log"
 	fi
 done
 if [ -f "$RUN_DIR/iap2-chanmon.log" ]; then
@@ -1320,6 +1362,7 @@ elif [ -f "$RW_OM/iap2-chanmon.log" ]; then
 fi
 
 redact_wait
+rm -f "$STAGE/iap2vs.tmp"
 
 # ---- 3. Decoded DLT extracts (newest 2 .dlt files if dlt-convert exists) -------------------
 if command -v dlt-convert >/dev/null 2>&1; then
@@ -1343,11 +1386,11 @@ if command -v dlt-convert >/dev/null 2>&1; then
 		dlt_projection() {
 			grep -aE ' PRJA | PRJP | AAP | APPR | IAP2 | VBT | BTUI | APPM | WIFM | CONN |AppProjection|CarPlay|AirPlay|AndroidAuto|CAAPCtrl|CCarPlayCtrl|PeriodicPing|TcpTransport|TcpServer|iAP2|vbtd|wlan0|wpa_supplicant|SigNum|segfault|backtrace' \
 		  | grep -avE 'BluetoothAppEngine|BluetoothMedia::GetDefaultPlayer|getNowPlayingIndex|GetExistNowPlayingList|slotControlPlaybackFromASW|handleSatellitesDataFromLM' \
-		  | tail -n 500 | redact_stream > "$STAGE/logs/dlt-projection-bt-wifi.txt"
+		  | tail -n 500 | redact_stream > "$STAGE/logs/dlt-projection-bt-wifi.log"
 		}
 		dlt_cluster() {
 			grep -aE 'MMUS.*WRITE Data|04 cc|04 e8|06 3e|06 e7|01 15|01 23|01 e7|04 9b|sendTurnData|sendCluster|PE02|AppNavi|NaviInfo|TurnByTurn' \
-		  | tail -n 300 | redact_stream > "$STAGE/logs/dlt-cluster-tbt-can.txt"
+		  | tail -n 300 | redact_stream > "$STAGE/logs/dlt-cluster-tbt-can.log"
 		}
 		if mkfifo "$STAGE/dlt.fifo" 2>/dev/null || mknod "$STAGE/dlt.fifo" p 2>/dev/null; then
 			dlt_cluster < "$STAGE/dlt.fifo" &
@@ -1381,7 +1424,29 @@ fi
 	done
 	echo "== dmesg (last 300 lines) =="
 	dmesg 2>/dev/null | tail -n 300 || echo "dmesg unavailable"
-} | redact_stream > "$STAGE/logs/kernel-and-crashes.txt"
+} | redact_stream > "$STAGE/logs/kernel-and-crashes.log"
+
+# ---- Index: what each file of the archive is --------------------------------------------------
+{
+	echo "addioCable logs"
+	echo "Version:  $(addio_version)"
+	echo "Firmware: $(head -n 1 "$ETC_DIR/version.txt" 2>/dev/null | tr -d '\r\n')"
+	echo "Taken:    $(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null), $(cut -d' ' -f1 /proc/uptime 2>/dev/null) s after power-on"
+	echo ""
+	echo "Times in the logs: [HH:MM:SS up N] = clock of the car and seconds since power-on. iap2bt.log counts from the start"
+	echo "of iap2bt, cpaac*.log from power-on. The clock can be wrong until the car has the time; the seconds are not."
+	echo "Private data is masked. \"end\" = only the last part of a long file is here."
+	echo ""
+	printf '%-40s %9s  %-5s %s\n' FILE BYTES PART SOURCE
+	for _if in "$STAGE"/logs/*; do
+		[ -f "$_if" ] || continue
+		_in=${_if##*/}
+		_is=$(IX="$_in" awk -F '\t' '$1 == ENVIRON["IX"] { s = $2 "\t" $3 } END { print s }' "$STAGE/index.tmp" 2>/dev/null)
+		[ -n "$_is" ] || _is="-	made for this report"
+		printf '%-40s %9s  %-5s %s\n' "$_in" "$(wc -c < "$_if" | tr -d ' ')" "${_is%%	*}" "${_is#*	}"
+	done
+} | redact_stream > "$STAGE/00-index.txt"
+rm -f "$STAGE/index.tmp"
 
 # ---- 5. Assemble single-file addioCable-bugreport.txt (~100-400 KB, capped < 512 KB) -------
 append_section() {
@@ -1426,9 +1491,9 @@ EOF
 	append_section "flight-recorder.log" "$STAGE/logs/flight-recorder.log" 32768
 	append_section "flight-telemetry.tsv (tail)" "$STAGE/logs/flight-telemetry.tsv" 16384
 	append_section "flight-cpu-top.log (tail)" "$STAGE/logs/flight-cpu-top.log" 16384
-	append_section "dlt-projection-bt-wifi.txt" "$STAGE/logs/dlt-projection-bt-wifi.txt" 49152
-	append_section "dlt-cluster-tbt-can.txt" "$STAGE/logs/dlt-cluster-tbt-can.txt" 32768
-	append_section "kernel-and-crashes.txt" "$STAGE/logs/kernel-and-crashes.txt" 40960
+	append_section "dlt-projection-bt-wifi.log" "$STAGE/logs/dlt-projection-bt-wifi.log" 49152
+	append_section "dlt-cluster-tbt-can.log" "$STAGE/logs/dlt-cluster-tbt-can.log" 32768
+	append_section "kernel-and-crashes.log" "$STAGE/logs/kernel-and-crashes.log" 40960
 	echo "===== end of report ====="
 } > "$REPORT_TMP"
 
@@ -1466,13 +1531,6 @@ done
 if [ -f "$RW_OM/iap2/vs_listen" ] && [ -f "$RUN_DIR/cpaac.log" ]; then
 	grep -a -A 1 -E 'vehicle state|dock:|enabledFeatures|SETUP |/info reply|data stream|pairing:|cpaac loaded|teardown' "$RUN_DIR/cpaac.log" 2>/dev/null \
 		| head -n 1500 | redact_stream > "$USB/collected/vehicle-state.log"
-fi
-# iap2vs: what the phone asked for and set, and the fixed answers
-# (the start and the end: the first 5000 lines alone left out the last hour of a long drive)
-if [ -f "$RUN_DIR/iap2vs.log" ]; then
-	if [ "$(wc -l < "$RUN_DIR/iap2vs.log")" -le 5000 ]; then cat "$RUN_DIR/iap2vs.log"
-	else head -n 1500 "$RUN_DIR/iap2vs.log"; echo "[... cut ...]"; tail -n 3500 "$RUN_DIR/iap2vs.log"
-	fi 2>/dev/null | redact_stream > "$USB/collected/iap2vs.log"
 fi
 cp "$STAGE/01-summary.txt" "$USB/diag/system.txt" 2>/dev/null || true
 
