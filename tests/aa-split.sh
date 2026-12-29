@@ -34,6 +34,17 @@ done
 grep -qF 'APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS' "$SRC" || fail "missing PCL key"
 grep -qF 'AAW_NOSPLIT_RECONN_FLAG' "$SRC" || fail "missing aa.nosplit_reconn opt-out"
 awk '
+	/caap, "onStandbyStatus"/ { saw_sb = NR }
+	/caap, "onStartAAPInterface"/ { saw_start = NR; exit }
+	END { exit !(saw_sb > 0 && saw_start > saw_sb) }
+' "$SRC" || fail "onStandbyStatus(11) must be queued before onStartAAPInterface"
+awk '
+	/^static void reset_aa_dlm_and_tcp\(/ { in_fn = 1 }
+	in_fn && /syms->req_byebye\(/ { saw_bb = NR }
+	in_fn && /shutdown\(tfd, SHUT_RDWR\)/ { saw_sd = NR; exit }
+	END { exit !(saw_bb > 0 && saw_sd > saw_bb) }
+' "$SRC" || fail "reset_aa_dlm_and_tcp must send ByeByeRequest before shutdown(SHUT_RDWR)"
+awk '
 	/u8\[0\] == 0x00 && u8\[1\] == 0x06/ { in_sdr = 1 }
 	in_sdr && /aaw_sdr_scan_has_1080p\(/ { saw_scan = NR }
 	in_sdr && /if \(!do_ev && custom_dpi <= 0\)/ { saw_fast = NR; exit }

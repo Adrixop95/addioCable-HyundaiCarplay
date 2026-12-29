@@ -990,6 +990,13 @@ static void aaw_ack_reset_all(void);
 static void reset_aa_dlm_and_tcp(const AawSyms *syms, void *aa_main, const char *rfcomm_path, int wait_gal_stop)
 {
 	aaw_ack_reset_all();
+	if (wait_gal_stop && aa_main && syms->req_byebye &&
+	    syms->is_aap_est && syms->is_aap_est(aa_main) != 0) {
+		syms->req_byebye(aa_main, 2 /* DEVICE_SWITCH */);
+		for (int w = 0; w < 30 && syms->is_aap_est(aa_main) != 0; w++) {
+			usleep(20000);
+		}
+	}
 	int tfd = __atomic_exchange_n(&g_aa_tcp_fd, -1, __ATOMIC_ACQ_REL);
 	if (tfd >= 0 && is_aa_5288_sock(tfd)) {
 		(void)shutdown(tfd, SHUT_RDWR);
@@ -1116,7 +1123,7 @@ static int force_teardown_aa(const AawSyms *syms, void *aa_main,
 
 	if (est && syms->req_byebye) {
 		syms->req_byebye(aa_main, 2 /* DEVICE_SWITCH */);
-		for (int w = 0; w < 6; w++) {
+		for (int w = 0; w < 30; w++) {
 			usleep(20000);
 			if (!syms->is_aap_est || !syms->is_aap_est(aa_main)) {
 				est = 0;
@@ -4666,6 +4673,17 @@ static void *aaw_thread(void *arg)
 			if ((invoke_count == 0 && since_cap >= min_cap_wait && proc_age >= min_proc_age) ||
 			    (invoke_count == 1 && (now - first_invoke_ms) >= 3000.0)) {
 				QGenArg z = { NULL, NULL };
+				if (invoke_count == 0 &&
+				    access(AAW_CPAAC_OFF_FLAG, F_OK) != 0 &&
+				    access(AAW_NOSPLIT_RECONN_FLAG, F_OK) != 0) {
+					int st_off = 11; /* STANDBY_OFF: loads OEM ANDROID_AUTO_SS + AW_ENABLE from PCL before initProjection() */
+					QGenArg a0 = { "int", &st_off };
+					unsigned char ok_sb = syms.invoke_method(
+						caap, "onStandbyStatus", 2 /* Qt::QueuedConnection */,
+						z, a0, z, z, z, z, z, z, z, z, z);
+					cpaac_log_ext("aaw: QMetaObject::invokeMethod(CAAPCtrl=%p, onStandbyStatus(11), Queued, age=%.0fms) -> %u",
+						      caap, proc_age, (unsigned)ok_sb);
+				}
 				unsigned char ok = syms.invoke_method(
 					caap, "onStartAAPInterface", 2 /* Qt::QueuedConnection */,
 					z, z, z, z, z, z, z, z, z, z, z);

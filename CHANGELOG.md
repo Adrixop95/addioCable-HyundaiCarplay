@@ -2,6 +2,11 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.103 (2026-12-29)
+
+- Fixes Wireless Android Auto cold-boot Split-Screen without disconnecting the first session (`#149`, `ioniqApp#132`): queues `CAAPCtrl::onStandbyStatus(11)` strictly before `onStartAAPInterface()` so `AppProjection` loads `APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS` and `APP_SETTING_AW_ENABLE` from OEM PCL before `initProjection()` builds `ServiceDiscoveryResponse`.
+- Makes Wireless Android Auto teardowns graceful for Android 14 phones: sends AAP `ByeByeRequest` (`DEVICE_SWITCH`) and waits up to 600 ms for `ByeByeResponse` before falling back to raw TCP `shutdown(SHUT_RDWR)` in both `force_teardown_aa()` and `reset_aa_dlm_and_tcp()`, preventing phones from entering wireless retry backoff on reconnect.
+
 ## v1.2.102 (2026-12-29)
 
 - Eliminates multi-second Wireless Android Auto `:5288` TCP backoff freezes (`#61`): batches outbound `MediaSinkBase::ackFrames` frames (holding flushes when `tcpi_unacked >= 2` so `packets_out < 4` preserves Linux 4.1 `TCP_THIN_LINEAR_TIMEOUTS` linear retransmits), sets `rto_min 80ms` and `ssthresh 64` on `10.42.0.0/24` so the first off-channel scan exits initial slow-start immediately, defers 2.2 KB EV `SensorBatch` frames during Wi-Fi stalls, and widens `VideoSink->mMaxUnacked` at its real `+0x28` offset (`100 -> 240` frames, `4.0 s`) without altering `+0x20` `MediaCodecType`.
