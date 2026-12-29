@@ -156,15 +156,22 @@ int main(void)
 	/* a second finger alone is not sent, and the buttons are left as they are */
 	k = sent; T({ 8, 1, 700, 100 }, { 9, 1, 800, 100 }); T({ 8, 8, 700, 100 }, { 9, 8, 800, 100 }); assert(sent == k);
 	assert(AirPlayReceiverSessionSendHIDReport(sess, 9, "\x10", 1) == 0 && len == 1);
+	/* the car takes a touch away without lifting it: the next finger is the first one again */
+	T({ 20, 1, 700, 100 }, { 21, 1, 800, 100 }); T({ 22, 1, 900, 200 });
+	assert(g_mt.first.id == 22 && g_mt.second.id == -1);
+	fw_post(sess, 7, 1, 260, 200); is(1, 260, 200, 0, 0, 10);
+	T({ 22, 4, 900, 200 }, { 23, 1, 1000, 200 }); is(1, 260, 200, 1, 360, 200);
+	T({ 22, 4, 900, 200 }); is(1, 260, 200, 0, 360, 200);
+	fw_post(sess, 7, 0, 260, 200); T({ 22, 8, 900, 200 });
 	/* a picture in another scale: finger 1 goes on, finger 2 stays out */
 	T({ 1, 1, 400, 400 }); fw_post(sess, 7, 1, 200, 200); T({ 1, 2, 900, 400 }); fw_post(sess, 7, 1, 450, 200);
-	T({ 1, 4, 900, 400 }, { 2, 1, 500, 500 }); fw_post(sess, 7, 1, 450, 200); is(1, 450, 200, 0, 0, 10);
+	T({ 1, 4, 900, 400 }, { 2, 1, 500, 500 }); fw_post(sess, 7, 1, 450, 200); is(1, 450, 200, 0, 360, 200);
 	fw_post(sess, 7, 0, 450, 200); T({ 1, 8, 900, 400 }, { 2, 8, 500, 500 });
 	assert(!torn);
 
 	/* a new session in which AppProjection's reports do not come through: back to one finger by itself */
 	assert(mt_offer(7, desc, desc_len, 1, fw_here(), out) == n);
-	for (int i = 0; i < 4; i++) { assert(!g_mt.failed); T({ 1, 1, 50, 50 }); T({ 1, 8, 50, 50 }); }
+	for (int i = 0; i < 6; i++) { assert(!g_mt.failed); T({ 1, 1, 50, 50 }); T({ 1, 8, 50, 50 }); }
 	for (int i = 0; i < 200 && !__atomic_load_n(&torn, __ATOMIC_SEQ_CST); i++) usleep(10000);
 	assert(torn && mt_offer(7, desc, desc_len, 1, fw_here(), out) == 0);
 	flag(0);

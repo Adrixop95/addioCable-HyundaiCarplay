@@ -2947,7 +2947,7 @@ EXPORT void _ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDevi
  *   we see? Else the phone would wait for two-finger reports and get stock ones: no touch at all.
  * - Who hands touch events to Qt? AppProjection may have loaded Qt before us, then the plain name does not lead here,
  *   so that call is pointed at our functions below. */
-struct mt_walk { uintptr_t at, self; int found, hooked; };
+struct mt_walk { uintptr_t at, self; int found, hooked, qt; };
 static int mt_walk_cb(struct dl_phdr_info *info, size_t size, void *arg)
 {
 	(void)size;
@@ -2991,7 +2991,7 @@ static int mt_walk_cb(struct dl_phdr_info *info, size_t size, void *arg)
 				: strcmp(s, MT_QT MT_QT_REST) == 0
 				? (void *)_ZN22QWindowSystemInterface16handleTouchEventEP7QWindowP12QTouchDeviceRK5QListINS_10TouchPointEE6QFlagsIN2Qt16KeyboardModifierEE
 				: NULL;
-			if (!ours || !mt_qt_real(s)) continue;
+			if (!ours || !w->qt) continue;
 			void **slot = (void **)(info->dlpi_addr + rel[t][i].r_offset);
 			uintptr_t from = (uintptr_t)slot & ~(uintptr_t)(page - 1);
 			if (*slot != ours) {
@@ -3014,7 +3014,9 @@ static size_t mt_offer(uint32_t dev, const uint8_t *desc, size_t len, int wirele
 	int before = g_mt.on;
 	g_mt.on = 0;
 	if (wireless && !g_mt.failed && access(MULTITOUCH_FLAG, F_OK) == 0) {
-		struct mt_walk w = { (uintptr_t)caller, (uintptr_t)mt_offer, 0, 0 };
+		/* looked up before the walk: dlopen() inside dl_iterate_phdr() can lock up with another thread's */
+		int qt = mt_qt_real(MT_QT MT_QT_REST) && mt_qt_real(MT_QT "m" MT_QT_REST);
+		struct mt_walk w = { (uintptr_t)caller, (uintptr_t)mt_offer, 0, 0, qt };
 		if (!mt_stock_size(desc, len, &mx, &my)) {
 			char hex[2 * 64 + 1] = "";
 			for (size_t i = 0; i < len && i < 64; i++) snprintf(hex + 2 * i, 3, "%02x", desc[i]);
@@ -3135,10 +3137,19 @@ static void mt_qt_event(const struct qt_list *list)
 	int front = priv && *(const int32_t *)((const unsigned char *)priv + 0x1f0) == 1;
 	pthread_mutex_lock(&g_sess_mu);
 	pthread_mutex_lock(&g_mt.mu);
+	/* Every event names all fingers. One that is missing was taken away without "lifted" (the car can cancel a touch). */
+	int have1 = 0, have2 = 0;
+	for (int i = 0; i < n; i++) {
+		const struct qt_touch_point *p = list->d->item[list->d->begin + i];
+		if (p && p->id == g_mt.first.id) have1 = 1;
+		if (p && p->id == g_mt.second.id) have2 = 1;
+	}
+	if (!have1) g_mt.first = (struct mt_finger){ .id = -1 };
+	if (!have2 && g_mt.second.id >= 0) g_mt.second = (struct mt_finger){ .id = -1 }, changed = 1;
 	for (int i = 0; i < n; i++) {
 		const struct qt_touch_point *p = list->d->item[list->d->begin + i];
 		if (!p) continue;
-		if (p->state == 1 && front && !g_mt.seen && ++g_mt.missed == 4) lost = 1;
+		if (p->state == 1 && front && !g_mt.seen && ++g_mt.missed == 6) lost = 1;
 		changed |= mt_finger(p->id, p->state, p->area[0] + p->area[2] / 2, p->area[1] + p->area[3] / 2);
 	}
 	static MtSendFn real;
@@ -3152,7 +3163,7 @@ static void mt_qt_event(const struct qt_list *list)
 	if (lost && g_session && session_is_wireless(g_session)) {	/* no touch at all: back to the stock description */
 		pthread_t t;
 		g_mt.failed = 1;
-		L("multitouch: 4 touches in CarPlay and no report from AppProjection - off until the next start, connecting again");
+		L("multitouch: 6 touches in CarPlay and no report from AppProjection - off until the next start, connecting again");
 		if (pthread_create(&t, NULL, mt_give_up, NULL) == 0) pthread_detach(t);
 	}
 	pthread_mutex_unlock(&g_mt.mu);
