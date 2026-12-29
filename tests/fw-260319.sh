@@ -64,9 +64,10 @@ esac
 EOF
 chmod 755 "$BIN/sha256sum"
 
-run_pf() {
+run_pf() (
+	export H_VBTD51 H_VBTD63 H_FW H_REAL H_SHIM H_TMPVBTD VERIFY_FAIL
 	PATH="$BIN:$PATH" ROOT_PREFIX="$UNIT" sh "$STICK/scripts/preflight.sh"
-}
+)
 
 # 1. Stock 260319 with built-in Wi-Fi -> OK
 out=$(H_VBTD51=$VBTD51_260319 H_FW=$FW_260319 run_pf) || fail "stock 260319 failed: $out"
@@ -159,7 +160,7 @@ printf '%s\n' "\${MOCK_PATCH_OUT:-}" > "\$3.sha"
 printf '%s\n' "\${MOCK_PATCH_OUT:-}"
 IP
 chmod 755 "\$B/iap2bt"
-if MOCK_PATCH_OUT="$BAD_HASH" patch_vbtd; then
+if ( export MOCK_PATCH_OUT="$BAD_HASH"; patch_vbtd ); then
 	echo "FAIL: patch_vbtd accepted wrong 260319 patched sha"
 	exit 1
 fi
