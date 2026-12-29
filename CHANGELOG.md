@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## v1.2.101 (2026-12-29)
+
+- Hotspot recovery and reconnect fixes (`#187`, `#188`): `ap_keeper` now runs `ap_back` to write `/run/iap2bt/ap.ready` and configure DHCP/credentials when the hotspot finishes coming up after the initial `wait_ap` window, and `iap2bt` holds post-drop redials for up to 6 seconds while the hotspot or receiver becomes ready.
+- Shim framing and deploy safety (`#184`, `#185`, `#186`): `libcpaac.so` drains unread Now Playing FIFO bytes on connect/reopen so interrupted artwork transfers cannot misalign record headers, pads truncated vehicle-state (`vs-on`) pipe writes so cut-short records do not swallow subsequent frames, and `payload.sh` stages cluster preload libraries via atomic `.new` rename rather than overwriting mapped files in place.
+- Cluster ETA and iAP2 packet log cleanup (`#182`, `#183`): subtracts elapsed monotonic milliseconds between phone guidance updates so cluster arrival time does not drift later while the phone is silent, and restricts 15-byte iAP2 packet header logs to `SYN` or `0x40 0x40` CSM frames so continuation payload fragments are not logged.
+
 ## v1.2.100 (2026-12-29)
 
 - Prevents a rare `systemd` 225 boot freeze on built-in Wi-Fi head units (`#180`, `#181`): `oem_wifi_stop()` now stops `supplicantmanager.path` and `supplicantmanager.service` before running `systemctl mask --runtime`, and only masks once `ActiveState` is `inactive` or `failed` so `daemon-reload` never clears `ExecStart` while the `Type=notify` unit is mid-start (`s->type == SERVICE_ONESHOT`).
