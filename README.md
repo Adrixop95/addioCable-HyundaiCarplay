@@ -390,6 +390,7 @@ Drop an empty file with any of these names at the root of the USB stick and plug
 | `mode-carplay` / `mode-aa` / `mode-both` | Yes | Switch wireless mode offline |
 | `disable-ap` / `enable-ap` | Yes | Temporarily pause addioCable (stock home Wi-Fi + SSH) or re-enable it |
 | `collect` / `collect-keep` | No | Copy logs & diagnostics to `collected/` and `diag/` on the USB stick; `00-index.txt` in `addioCable-logs.tar.gz` says what each file is |
+| `ampdu-default` | Yes | Built-in Wi-Fi back to its defaults after a test with `ampdu-lowlat`, `ampdu-stock` or `ampdu-txaggr-on` |
 | `hudshim-off` / `hudshim-on` | No / Yes | Disable or re-enable the early `libhudshim.so` cluster compass filter (on by default) |
 | `flight-box` / `flight-off` | No | Start or stop the persistent low-wear in-drive anomaly recorder |
 | `diag-on` / `diag-off` | No | Toggle heavy diagnostics (off by default to reduce eMMC wear) |

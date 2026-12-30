@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## Unreleased
+
+- A USB stick left in the car no longer slows the start down: looking for markers started some 3000 programs for a stick with nothing to do, about 2 minutes in the car while CarPlay connects.
+- A stick that stays in after an install no longer collects logs at every start of the car, only when it is put in later. `collect-keep` made by hand works as before.
+- New USB marker `ampdu-default`: takes `ampdu-lowlat`, `ampdu-stock` and `ampdu-txaggr-on` back. Until now no USB marker led from `ampdu-lowlat` back to the defaults.
+
 ## v1.2.105-beta7 (2026-12-30)
 
 - Wireless CarPlay 5 GHz TX A-MPDU fix (`#207`, `#197`, `#34`): decouples outbound car-to-phone `ampdu_tx 0` (`ampdu_manual_mode 1`, `ampdu_txaggr 0`) from `ampdu-lowlat` so built-in Broadcom units keep outbound A-MPDU bundling off by default as in `v1.2.28..beta4`, while retaining `beta6`'s `40 MHz VHT` channel and `48/64` RX aggregation window (`ampdu-txaggr-on` and `ampdu-stock` remain available as opt-in markers).
