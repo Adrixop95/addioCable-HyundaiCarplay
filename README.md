@@ -393,7 +393,7 @@ Drop an empty file with any of these names at the root of the USB stick and plug
 | `ampdu-default` | Yes | Built-in Wi-Fi back to its defaults after a test with `ampdu-lowlat`, `ampdu-stock` or `ampdu-txaggr-on` |
 | `hudshim-off` / `hudshim-on` | No / Yes | Disable or re-enable the early `libhudshim.so` cluster compass filter (on by default) |
 | `flight-box` / `flight-off` | No | Start or stop the persistent low-wear in-drive anomaly recorder |
-| `diag-on` / `diag-off` | No | Toggle heavy diagnostics (off by default to reduce eMMC wear) |
+| `diag-on` / `diag-off` | No | Toggle heavy diagnostics (off by default: they cost CPU and eMMC wear); goes off by itself after 10 starts |
 | `sniff-on` / `sniff-off` | Yes | Toggle 15-minute UDP pcap capture on `wlan0` at boot (off by default) |
 | `frames-on` / `frames-off` | No | Live A/B toggle for exact-frame playout timeline (default: on) |
 | `delay-on` / `delay-off` | No | Live A/B toggle for `snd_pcm_delay` 500 ms EMA (default: on) |

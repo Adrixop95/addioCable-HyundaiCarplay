@@ -48,7 +48,7 @@ After the car runs your action, it automatically renames the file to `<name>.don
 ├── collect / collect-keep  copy logs + diagnostics to collected/ and diag/ (no reboot)
 ├── hudshim-off / -on   disable or re-enable early cluster TBT compass filter (on by default)
 ├── flight-box / -off   persistent non-rebooting in-drive blackbox + snapshotter (off by default)
-├── diag-on / diag-off  toggle heavy DLT/channel/shim diagnostics (off by default)
+├── diag-on / diag-off  toggle heavy DLT/channel/shim diagnostics (off by default, off again after 10 starts)
 ├── sniff-on / sniff-off toggle 15-min UDP pcap capture on wlan0 at boot (off by default)
 ├── frames-on / -off    live A/B toggle for exact-frame playout timeline (default: on)
 ├── delay-on / -off     live A/B toggle for snd_pcm_delay 500 ms EMA (default: on)
