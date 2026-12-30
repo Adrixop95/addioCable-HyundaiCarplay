@@ -487,12 +487,15 @@ pub fn look_for_profile_with_side(
         // 2D AppNavi has only 0x48 for far U-turn (0x49 is 3D-High only); near is 0x1F + 0x0C/0x24.
         Profile::Classic2D => Look { code: 0x48, arrow: if left_hand { 0x0C } else { 0x24 }, mode: 0x1F },
     };
+    // Use universal 3Gen slight-right (`0x42`) / slight-left (`0x47`) far-icon codes instead of
+    // directionless `0xA4` (IONIQ 6 capture), which MY21/22 IONIQ 5 AR-HUD does not recognize and
+    // blanks out along with the km distance from ~10 km down to 400 m (#219).
     let off_ramp_right = match profile {
-        Profile::Gen3 | Profile::Unknown => l(0xA4, 0x06),
+        Profile::Gen3 | Profile::Unknown => l(0x42, 0x06),
         Profile::Classic2D => Look { code: 0xAD, arrow: 0x0C, mode: 0x19 },
     };
     let off_ramp_left = match profile {
-        Profile::Gen3 | Profile::Unknown => l(0xA4, 0x2A),
+        Profile::Gen3 | Profile::Unknown => l(0x47, 0x2A),
         Profile::Classic2D => Look { code: 0xAE, arrow: 0x24, mode: 0x19 },
     };
     let highway_right = match profile {
@@ -5204,14 +5207,22 @@ mod tests {
             Look { code: 0xAD, arrow: 0x0C, mode: 0x19 }
         );
 
-        // 2. Gen3 near-mode arrow direction on generic `RampOff` (8):
+        // 2. Gen3 far code (`0x42`/`0x47` for MY21+ AR-HUD compatibility, #219) & near-mode arrow direction on generic `RampOff` (8):
         assert_eq!(
             look_for_profile(&mk_man(0, 8, Some(1), None, None, "N52"), Profile::Gen3),
-            Look { code: 0xA4, arrow: 0x2A, mode: 0x0D }
+            Look { code: 0x47, arrow: 0x2A, mode: 0x0D }
         );
         assert_eq!(
             look_for_profile(&mk_man(0, 8, Some(0), None, None, "A3"), Profile::Gen3),
-            Look { code: 0xA4, arrow: 0x06, mode: 0x0D }
+            Look { code: 0x42, arrow: 0x06, mode: 0x0D }
+        );
+        assert_eq!(
+            look_for_profile(&mk_man(0, 23, Some(0), None, None, "Ausfahrt 19"), Profile::Gen3),
+            Look { code: 0x42, arrow: 0x06, mode: 0x0D }
+        );
+        assert_eq!(
+            look_for_profile(&mk_man(0, 22, Some(0), None, None, "Left Exit"), Profile::Gen3),
+            Look { code: 0x47, arrow: 0x2A, mode: 0x0D }
         );
 
         // 3. Full Inster 2D route with primary `RampOff` (8, `driving_side = None` omitted!) + next

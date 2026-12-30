@@ -1028,6 +1028,7 @@ impl Frames {
             "pl" => ("ładowanie", "wył.", "grzanie", "wentylacja"),
             "es" => ("cargando", "apagado", "calefacción", "ventilación"),
             "sk" => ("nabíjanie", "vyp.", "vyhrievanie", "vetranie"),
+            "da" => ("oplader", "slukket", "varme", "ventilation"),
             _ => ("charging", "off", "heating", "ventilation"),
         };
         let mut v = Vec::new();

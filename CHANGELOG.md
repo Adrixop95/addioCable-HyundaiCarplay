@@ -4,6 +4,13 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta10 (2026-12-30)
+
+- Apple Maps highway exit arrows on MY21/22 IONIQ 5 AR-HUD (`#219`): replaces the directionless `0xA4` far-maneuver icon code on `3Gen` clusters (`0x4CC`) with standard slight-right (`0x42`) and slight-left (`0x47`) codes so highway off-ramps and km distances remain visible from 10 km down to the 400 m near-turn animation.
+- CarPlay Ultra Radio (`#147`): handles `changeMediaSource` (`Source(Fm)` and `Source(Dab)`) so switching from DAB to FM starts FM immediately instead of leaving a blank screen, adds `AppEURadio` `KEY_PREV` (`0x137`) for DAB previous-station seek, and reports band-accurate DAB vs FM start-timeout notices.
+- CarPlay Ultra Car Page (`ioniqApp#176`, `ioniqApp#173`): invokes `ioniq-starkey.sh open_control` (with a direct `/run/ioniqapp/starkey.n` fallback) so tapping `Open IONIQ Tools` opens `IONIQ Control` / `Kia Control` directly instead of stopping on the car's Home menu, and adds Danish (`da`) Car Page localization.
+- Bundles `IONIQ Tools v2.9.0-beta10` in the pre-release All-in-One USB packages.
+
 ## v1.2.105-beta9 (2026-12-30)
 
 - Wireless Android Auto audio stutter & 2.4 GHz handover (`#61`): fixes the misspelled `AudioPlayer::dequeueEncodedFrame` Itanium C++ symbol in `vendor/aawireless.c` (`RSt6vectorIhSaIhEE` instead of `RNSt6vectorIhSaIhEEE`) so the 48 kHz Media adaptive cushion (`8 -> 24 -> 30 -> 36` frames) binds properly and logs `deq_got=1`, and advertises `CHANNELS_DUAL_BAND` (`2`) instead of `CHANNELS_24GHZ_ONLY` (`1`) in WPP `WifiVersionRequest` on 2.4 GHz so Android Auto phones accept the handshake.
