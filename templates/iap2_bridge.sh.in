@@ -756,7 +756,7 @@ oem_wifi_stop(){
 p2p_disabled_wanted(){ [ -f "$OM/iap2/p2p_on" ] && return 1; for m in $(usb_mounts); do [ -f "$m/iap2_p2p_on" ] && return 1; done; return 0; }
 apsd_off_wanted(){ [ -f "$OM/iap2/apsd_on" ] && return 1; for m in $(usb_mounts); do [ -f "$m/iap2_apsd_on" ] && return 1; done; return 0; }
 ampdu_lowlat_wanted(){ [ -f "$OM/iap2/ampdu_stock" ] && return 1; for m in $(usb_mounts); do [ -f "$m/iap2_ampdu_stock" ] && return 1; done; [ -f "$OM/iap2/ampdu_lowlat" ] && return 0; for m in $(usb_mounts); do [ -f "$m/iap2_ampdu_lowlat" ] && return 0; done; return 1; }
-ampdu_txaggr_off_wanted(){ [ -f "$OM/iap2/ampdu_txaggr_on" ] && return 1; for m in $(usb_mounts); do [ -f "$m/iap2_ampdu_txaggr_on" ] && return 1; done; return 0; }
+ampdu_txaggr_off_wanted(){ for _tx in ampdu_txaggr_on ampdu_stock; do [ -f "$OM/iap2/$_tx" ] && return 1; for m in $(usb_mounts); do [ -f "$m/iap2_$_tx" ] && return 1; done; done; return 0; }
 ampdu_tid_off_wanted(){ [ -f "$OM/iap2/ampdu_tid_off" ] && return 0; for m in $(usb_mounts); do [ -f "$m/iap2_ampdu_tid_off" ] && return 0; done; return 1; }
 band_24_wanted(){ [ -f "$OM/iap2/band_24" ] && return 0; for m in $(usb_mounts); do [ -f "$m/iap2_band_24" ] && return 0; done; return 1; }
 # Apple MFi Wireless CarPlay Vendor IE (OUI 00:A0:40) + IEEE 802.11u Vehicular Interworking IE
@@ -1041,18 +1041,31 @@ apply_wl_ap_pre(){   # apply_wl_ap_pre <is_5g: 1|0>
     "$_wlc" -i wlan0 scansuppress 1 >/dev/null 2>&1 || true
     "$_wlc" -i wlan0 PM 0 >/dev/null 2>&1 || true
     "$_wlc" -i wlan0 roam_off 1 >/dev/null 2>&1 || true
+    # Gen5W_L's bcmdhd.ko (dhd_preinit_ioctls) defaults CYW88359 to bulk-OTA aggregation
+    # (ampdu_ba_wsize=64, ampdu_mpdu=48, ampdu_release=32, txbf=1, roam_off=0). Even at 8/16
+    # on 40 MHz HT40 (chanspec 149l), CYW88359's SoftAP TX A-MPDU initiator (wlc_ampdu_tx) hits
+    # 2.5-3.9 s wlc_ampdu_dotxstatus ("bail: bad ini or ba_state (-1)") -> DELBA (0x27) freezes
+    # across TID 0/4/6 on iPhone 15 Pro (#34). Note: per-BSS `ampdu_txaggr 0` alone is wiped back
+    # to `AUTO tid:0..7 status:1` when wpa_supplicant START_AP runs bcmdhd's
+    # `wl_cfg80211_bcn_bringup_ap` (WLC_DOWN -> apsta 0 -> WLC_SET_AP 1 -> WLC_UP), and cannot be
+    # re-set while the AP BSS is UP (IOVF_BSS_SET_DOWN). Therefore we also disable chip-global
+    # `ampdu_tx 0` while wlan0 is DOWN and assert `ampdu_manual_mode 1` (live-settable IOVT_BOOL,
+    # prevents CYW88359 from ever initiating outbound Car->Phone TX ADDBA sessions) while keeping
+    # inbound Phone->Car RX A-MPDU (`ampdu_rx 1`) 100% enabled for 60fps video + 48 kHz audio.
+    # This is on without ampdu_lowlat too: v1.2.105-beta6 left it to that option, and the freezes were
+    # back at once on an iPhone 15 Pro (Elantra, 260820). The receive window stays as the driver has it.
+    if ampdu_txaggr_off_wanted; then
+      "$_wlc" -i wlan0 ampdu_tx 0 >/dev/null 2>&1 || true
+      "$_wlc" -i wlan0 ampdu_rx 1 >/dev/null 2>&1 || true
+      "$_wlc" -i wlan0 ampdu_manual_mode 1 >/dev/null 2>&1 || true
+      "$_wlc" -i wlan0 ampdu_txaggr 0 >/dev/null 2>&1 || true
+    else
+      "$_wlc" -i wlan0 ampdu_tx 1 >/dev/null 2>&1 || true
+      "$_wlc" -i wlan0 ampdu_rx 1 >/dev/null 2>&1 || true
+      "$_wlc" -i wlan0 ampdu_manual_mode 0 >/dev/null 2>&1 || true
+      "$_wlc" -i wlan0 ampdu_txaggr 1 >/dev/null 2>&1 || true
+    fi
     if [ "$_llat" = "1" ]; then
-      # Gen5W_L's bcmdhd.ko (dhd_preinit_ioctls) defaults CYW88359 to bulk-OTA aggregation
-      # (ampdu_ba_wsize=64, ampdu_mpdu=48, ampdu_release=32, txbf=1, roam_off=0). Even at 8/16
-      # on 40 MHz HT40 (chanspec 149l), CYW88359's SoftAP TX A-MPDU initiator (wlc_ampdu_tx) hits
-      # 2.5-3.9 s wlc_ampdu_dotxstatus ("bail: bad ini or ba_state (-1)") -> DELBA (0x27) freezes
-      # across TID 0/4/6 on iPhone 15 Pro (#34). Note: per-BSS `ampdu_txaggr 0` alone is wiped back
-      # to `AUTO tid:0..7 status:1` when wpa_supplicant START_AP runs bcmdhd's
-      # `wl_cfg80211_bcn_bringup_ap` (WLC_DOWN -> apsta 0 -> WLC_SET_AP 1 -> WLC_UP), and cannot be
-      # re-set while the AP BSS is UP (IOVF_BSS_SET_DOWN). Therefore we also disable chip-global
-      # `ampdu_tx 0` while wlan0 is DOWN and assert `ampdu_manual_mode 1` (live-settable IOVT_BOOL,
-      # prevents CYW88359 from ever initiating outbound Car->Phone TX ADDBA sessions) while keeping
-      # inbound Phone->Car RX A-MPDU (`ampdu_rx 1`) 100% enabled for 60fps video + 48 kHz audio.
       "$_wlc" -i wlan0 txbf 0 >/dev/null 2>&1 || true
       "$_wlc" -i wlan0 txbf_bfe_cap 0 >/dev/null 2>&1 || true
       "$_wlc" -i wlan0 txbf_bfr_cap 0 >/dev/null 2>&1 || true
@@ -1060,17 +1073,6 @@ apply_wl_ap_pre(){   # apply_wl_ap_pre <is_5g: 1|0>
       "$_wlc" -i wlan0 ampdu_ba_wsize 16 >/dev/null 2>&1 || true
       "$_wlc" -i wlan0 ampdu_mpdu 8 >/dev/null 2>&1 || true
       "$_wlc" -i wlan0 ampdu_release 8 >/dev/null 2>&1 || true
-      if ampdu_txaggr_off_wanted; then
-        "$_wlc" -i wlan0 ampdu_tx 0 >/dev/null 2>&1 || true
-        "$_wlc" -i wlan0 ampdu_rx 1 >/dev/null 2>&1 || true
-        "$_wlc" -i wlan0 ampdu_manual_mode 1 >/dev/null 2>&1 || true
-        "$_wlc" -i wlan0 ampdu_txaggr 0 >/dev/null 2>&1 || true
-      else
-        "$_wlc" -i wlan0 ampdu_tx 1 >/dev/null 2>&1 || true
-        "$_wlc" -i wlan0 ampdu_rx 1 >/dev/null 2>&1 || true
-        "$_wlc" -i wlan0 ampdu_manual_mode 0 >/dev/null 2>&1 || true
-        "$_wlc" -i wlan0 ampdu_txaggr 1 >/dev/null 2>&1 || true
-      fi
       if ampdu_tid_off_wanted; then
         for _tid in 0 1 2 3 4 5 6 7; do "$_wlc" -i wlan0 ampdu_tid "$_tid" 0 >/dev/null 2>&1 || true; done
       fi
@@ -1232,19 +1234,20 @@ chanim_apply(){
     "$_wln" -i wlan0 PM 0 >/dev/null 2>&1 || true
     "$_wln" -i wlan0 scansuppress 1 >/dev/null 2>&1 || true
     "$_wln" -i wlan0 roam_off 1 >/dev/null 2>&1 || true
+    # outbound bundling off, see apply_wl_ap_pre
+    if ampdu_txaggr_off_wanted; then
+      "$_wln" -i wlan0 ampdu_manual_mode 1 >/dev/null 2>&1 || true
+      "$_wln" -i wlan0 ampdu_txaggr 0 >/dev/null 2>&1 || true
+    else
+      "$_wln" -i wlan0 ampdu_manual_mode 0 >/dev/null 2>&1 || true
+      "$_wln" -i wlan0 ampdu_txaggr 1 >/dev/null 2>&1 || true
+    fi
     if ampdu_lowlat_wanted; then
       "$_wln" -i wlan0 txbf 0 >/dev/null 2>&1 || true
       "$_wln" -i wlan0 frameburst 0 >/dev/null 2>&1 || true
       "$_wln" -i wlan0 ampdu_ba_wsize 16 >/dev/null 2>&1 || true
       "$_wln" -i wlan0 ampdu_mpdu 8 >/dev/null 2>&1 || true
       "$_wln" -i wlan0 ampdu_release 8 >/dev/null 2>&1 || true
-      if ampdu_txaggr_off_wanted; then
-        "$_wln" -i wlan0 ampdu_manual_mode 1 >/dev/null 2>&1 || true
-        "$_wln" -i wlan0 ampdu_txaggr 0 >/dev/null 2>&1 || true
-      else
-        "$_wln" -i wlan0 ampdu_manual_mode 0 >/dev/null 2>&1 || true
-        "$_wln" -i wlan0 ampdu_txaggr 1 >/dev/null 2>&1 || true
-      fi
       if ampdu_tid_off_wanted; then
         for _tid in 0 1 2 3 4 5 6 7; do "$_wln" -i wlan0 ampdu_tid "$_tid" 0 >/dev/null 2>&1 || true; done
       fi

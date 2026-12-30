@@ -2521,6 +2521,17 @@ async fn run(mut c: conf::Conf) {
         std::process::exit(1);
     }
     state("adapter_found");
+    // vbtd keeps what an iap2bt that has ended was listening on and has room for only a few: after two
+    // CarPlay stop/start rounds every ListenSPP was refused with 13 until the next reboot (car log
+    // 2026-12-30). So what an earlier one left in this vbtd is given back first; at boot there is none.
+    let mut spp_left = SppLeft::load(SPP_LEFT_FILE);
+    for a in &adapters {
+        for (uuid, name) in &c.listen {
+            if spp_left.has(relisten.listening_on, uuid, &a.path) {
+                stop_listening(&conn, a, uuid, name, &mut spp_left).await;
+            }
+        }
+    }
     for (uuid, name) in &c.listen {
         for a in &adapters {
             // vbtd only refuses a repeat while an earlier call is still in flight (5 s), and it
@@ -2534,8 +2545,20 @@ async fn run(mut c: conf::Conf) {
                 }
                 if r == Ok(0) {
                     state(&format!("listen_ok {name}"));
+                    spp_left.add(relisten.listening_on, uuid, &a.path);
                     listened_ok = true;
                     break;
+                }
+                if r == Ok(SPP_REFUSED) {
+                    // only this service: the ones before it have just been registered
+                    if attempt == 20 {
+                        stop_listening(&conn, a, uuid, name, &mut spp_left).await;
+                    } else if attempt >= 40 && spp_left.has(relisten.listening_on, uuid, &a.path) {
+                        log!("ListenSPP({uuid}, {name}) on {}: refused, but this vbtd still listens for an earlier iap2bt - going on with that", a.path);
+                        state(&format!("listen_kept {name}"));
+                        listened_ok = true;
+                        break;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
@@ -2898,6 +2921,11 @@ async fn run(mut c: conf::Conf) {
                     "daemon shutting down",
                 )
                 .await;
+                for a in &adapters {
+                    for (uuid, name) in &c.listen {
+                        stop_listening(&conn, a, uuid, name, &mut spp_left).await;
+                    }
+                }
                 state("shutdown");
                 return;
             }
@@ -4155,6 +4183,7 @@ async fn run(mut c: conf::Conf) {
                                                     "vbtd restart: ListenSPP({uuid}, {name}) on {} ok (round {}, attempt {attempt})",
                                                     a.path, relisten.rounds
                                                 );
+                                                spp_left.add(Some(cur_pid), uuid, &a.path);
                                                 relisten.done.push(key);
                                                 break;
                                             }
@@ -5222,6 +5251,59 @@ impl CarPlayRan {
 
 /// Registering our SPP services again after vbtd restarted. Its D-Bus objects appear seconds after the
 /// process, so one try is not enough: until every service listens, the guard tick tries again.
+/// What ListenSPP answers when vbtd has no room for another listener.
+const SPP_REFUSED: i32 = 13;
+const SPP_LEFT_FILE: &str = "/run/iap2bt/spp.listening";
+
+/// Which services were registered with which vbtd ("pid uuid path" per line), so that the next iap2bt
+/// knows them. A new vbtd has another pid and none of them.
+struct SppLeft {
+    file: String,
+    lines: Vec<String>,
+}
+
+impl SppLeft {
+    fn load(file: &str) -> Self {
+        let lines = std::fs::read_to_string(file).unwrap_or_default().lines().map(str::to_string).collect();
+        Self { file: file.to_string(), lines }
+    }
+
+    fn has(&self, pid: Option<u32>, uuid: &str, path: &str) -> bool {
+        pid.is_some_and(|p| self.lines.contains(&format!("{p} {uuid} {path}")))
+    }
+
+    fn add(&mut self, pid: Option<u32>, uuid: &str, path: &str) {
+        let Some(p) = pid else { return };
+        self.lines.retain(|l| l.starts_with(&format!("{p} ")));
+        let line = format!("{p} {uuid} {path}");
+        if !self.lines.contains(&line) {
+            self.lines.push(line);
+        }
+        self.save();
+    }
+
+    fn remove(&mut self, uuid: &str, path: &str) {
+        self.lines.retain(|l| !l.ends_with(&format!(" {uuid} {path}")));
+        self.save();
+    }
+
+    fn save(&self) {
+        let _ = std::fs::write(&self.file, self.lines.join("\n") + "\n");
+    }
+}
+
+/// Gives a listener back to vbtd, which frees it only for the same uuid and name as in ListenSPP (else 13). A vbtd that refuses is as before.
+async fn stop_listening(conn: &Connection, a: &vbtd::Obj, uuid: &str, name: &str, left: &mut SppLeft) {
+    if !a.has("StopListenSPP") {
+        return;
+    }
+    let r = vbtd::call_i32_timeout(conn, a, "StopListenSPP", &(uuid, name), Duration::from_millis(400)).await;
+    log!("StopListenSPP({uuid}, {name}) on {}: {r:?}", a.path);
+    if r == Ok(0) {
+        left.remove(uuid, &a.path);
+    }
+}
+
 struct VbtdRelisten {
     listening_on: Option<u32>,
     trying: Option<u32>,
@@ -5487,6 +5569,29 @@ mod tests {
         assert_eq!(at(Some("02:00:00:00:00:0A")), Duration::from_millis(BT_KNOWN_DELAY_MS));
         assert_eq!(at(Some("02:00:00:00:00:0B")), Duration::from_secs(1), "another phone");
         assert_eq!(at(None), Duration::from_secs(1), "hotspot not up or phone not known");
+    }
+
+    #[test]
+    fn listeners_of_an_earlier_iap2bt_are_known_only_for_the_same_vbtd() {
+        let path = std::env::temp_dir().join(format!("iap2bt-spp-{}", std::process::id()));
+        let file = path.to_str().unwrap();
+        let mut l = SppLeft::load(file);
+        assert!(!l.has(Some(100), "A", "/lge1"));
+        l.add(Some(100), "A", "/lge1");
+        l.add(Some(100), "A", "/lge1");
+        l.add(Some(100), "B", "/lge1");
+        let next = SppLeft::load(file);
+        assert_eq!(next.lines.len(), 2);
+        assert!(next.has(Some(100), "A", "/lge1") && next.has(Some(100), "B", "/lge1"));
+        assert!(!next.has(Some(100), "C", "/lge1") && !next.has(Some(101), "A", "/lge1") && !next.has(None, "A", "/lge1"));
+        // given back: only that one is forgotten
+        l.remove("A", "/lge1");
+        assert!(!l.has(Some(100), "A", "/lge1") && l.has(Some(100), "B", "/lge1"));
+        // vbtd restarted: what the old one listened on is gone
+        l.add(Some(101), "A", "/lge1");
+        let next = SppLeft::load(file);
+        assert!(next.has(Some(101), "A", "/lge1") && !next.has(Some(100), "B", "/lge1"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
