@@ -69,6 +69,21 @@ stick 0; run IONIQAIO_FROM_IQ=1; got=$(seen)
 stick 0; mv "$tmp/usb/deploy" "$tmp/usb/deploy.done"; run A=1; got=$(seen)
 [ -z "$got" ] || fail "without a marker: $got"
 
+# post-install stick left plugged in across reboot (<75 s uptime): skips cold-boot dump, keeps collect-keep armed,
+# and collects logs + shows popup on every subsequent insert during the drive
+stick 0; cp scripts/collect_logs.sh "$tmp/usb/scripts/collect_logs.sh"; run A=1
+[ -f "$tmp/usb/collect-keep" ] && [ "$(cat "$tmp/usb/collect-keep")" = "auto-post-deploy" ] || fail "deploy did not arm collect-keep"
+: > "$tmp/popups"; echo "25.40 10.00" > "$tmp/uptime"
+run UPTIME_FILE="$tmp/uptime"; got=$(seen)
+[ -z "$got" ] && [ "$(cat "$tmp/usb/collect-keep")" = "auto" ] || fail "cold-boot stick left inserted should skip dump: $got"
+echo "180.00 90.00" > "$tmp/uptime"
+: > "$tmp/popups"; run UPTIME_FILE="$tmp/uptime"; got1=$(seen)
+: > "$tmp/popups"; run UPTIME_FILE="$tmp/uptime"; got2=$(seen)
+case "$got1" in *Logs*|*logs*|*report*) ;; *) fail "first re-insert did not show collect popup: $got1" ;; esac
+[ "$got1" = "$got2" ] && [ -f "$tmp/usb/collect-keep" ] || fail "second re-insert did not keep collecting: $got1 vs $got2"
+: > "$tmp/popups"; : > "$tmp/usb/margin-on"; run UPTIME_FILE="$tmp/uptime"; got3=$(seen)
+[ -z "$got3" ] && [ -f "$tmp/usb/margin-on.done" ] && [ -f "$tmp/usb/collect-keep" ] || fail "toggle marker on auto-armed stick ran unrequested collect: $got3"
+
 # --- a setting on the same stick: both are done, with one insert ---
 installed() { [ -f "$tmp/rw/om/iap2/iap2_bridge.sh" ] && [ -f "$tmp/usb/deploy.done" ]; }
 for m in lang-pl diag-on frames-on delay-on margin-on smooth-off altopus48-on alertpcm-on aa-precond-on lane-info; do

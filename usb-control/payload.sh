@@ -498,7 +498,42 @@ if [ -f "$usb_root/pull-libs" ]; then
 fi
 
 # ---- Log & diagnostics collection (no reboot) ----------------------------------------------
+has_other_control_marker() {
+	for _om in $MARKERS; do
+		case "$_om" in collect|collect-keep|logs) continue ;; esac
+		has_marker "$_om" && return 0
+	done
+	for _om in "$usb_root"/aa-dpi-[0-9]* "$usb_root"/aa-precond-soc-[0-9]*; do
+		case "$_om" in *.done) ;; *) [ -f "$_om" ] && return 0 ;; esac
+	done
+	return 1
+}
+
+_want_collect=0
 if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has_marker deploy && ! has_marker deploy-all; then
+	_want_collect=1
+	if ! has_marker collect && ! has_marker logs; then
+		_ckf=$(find_marker collect-keep || true)
+		_ck_val=""
+		[ -n "$_ckf" ] && _ck_val=$(tr -d '\r\n ' < "$_ckf" 2>/dev/null || true)
+		if [ "$_ck_val" = "auto-post-deploy" ]; then
+			printf 'auto\n' > "$_ckf" 2>/dev/null || true
+			_ck_val="auto"
+			_up_s=$(awk '{print int($1)}' "${UPTIME_FILE:-/proc/uptime}" 2>/dev/null || echo 999)
+			case "$_up_s" in ''|*[!0-9]*) _up_s=999 ;; esac
+			if [ "$_up_s" -lt 75 ]; then
+				log "collect: skipped automatic cold-boot collection after deploy reboot (uptime ${_up_s}s < 75s; collect-keep stays armed)"
+				usb_fsync "$_ckf" "$usb_root/CONTROL.log" "$usb_root"
+				_want_collect=0
+				has_other_control_marker || _did_marker=1
+			fi
+		fi
+		if [ "$_want_collect" = 1 ] && [ "$_ck_val" = "auto" ] && has_other_control_marker; then
+			_want_collect=0
+		fi
+	fi
+fi
+if [ "$_want_collect" = 1 ]; then
 	usb_export_lock || true
 	_collector=""; _collect_bad=0
 	if [ -f "$usb_root/scripts/collect_logs.sh" ]; then
@@ -1475,9 +1510,10 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	fi
 	consume_marker deploy
 	consume_marker deploy-all
-	printf '1\n' > "$usb_root/collect"
+	rm -f "$usb_root/collect" "$usb_root/collect.txt" 2>/dev/null || true
+	printf 'auto-post-deploy\n' > "$usb_root/collect-keep"
 	rm -f "$_dep_run"
-	log "deploy done - rebooting (collect armed for next insert)"
+	log "deploy done - rebooting (collect-keep armed for future inserts)"
 	[ "${MARKER_RO:-0}" = "1" ] || install_popup done
 	reboot_hu
 	exit 0
