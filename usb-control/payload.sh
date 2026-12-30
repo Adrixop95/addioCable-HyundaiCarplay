@@ -49,6 +49,7 @@
 #   corners-viewarea / corners-mask  live: the same plus a view area / plus the phone's mask feature
 #   corners-off    live: back to the phone's own rounded corners (default)
 #   probe-wifi     read-only Wi-Fi hardware/bus/driver probe -> WIFI-PROBE.log (no reboot)
+#   ampdu-default  built-in Wi-Fi back to its defaults after ampdu-lowlat, ampdu-stock or ampdu-txaggr-on -> reboot
 #   reboot         reboot the head unit cleanly (no pinhole)
 
 usb_root=$1
@@ -155,21 +156,28 @@ open_smack() {
 	chmod 666 "$1" 2>/dev/null
 	chsmack -a '*' "$1" 2>/dev/null
 }
+# Is this file the marker (any case, also with ".txt")? basename and tr for every file and marker were some 3000 processes
+# for a stick with nothing to do, 2 minutes in the car while CarPlay connects: only a name in capitals needs them.
+is_marker() {	# <file> <marker>
+	_im_b=${1##*/}
+	case "$_im_b" in "$2"|"$2.txt") return 0 ;; esac
+	[ ${#_im_b} -eq ${#2} ] || [ ${#_im_b} -eq $((${#2} + 4)) ] || return 1
+	case "$_im_b" in *.[tT][xX][tT]) ;; *.*) return 1 ;; esac
+	case "$_im_b" in *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) ;; *) return 1 ;; esac
+	_im_b=$(printf '%s' "$_im_b" | tr 'A-Z' 'a-z')
+	[ "$_im_b" = "$2" ] || [ "$_im_b" = "$2.txt" ]
+}
 find_marker() {
-	_fm_want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
 	for _fm_f in "$usb_root"/*; do
-		[ -f "$_fm_f" ] || continue
-		_fm_b=$(basename "$_fm_f" | tr 'A-Z' 'a-z')
-		if [ "$_fm_b" = "$_fm_want" ] || [ "$_fm_b" = "${_fm_want}.txt" ]; then
-			printf '%s\n' "$_fm_f"
-			return 0
-		fi
+		is_marker "$_fm_f" "$1" && [ -f "$_fm_f" ] || continue
+		printf '%s\n' "$_fm_f"
+		return 0
 	done
 	return 1
 }
-has_marker() { [ -n "$(find_marker "$1")" ]; }
+has_marker() { find_marker "$1" > /dev/null; }
 # All markers, except those for the flight recorder itself.
-MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi aa-dhu-on aa-dhu-off disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off max20037-sdp-on max20037-sdp-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
+MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi aa-dhu-on aa-dhu-off disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-default ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off max20037-sdp-on max20037-sdp-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
 # Windows hides ".txt", so a file made as "diag-on" is often "diag-on.txt". Many markers are looked up by their exact
 # name; give them that one.
 plain_markers() {
@@ -227,11 +235,8 @@ install_end() {	# <exit status>
 }
 
 consume_marker() {
-	_cm_want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
 	for _cm_f in "$usb_root"/*; do
-		[ -f "$_cm_f" ] || continue
-		_cm_b=$(basename "$_cm_f" | tr 'A-Z' 'a-z')
-		if [ "$_cm_b" = "$_cm_want" ] || [ "$_cm_b" = "${_cm_want}.txt" ]; then
+		if is_marker "$_cm_f" "$1" && [ -f "$_cm_f" ]; then
 			mv -f "$_cm_f" "$usb_root/$1.done" 2>/dev/null || rm -f "$_cm_f" 2>/dev/null || true
 			if [ -f "$_cm_f" ]; then
 				MARKER_RO=1
@@ -515,13 +520,15 @@ if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has
 		_ckf=$(find_marker collect-keep || true)
 		_ck_val=""
 		[ -n "$_ckf" ] && _ck_val=$(tr -d '\r\n ' < "$_ckf" 2>/dev/null || true)
-		if [ "$_ck_val" = "auto-post-deploy" ]; then
-			printf 'auto\n' > "$_ckf" 2>/dev/null || true
+		# Armed by an install, not by a person: a stick that stays in the car is not a request at every start,
+		# when CarPlay connects and the unit is busy anyway. Put in later, it is.
+		if [ "$_ck_val" = "auto-post-deploy" ] || [ "$_ck_val" = "auto" ]; then
+			[ "$_ck_val" = "auto" ] || printf 'auto\n' > "$_ckf" 2>/dev/null || true
 			_ck_val="auto"
 			_up_s=$(awk '{print int($1)}' "${UPTIME_FILE:-/proc/uptime}" 2>/dev/null || echo 999)
 			case "$_up_s" in ''|*[!0-9]*) _up_s=999 ;; esac
 			if [ "$_up_s" -lt 75 ]; then
-				log "collect: skipped automatic cold-boot collection after deploy reboot (uptime ${_up_s}s < 75s; collect-keep stays armed)"
+				log "collect: skipped, the stick was in while the car started (uptime ${_up_s}s < 75s; collect-keep stays armed)"
 				usb_fsync "$_ckf" "$usb_root/CONTROL.log" "$usb_root"
 				_want_collect=0
 				has_other_control_marker || _did_marker=1
@@ -1393,6 +1400,7 @@ if ( has_marker deploy || has_marker deploy-all ) && [ -d "$usb_root/iap2" ]; th
 	if has_marker apsd-off; then rm -f /rw_data/om/iap2/apsd_on; consume_marker apsd-off; log "apsd-off with deploy"; fi
 	if has_marker ampdu-stock; then rm -f /rw_data/om/iap2/ampdu_lowlat; : > /rw_data/om/iap2/ampdu_stock; open_smack /rw_data/om/iap2/ampdu_stock; consume_marker ampdu-stock; log "ampdu-stock with deploy (bulk 48/64 A-MPDU & TXBF)"; fi
 	if has_marker ampdu-lowlat; then rm -f /rw_data/om/iap2/ampdu_stock /rw_data/om/iap2/ampdu_txaggr_on; : > /rw_data/om/iap2/ampdu_lowlat; open_smack /rw_data/om/iap2/ampdu_lowlat; consume_marker ampdu-lowlat; log "ampdu-lowlat with deploy (opt-in low-latency RX A-MPDU + TX A-MPDU off)"; fi
+	if has_marker ampdu-default; then rm -f /rw_data/om/iap2/ampdu_lowlat /rw_data/om/iap2/ampdu_stock /rw_data/om/iap2/ampdu_txaggr_on; consume_marker ampdu-default; log "ampdu-default with deploy (ampdu-lowlat, ampdu-stock and ampdu-txaggr-on are off)"; fi
 	if has_marker ampdu-txaggr-on; then : > /rw_data/om/iap2/ampdu_txaggr_on; open_smack /rw_data/om/iap2/ampdu_txaggr_on; consume_marker ampdu-txaggr-on; log "ampdu-txaggr-on with deploy"; fi
 	if has_marker ampdu-txaggr-off; then rm -f /rw_data/om/iap2/ampdu_txaggr_on; consume_marker ampdu-txaggr-off; log "ampdu-txaggr-off with deploy"; fi
 	if has_marker p2p-on; then : > /rw_data/om/iap2/p2p_on; open_smack /rw_data/om/iap2/p2p_on; consume_marker p2p-on; log "p2p-on with deploy"; fi
@@ -1697,6 +1705,13 @@ if has_marker ampdu-lowlat; then
 	mkdir -p /rw_data/om/iap2; rm -f /rw_data/om/iap2/ampdu_stock /rw_data/om/iap2/ampdu_txaggr_on; : > /rw_data/om/iap2/ampdu_lowlat; open_smack /rw_data/om/iap2/ampdu_lowlat
 	consume_marker ampdu-lowlat
 	log "ampdu-lowlat: Broadcom opt-in low-latency projection profile enabled (ampdu_txaggr=0, ampdu_rxaggr=1, 8/16, txbf=0) - rebooting"
+	reboot_hu; exit 0
+fi
+
+if has_marker ampdu-default; then
+	rm -f /rw_data/om/iap2/ampdu_lowlat /rw_data/om/iap2/ampdu_stock /rw_data/om/iap2/ampdu_txaggr_on
+	consume_marker ampdu-default
+	log "ampdu-default: ampdu-lowlat, ampdu-stock and ampdu-txaggr-on are off - rebooting"
 	reboot_hu; exit 0
 fi
 
