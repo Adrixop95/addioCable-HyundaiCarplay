@@ -2526,9 +2526,9 @@ async fn run(mut c: conf::Conf) {
     // 2026-12-30). So what an earlier one left in this vbtd is given back first; at boot there is none.
     let mut spp_left = SppLeft::load(SPP_LEFT_FILE);
     for a in &adapters {
-        for (uuid, _) in &c.listen {
+        for (uuid, name) in &c.listen {
             if spp_left.has(relisten.listening_on, uuid, &a.path) {
-                stop_listening(&conn, a, uuid, &mut spp_left).await;
+                stop_listening(&conn, a, uuid, name, &mut spp_left).await;
             }
         }
     }
@@ -2552,7 +2552,7 @@ async fn run(mut c: conf::Conf) {
                 if r == Ok(SPP_REFUSED) {
                     // only this service: the ones before it have just been registered
                     if attempt == 20 {
-                        stop_listening(&conn, a, uuid, &mut spp_left).await;
+                        stop_listening(&conn, a, uuid, name, &mut spp_left).await;
                     } else if attempt >= 40 && spp_left.has(relisten.listening_on, uuid, &a.path) {
                         log!("ListenSPP({uuid}, {name}) on {}: refused, but this vbtd still listens for an earlier iap2bt - going on with that", a.path);
                         state(&format!("listen_kept {name}"));
@@ -2922,8 +2922,8 @@ async fn run(mut c: conf::Conf) {
                 )
                 .await;
                 for a in &adapters {
-                    for (uuid, _) in &c.listen {
-                        stop_listening(&conn, a, uuid, &mut spp_left).await;
+                    for (uuid, name) in &c.listen {
+                        stop_listening(&conn, a, uuid, name, &mut spp_left).await;
                     }
                 }
                 state("shutdown");
@@ -5292,13 +5292,13 @@ impl SppLeft {
     }
 }
 
-/// Gives a listener back to vbtd. A vbtd that refuses is as before.
-async fn stop_listening(conn: &Connection, a: &vbtd::Obj, uuid: &str, left: &mut SppLeft) {
+/// Gives a listener back to vbtd, which frees it only for the same uuid and name as in ListenSPP (else 13). A vbtd that refuses is as before.
+async fn stop_listening(conn: &Connection, a: &vbtd::Obj, uuid: &str, name: &str, left: &mut SppLeft) {
     if !a.has("StopListenSPP") {
         return;
     }
-    let r = vbtd::call_i32_timeout(conn, a, "StopListenSPP", &(uuid,), Duration::from_millis(400)).await;
-    log!("StopListenSPP({uuid}) on {}: {r:?}", a.path);
+    let r = vbtd::call_i32_timeout(conn, a, "StopListenSPP", &(uuid, name), Duration::from_millis(400)).await;
+    log!("StopListenSPP({uuid}, {name}) on {}: {r:?}", a.path);
     if r == Ok(0) {
         left.remove(uuid, &a.path);
     }
