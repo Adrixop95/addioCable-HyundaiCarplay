@@ -2,12 +2,13 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
-## Unreleased
+## v1.2.105-beta7 (2026-12-30)
 
-- Wireless CarPlay that breaks off or never gets connected on v1.2.105-beta6: the built-in Wi-Fi again sends to the phone without bundling packets (`ampdu_tx 0`), as from v1.2.28 to beta4. beta6 had left that to `ampdu-lowlat`, and the car's answers got lost again (#34). The 40 MHz channel and the larger receive window of beta6 stay. `ampdu-txaggr-on` or `ampdu-stock` bring the bundling back.
-- CarPlay stopped and started again on the screen came back only once per drive; after that `iap2bt` could no longer listen on Bluetooth until a reboot (`ListenSPP`: 13). It now gives its listeners back to the car when it ends.
-- Reports mask the phone's Wi-Fi address also in the form the Wi-Fi driver writes it (`for peer ffffffde:...`).
-- `aa-dhu-on` now replaces only the car's `make` and `model` (fields 2 and 3), which is what YouTube needs in a test on an IONIQ 5 (`#199`); the head unit names (7 and 8) stay the car's. The `car` / `unit` words in the marker, meant for that test, are gone. If an app does not appear, forget the car in Android Auto on the phone and pair again: the phone can keep its earlier answer.
+- Wireless CarPlay 5 GHz TX A-MPDU fix (`#207`, `#197`, `#34`): decouples outbound car-to-phone `ampdu_tx 0` (`ampdu_manual_mode 1`, `ampdu_txaggr 0`) from `ampdu-lowlat` so built-in Broadcom units keep outbound A-MPDU bundling off by default as in `v1.2.28..beta4`, while retaining `beta6`'s `40 MHz VHT` channel and `48/64` RX aggregation window (`ampdu-txaggr-on` and `ampdu-stock` remain available as opt-in markers).
+- Bluetooth `vbtd` SPP listener cleanup (`#207`): releases all 3 `iap2bt` SPP listeners via `StopListenSPP(uuid, name)` (`"ss"`) on exit and startup recovery so `vbtd`'s 7-slot `gBrcmSppCb` table never exhausts (`ListenSPP: 13`) across repeated stop/start cycles in a single drive.
+- Android Auto `aa-dhu-on` narrowing (`#206`, `#199`): car-verified for parked YouTube playback on IONIQ 5; rewrites only fields `2` and `3` (`make` and `model`, plus `headunit_info` `1` and `2` when present), preserves the car's `head_unit_make` / `head_unit_model` (`7` and `8`) and all driving-status/speed messages, and drops the temporary `car`/`unit` test keywords.
+- USB install & log collection: arms persistent `collect-keep` (`auto-post-deploy`) after installation so re-inserting the install USB stick after a drive exports logs automatically every time while skipping redundant cold-boot exports (`< 75 s` uptime) when the stick is left plugged in across the install reboot.
+- Diagnostics privacy & bundle (`#207`): masks signed-char `bcmdhd` peer MAC addresses (`for peer ffffffde:...`) in collected log bundles and bundles `IONIQ Tools v2.9.0-beta7` (`d46a481`) in the pre-release All-in-One USB packages.
 
 ## v1.2.105-beta6 (2026-12-29)
 
