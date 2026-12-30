@@ -2,6 +2,12 @@
 
 Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen5W_L head units). Older entries are in [docs/CHANGELOG-ARCHIVE.md](docs/CHANGELOG-ARCHIVE.md).
 
+## Unreleased
+
+- Wireless CarPlay that breaks off or never gets connected on v1.2.105-beta6: the built-in Wi-Fi again sends to the phone without bundling packets (`ampdu_tx 0`), as from v1.2.28 to beta4. beta6 had left that to `ampdu-lowlat`, and the car's answers got lost again (#34). The 40 MHz channel and the larger receive window of beta6 stay. `ampdu-txaggr-on` or `ampdu-stock` bring the bundling back.
+- CarPlay stopped and started again on the screen came back only once per drive; after that `iap2bt` could no longer listen on Bluetooth until a reboot (`ListenSPP`: 13). It now gives its listeners back to the car when it ends.
+- Reports mask the phone's Wi-Fi address also in the form the Wi-Fi driver writes it (`for peer ffffffde:...`).
+
 ## v1.2.105-beta6 (2026-12-29)
 
 - Wireless CarPlay 5 GHz Wi-Fi restoration (`#197`, `#115`): restores `40 MHz VHT` (`p2p_go_ht40=1` + `p2p_go_vht=1`, `bw_cap=0x3`, `vhtmode=1`) as the automatic default on European units (keeping `80 MHz VHT` outside Europe and explicit `20 MHz` via `no_vht`), fixes `ht40`/`vht80` vs `no_vht` precedence, makes `ampdu_lowlat` opt-in, and drops subnet-wide `rto_min 180ms` while keeping Android Auto `:5288` socket-level scan resilience.

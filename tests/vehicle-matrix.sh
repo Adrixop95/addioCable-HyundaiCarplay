@@ -16,7 +16,7 @@ mkdir -p "$OM/iap2" "$R"
 echo 02:00:00:44:55:66 > "$WLAN_ADDR_FILE"
 
 for fn in vbt_name vbt_custom_name vbt_model_ssid refresh_vbt_name cpie_plain mac_hex carplay_ie_meta \
-          eu_unit_detected no_vht_wanted ht40_only_wanted ampdu_lowlat_wanted; do
+          eu_unit_detected no_vht_wanted ht40_only_wanted ampdu_lowlat_wanted ampdu_txaggr_off_wanted; do
 	AWK_FN="$fn" awk '
 		index($0, ENVIRON["AWK_FN"] "(){") == 1 { on = 1 }
 		on { print }
@@ -38,7 +38,7 @@ while IFS='|' read -r vid vname is_eu w_ssid w_mfg w_model w_ht40; do
 	else
 		printf '5W.AUS.S5W_L.001.001.260820\n' > "$IAP2_ETC_VER"
 	fi
-	rm -f "$OM/iap2/no_vht" "$OM/iap2/ht40" "$OM/iap2/vht80" "$OM/iap2/ampdu_lowlat" "$OM/iap2/ampdu_stock"
+	rm -f "$OM/iap2/no_vht" "$OM/iap2/ht40" "$OM/iap2/vht80" "$OM/iap2/ampdu_lowlat" "$OM/iap2/ampdu_stock" "$OM/iap2/ampdu_txaggr_on"
 	got_ssid=$(vbt_model_ssid "$vname")
 	[ "$got_ssid" = "$w_ssid" ] || fail "$vid: vbt_model_ssid('$vname')='$got_ssid', want '$w_ssid'"
 	SSID=$got_ssid
@@ -52,6 +52,7 @@ while IFS='|' read -r vid vname is_eu w_ssid w_mfg w_model w_ht40; do
 		! ht40_only_wanted || fail "$vid: non-EU automatic default must be 80 MHz VHT80"
 	fi
 	! ampdu_lowlat_wanted || fail "$vid: ampdu_lowlat must be opt-in (off by default)"
+	ampdu_txaggr_off_wanted || fail "$vid: car-to-phone bundling must be off by default (#34)"
 	n_veh=$((n_veh + 1))
 done <<'EOF'
 1-IONIQ6|IONIQ 6|1|IONIQ6-CarPlay|Hyundai|IONIQ 6|1
@@ -72,6 +73,10 @@ EOF
 ampdu_lowlat_wanted || fail "opt-in ampdu_lowlat flag did not enable lowlat"
 : > "$OM/iap2/ampdu_stock"
 ! ampdu_lowlat_wanted || fail "ampdu_stock must override ampdu_lowlat"
+! ampdu_txaggr_off_wanted || fail "ampdu_stock must bring car-to-phone bundling back"
+rm -f "$OM/iap2/ampdu_stock"; : > "$OM/iap2/ampdu_txaggr_on"
+! ampdu_txaggr_off_wanted || fail "ampdu_txaggr_on must bring car-to-phone bundling back"
+rm -f "$OM/iap2/ampdu_txaggr_on"
 
 # Verify width flag precedence: vht80 > ht40 > no_vht
 : > "$OM/iap2/no_vht"; : > "$OM/iap2/ht40"

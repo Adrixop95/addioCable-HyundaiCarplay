@@ -63,6 +63,7 @@ chmod +x "$TMP/fake_wl"
 	wl_native_bin() { echo "$TMP/fake_wl"; }
 	apsd_off_wanted() { return 0; }
 	ampdu_lowlat_wanted() { return 1; }
+	ampdu_txaggr_off_wanted() { return 0; }
 	wl() { :; }
 	check_wl_order() {
 		_mode=$1; _vm=$2; _mimo=$3; _bw=$4
@@ -71,6 +72,10 @@ chmod +x "$TMP/fake_wl"
 		_seq=$(awk '/vhtmode |mimo_bw_cap |bw_cap 5g /{sub(/^-i wlan0 /, ""); printf "%s|", $0}' "$WL_LOG")
 		_want="vhtmode $_vm|mimo_bw_cap $_mimo|bw_cap 5g $_bw|"
 		[ "$_seq" = "$_want" ] || { echo "FAIL: apply_wl_ap_pre $_mode order: got '$_seq', want '$_want'"; exit 1; }
+		# car-to-phone bundling goes off while wlan0 is down, also without ampdu_lowlat (#34)
+		_seq=$(awk '{sub(/^-i wlan0 /, "")} $0 == "down" || $0 == "up" || /^ampdu_/{printf "%s|", $0}' "$WL_LOG")
+		_want="down|ampdu_tx 0|ampdu_rx 1|ampdu_manual_mode 1|ampdu_txaggr 0|up|"
+		[ "$_seq" = "$_want" ] || { echo "FAIL: apply_wl_ap_pre $_mode bundling: got '$_seq', want '$_want'"; exit 1; }
 	}
 	no_vht_wanted() { return 1; }; ht40_only_wanted() { return 0; }
 	check_wl_order ht40 1 1 0x3
