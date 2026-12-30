@@ -26,6 +26,8 @@ def slice_between(text, start_mark, end_mark):
     j = text.index(end_mark, i)
     return text[i:j]
 
+# 0. WPP channel_type helper
+wpp_ch = slice_between(src, "static int32_t aaw_wifi_channel_type(", "/* ---- Qt5 QMetaObject")
 # 1. Constants
 consts = slice_between(src, "#define AAW_AUDIO_RUN_CONF", "/* ---- Global state")
 # 1b. MediaSinkBase::sendConfig + ackFrames coalescing
@@ -35,7 +37,7 @@ body = slice_between(src, "static void aaw_read_audio_tuning(", "static int aaw_
 # 3. install_aap_audio_patches
 patch_fn = slice_between(src, "static void install_aap_audio_patches(", "static void install_lhu_got_hooks(")
 
-out = consts + "\n" + msb + "\n" + body + "\n" + patch_fn + "\n"
+out = wpp_ch + "\n" + consts + "\n" + msb + "\n" + body + "\n" + patch_fn + "\n"
 # Redirect config paths to temp dir
 out = out.replace('CPAAC_RUNDIR "/aa.audio"', '"./aa.audio"')
 out = out.replace('"/rw_data/om/iap2/aa_audio.conf"', '"./aa_audio.conf"')
@@ -162,6 +164,7 @@ static uint8_t fake_real_deq_enc(void *self, void *out_vec) { (void)self; (void)
 
 static ApStartPipeFn g_real_ap_start_pipe = fake_real_start_pipe;
 static ApDeqEncFn g_real_ap_deq_enc = fake_real_deq_enc;
+static int g_aaw_deq_got_bound = 1;
 
 typedef void (*MsbSendConfigFn)(void *, int);
 typedef void (*MsbAckFramesFn)(void *, int, uint32_t);
@@ -551,10 +554,27 @@ int main(void)
 	g_test_flags = 0;
 	aaw_ack_reset_all();
 
-	puts("PASS: aa-audio-latency (16kHz voice stock, 48kHz direct underrun 8->24->30->36, fast post-pause resume, unacked>=1 ACK hold)");
+	/* 6. WPP WifiChannelType (#61): 5 GHz -> 0 (CHANNELS_5GHZ_ONLY), 2.4 GHz -> 2 (CHANNELS_DUAL_BAND,
+	 * because modern Android Auto phones reject 1 = CHANNELS_24GHZ_ONLY in WifiVersionResponse). */
+	assert(aaw_wifi_channel_type(5745) == 0);
+	assert(aaw_wifi_channel_type(5180) == 0);
+	assert(aaw_wifi_channel_type(2437) == 2);
+	assert(aaw_wifi_channel_type(2412) == 2);
+
+	puts("PASS: aa-audio-latency (16kHz voice stock, 48kHz direct underrun 8->24->30->36, fast post-pause resume, unacked>=1 ACK hold, WPP 2.4GHz dual-band)");
 	return 0;
 }
 EOF
+
+# 7. Guard exact Itanium C++ symbol mangling for AudioPlayer::dequeueEncodedFrame in libAAPMediaFramework.so (#61)
+grep -q '"_ZN11AudioPlayer19dequeueEncodedFrameERSt6vectorIhSaIhEE"' "$AAW" || {
+	echo "FAIL: missing exact mangled symbol _ZN11AudioPlayer19dequeueEncodedFrameERSt6vectorIhSaIhEE in $AAW" >&2
+	exit 1
+}
+! grep -q 'RNSt6vectorIhSaIhEEE' "$AAW" || {
+	echo "FAIL: misspelled Itanium symbol RNSt6vectorIhSaIhEEE still present in $AAW" >&2
+	exit 1
+}
 
 "$CC" -Wall -Wextra -Werror -O2 -I"$TMP" "$TMP/t.c" -lpthread -o "$TMP/t"
 ( cd "$TMP" && ./t )

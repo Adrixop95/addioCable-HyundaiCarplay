@@ -142,7 +142,7 @@ _Static_assert(sizeof(CxxString) == 32, "CxxString ABI size");
 /* ---- liblinux-head-unit.so WifiInfo ABI (176 = 0xB0 bytes) ---- */
 typedef struct {
 	CxxString bssid;          /* +0x00: lowercase wlan0 MAC "aa:bb:cc:dd:ee:ff" */
-	int32_t   channel_type;   /* +0x20: 0 = 5GHZ_ONLY (freq >= 5000), 1 = 24GHZ_ONLY */
+	int32_t   channel_type;   /* +0x20: 0 = CHANNELS_5GHZ_ONLY (freq >= 5000), 2 = CHANNELS_DUAL_BAND (2.4 GHz; phones reject 1 = CHANNELS_24GHZ_ONLY) */
 	int32_t   _pad0;          /* +0x24 */
 	CxxString ip_address;     /* +0x28: "10.42.0.1" */
 	int32_t   port;           /* +0x48: 5288 */
@@ -156,6 +156,15 @@ typedef struct {
 	int32_t  *chan_cap;       /* +0xA8: std::vector<int32_t> cap   (&freq_mhz + 1) */
 } AaWifiInfo;
 _Static_assert(sizeof(AaWifiInfo) == 0xB0, "AaWifiInfo ABI size");
+
+static int32_t aaw_wifi_channel_type(int32_t freq_mhz)
+{
+	/* liblinux-head-unit WifiChannelType: 0=CHANNELS_5GHZ_ONLY, 1=CHANNELS_24GHZ_ONLY,
+	 * 2=CHANNELS_DUAL_BAND. Modern Android Auto phones reject CHANNELS_24GHZ_ONLY (1) in
+	 * WifiVersionResponse (32 B negative status); advertise DUAL_BAND (2) on 2.4 GHz so WPP
+	 * completes and hands over the 2.4 GHz SSID/PSK (#61). */
+	return (freq_mhz >= 5000) ? 0 : 2;
+}
 
 /* ---- Qt5 QMetaObject::invokeMethod ABI ---- */
 typedef struct {
@@ -2128,6 +2137,7 @@ typedef unsigned long (*GSignalConnectDataFn)(void *, const char *, void *, void
 
 static ApStartPipeFn g_real_ap_start_pipe  = NULL;
 static ApDeqEncFn    g_real_ap_deq_enc     = NULL;
+static int           g_aaw_deq_got_bound   = 0;
 static VpStartPipeFn g_real_vp_start_pipe  = NULL;
 static GstSetStateFn g_real_gst_set_state  = NULL;
 static MfiQueueEosFn g_real_mfi_queue_eos  = NULL;
@@ -2463,15 +2473,16 @@ static int aaw_hook_ap_startPipeline(void *self)
 				}
 				static int logged = 0;
 				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_ACQ_REL)) {
+					int deq_got = __atomic_load_n(&g_aaw_deq_got_bound, __ATOMIC_ACQUIRE);
 					if (rebuf_explicit) {
-						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc -> 2097152 B, queue -> %s, alsasink -> %d ms, Media rebuf -> %d frames (fixed, underrun-sig=%s; 16kHz voice untouched)",
+						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc -> 2097152 B, queue -> %s, alsasink -> %d ms, Media rebuf -> %d frames (fixed, deq_got=%d, underrun-sig=%s; 16kHz voice untouched)",
 							      queue_tuned ? "2097152 B" : "skipped",
-							      alsabuf_ms, rebuf_frames,
+							      alsabuf_ms, rebuf_frames, deq_got,
 							      underrun_hooked ? "on" : "n/a");
 					} else {
-						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc -> 2097152 B, queue -> %s, alsasink -> %d ms, Media rebuf -> %d..%d frames (adaptive, underrun-sig=%s; 16kHz voice untouched)",
+						cpaac_log_ext("aaw-gst: 48kHz stereo Media appsrc -> 2097152 B, queue -> %s, alsasink -> %d ms, Media rebuf -> %d..%d frames (adaptive, deq_got=%d, underrun-sig=%s; 16kHz voice untouched)",
 							      queue_tuned ? "2097152 B" : "skipped",
-							      alsabuf_ms, AAW_REBUF_INIT_FRAMES, AAW_REBUF_MAX_FRAMES,
+							      alsabuf_ms, AAW_REBUF_INIT_FRAMES, AAW_REBUF_MAX_FRAMES, deq_got,
 							      underrun_hooked ? "on" : "n/a");
 					}
 				}
@@ -2486,7 +2497,7 @@ static uint8_t aaw_hook_ap_dequeueEncodedFrame(void *self, void *out_vec)
 	ApDeqEncFn fn = __atomic_load_n(&g_real_ap_deq_enc, __ATOMIC_ACQUIRE);
 	if (!fn) {
 		fn = (ApDeqEncFn)dlsym(RTLD_DEFAULT,
-			"_ZN11AudioPlayer19dequeueEncodedFrameERNSt6vectorIhSaIhEEE");
+			"_ZN11AudioPlayer19dequeueEncodedFrameERSt6vectorIhSaIhEE");
 		if (fn && !aaw_is_self_addr((const void *)fn)) {
 			__atomic_store_n(&g_real_ap_deq_enc, fn, __ATOMIC_RELEASE);
 		}
@@ -2940,6 +2951,9 @@ static void scan_rela_table(Elf64_Addr base, int resolve_only,
 					void **slot = (void **)(base + rela[i].r_offset);
 					if (patch_got_entry(slot, sp->hook_fn)) {
 						ctx->patched++;
+						if (sp->hook_fn == (void *)aaw_hook_ap_dequeueEncodedFrame) {
+							__atomic_fetch_add(&g_aaw_deq_got_bound, 1, __ATOMIC_RELAXED);
+						}
 					}
 				}
 			}
@@ -3154,7 +3168,7 @@ static void install_lhu_got_hooks(void)
 		  "libAAPMediaFramework.so", NULL,
 		  (void *)aaw_hook_ap_startPipeline,
 		  (void **)&g_real_ap_start_pipe },
-		{ "_ZN11AudioPlayer19dequeueEncodedFrameERNSt6vectorIhSaIhEEE",
+		{ "_ZN11AudioPlayer19dequeueEncodedFrameERSt6vectorIhSaIhEE",
 		  "libAAPMediaFramework.so", "libAAPMediaFramework.so",
 		  (void *)aaw_hook_ap_dequeueEncodedFrame,
 		  (void **)&g_real_ap_deq_enc },
@@ -5527,7 +5541,7 @@ static void *aaw_thread(void *arg)
 					AaWifiInfo winfo;
 					memset(&winfo, 0, sizeof(winfo));
 					cxx_str_init(&syms, &winfo.bssid, env.bssid);
-					winfo.channel_type = (freq_mhz >= 5000) ? 0 : 1;
+					winfo.channel_type = aaw_wifi_channel_type(freq_mhz);
 					cxx_str_init(&syms, &winfo.ip_address, env.ip);
 					winfo.port = env.port;
 					cxx_str_init(&syms, &winfo.ssid, env.ssid);
@@ -5540,8 +5554,8 @@ static void *aaw_thread(void *arg)
 					CxxString path_cxx;
 					cxx_str_init(&syms, &path_cxx, pty_path);
 
-					cpaac_log_ext("aaw: starting WPP on %s (ssid=%s bssid=%s ip=%s:%d freq=%d)",
-						      pty_path, env.ssid, env.bssid, env.ip, env.port, freq_mhz);
+					cpaac_log_ext("aaw: starting WPP on %s (ssid=%s bssid=%s ip=%s:%d freq=%d ch_type=%d)",
+						      pty_path, env.ssid, env.bssid, env.ip, env.port, freq_mhz, winfo.channel_type);
 					syms.set_wifi_info(aa_main, &path_cxx, &winfo);
 
 					cxx_str_destroy(&syms, &path_cxx);
