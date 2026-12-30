@@ -1302,28 +1302,25 @@ chan_mon(){
   done
 }
 
-# Zero-ioctl, zero-fork check: true when Wireless Android Auto (:5288 / aa.active) or Wireless
-# CarPlay (:7000) is actively streaming so ap_keeper avoids periodic wpa_cli / bcmdhd ioctls (#61).
+# Zero-ioctl check: true when Wireless Android Auto (:5288 / aa.active) or Wireless CarPlay (:7000) is
+# actively streaming so ap_keeper avoids periodic wpa_cli / bcmdhd ioctls (#61).
+# One awk, not `while read`: the shell reads byte by byte, so every line costs some 150 system calls, and
+# closed connections stay in the table for a minute (36 of the first 40 lines in a car log of 2026-12-30,
+# from the polls of IONIQ Tools).
+PROC_NET=/proc/net
 proj_streaming(){
   [ -f "$R/aa.active" ] && return 0
-  for _tf in /proc/net/tcp /proc/net/tcp6; do
-    [ -r "$_tf" ] || continue
-    while read -r _sl _loc _rem _st _rest; do
-      [ "$_st" = "01" ] || continue
-      case "$_loc" in
-        *:1B58|*:1b58|*:14A8|*:14a8) ;;
-        *) continue ;;
-      esac
-      case "$_rem" in
-        0100007F:*|0100007f:*|00000000000000000000000001000000:*) continue ;;
-      esac
-      return 0
-    done < "$_tf"
-  done
-  return 1
+  set --                                 # awk gives up at a file that is not there
+  for _tf in "$PROC_NET/tcp" "$PROC_NET/tcp6"; do [ -r "$_tf" ] && set -- "$@" "$_tf"; done
+  [ $# -gt 0 ] || return 1
+  awk '$4 == "01" && toupper($2) ~ /:(1B58|14A8)$/ {
+      r = toupper($3)
+      if (index(r, "0100007F:") != 1 && index(r, "00000000000000000000000001000000:") != 1) { f = 1; exit }
+    } END { exit !f }' "$@" 2>/dev/null
 }
 ap_link_fast_ok(){
-  [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = "up" ] && [ -n "$(ap_pids)" ]
+  _ops=""; read -r _ops < /sys/class/net/wlan0/operstate 2>/dev/null
+  [ "$_ops" = "up" ] && [ -n "$(ap_pids)" ]
 }
 
 # Background keeper (its own mode): every 5 s, if wlan0 is not an AP on air, evict + restart.
@@ -1407,7 +1404,8 @@ ap_keeper(){
     [ -d "$USB_WIFI" ] || { [ -n "$(sta_pids)" ] && { L "station wpa_supplicant back (pids $(sta_pids | tr '\n' ' ')) - evicting"; evict_oem_wifi; }; }
     # Note: Broadcom bcmdhd SoftAP does not support nl80211 station dump (returns -23 BCME_UNSUPPORTED
     # over PCIe, #61); only query `iw station dump` on external cfg80211 USB Wi-Fi adapters when idle.
-    if [ -d "$USB_WIFI" ] && ! proj_streaming; then
+    if proj_streaming; then _ak_live=1; else _ak_live=0; fi   # asked once a round
+    if [ -d "$USB_WIFI" ] && [ "$_ak_live" = 0 ]; then
       st_now=$(iw dev wlan0 station dump 2>/dev/null | grep -c '^Station')
       [ "${st_now:-0}" -gt 0 ] 2>/dev/null && st_ever=1
       [ "$st_now" = "$st_seen" ] || { L "stations on the AP: $st_now"; st_seen=$st_now; }
@@ -1415,12 +1413,12 @@ ap_keeper(){
         L "USB Wi-Fi: phone reported Wi-Fi join failed with 0 stations ever seen on wlan0 (silent RF)"
         usb_wifi_failed
       fi
-    elif proj_streaming; then
+    elif [ "$_ak_live" = 1 ]; then
       st_ever=1
     fi
     _on_air=0
     if [ -n "$_uw_new" ]; then :
-    elif proj_streaming && ap_link_fast_ok; then
+    elif [ "$_ak_live" = 1 ] && ap_link_fast_ok; then
       _on_air=1
     elif ap_on_air; then
       _on_air=1
@@ -1439,7 +1437,7 @@ ap_keeper(){
           [ $fails -ge 3 ] && { conf_24 > "$R/ap_conf"; L "5 GHz failed $fails times - falling back to 2.4 GHz"; fails=0; } ;;
         esac
       fi
-    elif [ ! -e "$R/ap.ready" ] && [ -s "$CONF" ] && ! bootrun_running && ! proj_streaming; then
+    elif [ ! -e "$R/ap.ready" ] && [ -s "$CONF" ] && ! bootrun_running && [ "$_ak_live" = 0 ]; then
       # It came up only after wait_ap gave up. Without the marker iap2bt never dials the phone. (While something
       # streams, _on_air is not a full check, and the radio is left alone.)
       L "AP back, later than expected: $(ap_brief)"
@@ -1466,7 +1464,7 @@ ap_keeper(){
       fi
     fi
     if [ -s "$R/pid" ] && [ -s "$CONF" ] && ! bootrun_running; then
-      bp=$(cat "$R/pid" 2>/dev/null)
+      bp=""; read -r bp < "$R/pid" 2>/dev/null
       if [ -n "$bp" ] && ! kill -0 "$bp" 2>/dev/null; then
         if [ "$bt_restarts" -lt 10 ]; then
           if [ -d "$USB_WIFI" ]; then
