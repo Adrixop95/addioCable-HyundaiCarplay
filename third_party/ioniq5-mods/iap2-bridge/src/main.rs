@@ -794,7 +794,7 @@ async fn dump_objects(conn: &Connection, objs: &[vbtd::Obj]) {
         if o.has("SendData") || o.has("ConnectSPP") {
             for a in ["getLocalUUIDAttribute", "getRemoteUUIDAttribute", "getDeviceAttribute",
                       "getStatusAttribute", "getServiceNameAttribute", "getInterfaceNameAttribute",
-                      "getAddressAttribute", "getNameAttribute", "getConnectedAttribute"] {
+                      "getAddressAttribute", "getAliasAttribute", "getNameAttribute", "getConnectedAttribute"] {
                 if o.has(a) {
                     log!("      {a} = {:?}", vbtd::attr(conn, o, a).await);
                 }
@@ -905,6 +905,24 @@ fn sanitize_phone_name(raw: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// Prefer vbtd's `getAliasAttribute` (always present on Gen5W_L `org.bluez.Device.Device.v2_0`),
+/// falling back to `getNameAttribute` if `Alias` is missing/empty or just echoes the raw MAC.
+fn pick_device_display_name(alias: Option<&str>, name: Option<&str>, mac: &str) -> String {
+    let clean_alias = alias.map(sanitize_phone_name).filter(|s| !s.is_empty());
+    let clean_name = name.map(sanitize_phone_name).filter(|s| !s.is_empty());
+    if let Some(a) = &clean_alias {
+        if !mac_eq(a, mac) {
+            return a.clone();
+        }
+    }
+    if let Some(n) = clean_name {
+        if !mac_eq(&n, mac) {
+            return n;
+        }
+    }
+    clean_alias.unwrap_or_else(|| mac.to_string())
 }
 
 fn select_next_phone(
@@ -3893,14 +3911,21 @@ async fn run(mut c: conf::Conf) {
                             if mac.is_empty() {
                                 continue;
                             }
-                            let name = if d.has("getNameAttribute") {
+                            let alias_attr = if d.has("getAliasAttribute") {
+                                vbtd::attr(&conn, d, "getAliasAttribute").await
+                            } else {
+                                None
+                            };
+                            let name_attr = if d.has("getNameAttribute") {
                                 vbtd::attr(&conn, d, "getNameAttribute").await
                             } else {
                                 None
-                            }
-                            .map(|s| sanitize_phone_name(&s))
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| mac.clone());
+                            };
+                            let name = pick_device_display_name(
+                                alias_attr.as_deref(),
+                                name_attr.as_deref(),
+                                &mac,
+                            );
                             let connected = d.has("getConnectedAttribute")
                                 && vbtd::attr_bool(&conn, d, "getConnectedAttribute").await
                                     == Some(true);
@@ -6884,7 +6909,7 @@ mod tests {
     fn switch_next_phone_selection_and_http_format() {
         use super::{
             NextPhoneOutcome, PairedPhone, format_switch_next_reply, is_switch_next_req,
-            sanitize_phone_name, select_next_phone,
+            pick_device_display_name, sanitize_phone_name, select_next_phone,
         };
 
         assert!(is_switch_next_req("GET /switch-next HTTP/1.1\r\nHost: 127.0.0.1:7099\r\n\r\n"));
@@ -6893,6 +6918,18 @@ mod tests {
         assert!(!is_switch_next_req("GET /connect HTTP/1.1\r\n"));
 
         assert_eq!(sanitize_phone_name(" Alice's\tiPhone\r\n "), "Alice's iPhone");
+        assert_eq!(
+            pick_device_display_name(Some("Jargen's\tiPhone"), None, "40:89:C2:AA:BB:CC"),
+            "Jargen's iPhone"
+        );
+        assert_eq!(
+            pick_device_display_name(Some("40-89-C2-AA-BB-CC"), Some("Pixel 9"), "40:89:C2:AA:BB:CC"),
+            "Pixel 9"
+        );
+        assert_eq!(
+            pick_device_display_name(None, None, "40:89:C2:AA:BB:CC"),
+            "40:89:C2:AA:BB:CC"
+        );
 
         let a = PairedPhone {
             mac: "11:22:33:44:55:AA".to_string(),
