@@ -4,6 +4,7 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+- Heavy diagnostics (`diag-on`) go off by themselves after 10 starts of the unit; until now they stayed on for good, through updates too. While on, they cost less: the car's logs are read every 60 s instead of every 15 s, and a finished log only once.
 - A USB stick left in the car no longer slows the start down: looking for markers started some 3000 programs for a stick with nothing to do, about 2 minutes in the car while CarPlay connects.
 - A stick that stays in after an install no longer collects logs at every start of the car, only when it is put in later. `collect-keep` made by hand works as before.
 - New USB marker `ampdu-default`: takes `ampdu-lowlat`, `ampdu-stock` and `ampdu-txaggr-on` back. Until now no USB marker led from `ampdu-lowlat` back to the defaults.
