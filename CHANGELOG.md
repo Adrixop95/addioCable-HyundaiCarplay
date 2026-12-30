@@ -4,10 +4,12 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
-- Heavy diagnostics (`diag-on`) go off by themselves after 10 starts of the unit; until now they stayed on for good, through updates too. While on, they cost less: the car's logs are read every 60 s instead of every 15 s, and a finished log only once.
-- A USB stick left in the car no longer slows the start down: looking for markers started some 3000 programs for a stick with nothing to do, about 2 minutes in the car while CarPlay connects.
-- A stick that stays in after an install no longer collects logs at every start of the car, only when it is put in later. `collect-keep` made by hand works as before.
-- New USB marker `ampdu-default`: takes `ampdu-lowlat`, `ampdu-stock` and `ampdu-txaggr-on` back. Until now no USB marker led from `ampdu-lowlat` back to the defaults.
+## v1.2.105-beta8 (2026-12-30)
+
+- Wireless Android Auto split-screen (`ioniqApp#132`): `pcl_aa_split_wanted()` queries `user_no = 0` first in `setting.db` to match `AppProjection` (`APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS`), restoring the right-hand split-screen EV panel on Driver 1/2 profiles.
+- Boot & background CPU overhead (`#209`, `#211`, `#214`): scans USB sticks for markers in pure shell (`2,933 -> 140` processes), skips cold-boot log exports when an install stick stays plugged in, parses `/proc/net/tcp` and `/proc/net/tcp6` in a single `awk` pass inside `proj_streaming` and `flight_watch`, auto-expires `diag-on` after 10 boots, and reduces `dlt_keeper` cadence to 60 s.
+- New USB marker `ampdu-default` (`#209`): resets `ampdu-lowlat`, `ampdu-stock`, and `ampdu-txaggr-on` back to the default radio configuration.
+- Bundles `IONIQ Tools v2.9.0-beta8` in the pre-release All-in-One USB packages.
 
 ## v1.2.105-beta7 (2026-12-30)
 
