@@ -4266,52 +4266,71 @@ static int aaw_split_mismatch_should_bounce(int sdr_has_1080p, int want_split,
 	if (bounced_for) *bounced_for = want_split;
 	return 1;
 }
-/* ---- end of Issue #149 AA Split-Screen sync ---- */
-
 typedef int (*AawPclKeyReadDataFn)(unsigned int ldbid, const char *resource_id,
 				   unsigned int user_no, unsigned int seat_no,
 				   unsigned char *buffer, unsigned int buffer_size);
 
-/* Read Hyundai Settings "Use Split Screen on Android Auto" from Persistence Client Library
- * (same ldbid=0, user_no=0, seat_no=0 call & ASCII toInt() decode AppProjection uses at
- * 0x8ed60 -> 0x60950..0x60bbb). Returns: 1 = Split-Screen ON, 0 = OFF, -1 = unavailable. */
+static int pcl_aa_split_decode(const unsigned char *buf)
+{
+	const char *p = (const char *)buf;
+	while (*p == ' ' || *p == '\t') p++;
+	if (p[0] == '1' && (p[1] == '\0' || p[1] == '\r' || p[1] == '\n' || p[1] == ' ')) return 1;
+	if (p[0] == '0' && (p[1] == '\0' || p[1] == '\r' || p[1] == '\n' || p[1] == ' ')) return 0;
+	return -1;
+}
+
+/* Read Hyundai Settings "Use Split Screen on Android Auto" from Persistence Client Library.
+ * Match /app/bin/AppProjection (0x8c723/0x8ed77 -> 0x609d6): always read ldbid=0, user_no=0,
+ * seat_no=0 first (UserProfileManager projects the active profile's setting into user_no=0).
+ * Only fall back to per-driver user_no (1..8) if user_no=0 is absent or unparseable.
+ * Returns: 1 = Split-Screen ON, 0 = OFF, -1 = unavailable. */
+static int pcl_aa_split_read_with(AawPclKeyReadDataFn pcl_read)
+{
+	unsigned char buf[64];
+	int rc;
+
+	if (!pcl_read) return -1;
+	memset(buf, 0, sizeof(buf));
+	rc = pcl_read(0, "APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS", 0, 0, buf, (unsigned int)(sizeof(buf) - 1));
+	if (rc > 0) {
+		buf[sizeof(buf) - 1] = '\0';
+		int v = pcl_aa_split_decode(buf);
+		if (v >= 0) return v;
+	}
+
+	memset(buf, 0, sizeof(buf));
+	if (pcl_read(0, "APP_SETTING_PROFILE_CURRENT_DRIVER", 0, 0, buf, (unsigned int)(sizeof(buf) - 1)) > 0) {
+		buf[sizeof(buf) - 1] = '\0';
+		char *endp = NULL;
+		long drv = strtol((const char *)buf, &endp, 10);
+		if (endp != (char *)buf && drv > 0 && drv <= 8) {
+			memset(buf, 0, sizeof(buf));
+			rc = pcl_read(0, "APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS", (unsigned int)drv, 0, buf, (unsigned int)(sizeof(buf) - 1));
+			if (rc > 0) {
+				buf[sizeof(buf) - 1] = '\0';
+				return pcl_aa_split_decode(buf);
+			}
+		}
+	}
+	return -1;
+}
+/* ---- end of Issue #149 AA Split-Screen sync ---- */
+
 static int pcl_aa_split_wanted(void)
 {
 	static pthread_mutex_t pcl_mu = PTHREAD_MUTEX_INITIALIZER;
 	static int pcl_resolved = 0;
 	static AawPclKeyReadDataFn pcl_read = NULL;
-	unsigned char buf[64];
-	int rc;
+	int res;
 
 	pthread_mutex_lock(&pcl_mu);
 	if (!pcl_resolved) {
 		pcl_read = (AawPclKeyReadDataFn)dlsym(RTLD_DEFAULT, "pclKeyReadData");
 		pcl_resolved = 1;
 	}
-	if (!pcl_read) {
-		pthread_mutex_unlock(&pcl_mu);
-		return -1;
-	}
-	memset(buf, 0, sizeof(buf));
-	unsigned int user_no = 0;
-	if (pcl_read(0, "APP_SETTING_PROFILE_CURRENT_DRIVER", 0, 0, buf, (unsigned int)(sizeof(buf) - 1)) > 0) {
-		buf[sizeof(buf) - 1] = '\0';
-		char *endp = NULL;
-		long drv = strtol((const char *)buf, &endp, 10);
-		if (endp != (char *)buf && drv > 0 && drv <= 8) {
-			user_no = (unsigned int)drv;
-		}
-	}
-	memset(buf, 0, sizeof(buf));
-	rc = pcl_read(0, "APP_SETTING_CONNECTIVITY_ANDROID_AUTO_SS", user_no, 0, buf, (unsigned int)(sizeof(buf) - 1));
+	res = pcl_aa_split_read_with(pcl_read);
 	pthread_mutex_unlock(&pcl_mu);
-	if (rc <= 0) return -1;
-	buf[sizeof(buf) - 1] = '\0';
-	const char *p = (const char *)buf;
-	while (*p == ' ' || *p == '\t') p++;
-	if (p[0] == '1' && (p[1] == '\0' || p[1] == '\r' || p[1] == '\n' || p[1] == ' ')) return 1;
-	if (p[0] == '0' && (p[1] == '\0' || p[1] == '\r' || p[1] == '\n' || p[1] == ' ')) return 0;
-	return -1;
+	return res;
 }
 
 static uint8_t *aa_ev_build_batch_locked(size_t *out_len)
