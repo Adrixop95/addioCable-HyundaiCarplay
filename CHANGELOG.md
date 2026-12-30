@@ -7,6 +7,7 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 - Wireless CarPlay that breaks off or never gets connected on v1.2.105-beta6: the built-in Wi-Fi again sends to the phone without bundling packets (`ampdu_tx 0`), as from v1.2.28 to beta4. beta6 had left that to `ampdu-lowlat`, and the car's answers got lost again (#34). The 40 MHz channel and the larger receive window of beta6 stay. `ampdu-txaggr-on` or `ampdu-stock` bring the bundling back.
 - CarPlay stopped and started again on the screen came back only once per drive; after that `iap2bt` could no longer listen on Bluetooth until a reboot (`ListenSPP`: 13). It now gives its listeners back to the car when it ends.
 - Reports mask the phone's Wi-Fi address also in the form the Wi-Fi driver writes it (`for peer ffffffde:...`).
+- `aa-dhu-on` now replaces only the car's `make` and `model` (fields 2 and 3), which is what YouTube needs in a test on an IONIQ 5 (`#199`); the head unit names (7 and 8) stay the car's. The `car` / `unit` words in the marker, meant for that test, are gone. If an app does not appear, forget the car in Android Auto on the phone and pair again: the phone can keep its earlier answer.
 
 ## v1.2.105-beta6 (2026-12-29)
 
