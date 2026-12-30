@@ -4,7 +4,10 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
-- Wireless Android Auto audio stutter & 2.4 GHz handover (`#61`): fixes the misspelled `AudioPlayer::dequeueEncodedFrame` Itanium C++ symbol in `vendor/aawireless.c` (`RSt6vectorIhSaIhEE` instead of `RNSt6vectorIhSaIhEEE`) so the 48 kHz Media adaptive cushion (`8 -> 24 -> 30 -> 36` frames) actually binds and logs `deq_got=1`, and advertises `CHANNELS_DUAL_BAND` (`2`) instead of `CHANNELS_24GHZ_ONLY` (`1`) in WPP `WifiVersionRequest` on 2.4 GHz so Android Auto phones accept the handshake.
+## v1.2.105-beta9 (2026-12-30)
+
+- Wireless Android Auto audio stutter & 2.4 GHz handover (`#61`): fixes the misspelled `AudioPlayer::dequeueEncodedFrame` Itanium C++ symbol in `vendor/aawireless.c` (`RSt6vectorIhSaIhEE` instead of `RNSt6vectorIhSaIhEEE`) so the 48 kHz Media adaptive cushion (`8 -> 24 -> 30 -> 36` frames) binds properly and logs `deq_got=1`, and advertises `CHANNELS_DUAL_BAND` (`2`) instead of `CHANNELS_24GHZ_ONLY` (`1`) in WPP `WifiVersionRequest` on 2.4 GHz so Android Auto phones accept the handshake.
+- Bundles `IONIQ Tools v2.9.0-beta9` in the pre-release All-in-One USB packages.
 
 ## v1.2.105-beta8 (2026-12-30)
 
