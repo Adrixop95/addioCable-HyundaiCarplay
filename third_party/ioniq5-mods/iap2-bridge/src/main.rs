@@ -14,6 +14,7 @@
 
 mod aa;
 mod conf;
+mod cpuline;
 mod dhcpd;
 mod ev;
 mod fifo;
@@ -5497,7 +5498,10 @@ async fn main() {
     let _ = CONF.set(c.clone());
 
     match mode {
-        "run" => run(c).await,
+        "run" => {
+            tokio::spawn(cpuline::run());
+            run(c).await
+        }
         "mfi-test" => drop(open_mfi(&c)),
         "hud-demo" => {
             let mut hud = hud::Hud::new_for_car(&c.hud_tty, &c.hud_profile, c.detected_name.as_deref().unwrap_or(""));
