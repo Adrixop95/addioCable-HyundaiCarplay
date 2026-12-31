@@ -93,6 +93,7 @@ jobs:
           sh tests/diag-load.sh
           sh tests/display-scale.sh
           sh tests/boot-wifi.sh
+          sh tests/one-theme.sh
           sh tests/boot-trial.sh
           sh tests/ap-restore.sh
           sh tests/ap-late.sh
@@ -116,7 +117,7 @@ jobs:
         run: |
           sh scripts/test-busybox.sh tests/redact.sh tests/hotspot-width.sh tests/redact-gate.sh tests/radio.sh tests/collect-logs.sh tests/start-times.sh tests/log-overview.sh tests/cpu-sample.sh tests/flight-watch.sh tests/usb-startup.sh \
             tests/usb-workers.sh tests/usb-failed.sh tests/marker-names.sh tests/usb-replug.sh tests/ap-evict.sh tests/boot-recycle.sh tests/boot-ids.sh tests/diag-load.sh tests/display-scale.sh \
-            tests/boot-wifi.sh tests/boot-trial.sh tests/ap-restore.sh tests/ap-late.sh tests/vs-unpause.sh tests/fw-260319.sh tests/ap-conf.sh tests/carplay-ie.sh tests/split-coldboot.sh \
+            tests/boot-wifi.sh tests/one-theme.sh tests/boot-trial.sh tests/ap-restore.sh tests/ap-late.sh tests/vs-unpause.sh tests/fw-260319.sh tests/ap-conf.sh tests/carplay-ie.sh tests/split-coldboot.sh \
             tests/ultra-keepalive.sh tests/install-popup.sh tests/max20037-sdp.sh tests/vehicle-matrix.sh
           sh scripts/test-busybox.sh tests/staged-libs.sh
 
