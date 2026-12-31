@@ -68,7 +68,11 @@ Plugged straight in, the T3U's dual-mode USB 3.0/2.0 `RTL8812BU` combo PHY
 negotiates across the `MAX20037` CDP `D+`/`D-` handshake switch and wedges its
 internal 8051 MAC/RF bring-up. A USB hub terminates the car's CDP link once on
 its upstream port and presents a clean, short-trace Standard Downstream Port
-(SDP) to the adapter.
+(SDP) to the adapter. A 2026-12-31 test on a `pcbver=5` Kia EV6 switched the
+`MAX20037` (`i2c-7` `0x33`) cleanly from CDP (`0x4c`) to SDP (`0x0c`) and
+enumerated `rtl88x2bu` in 1 s, yet direct-port Wi-Fi still stalled without a
+USB 2.0 hub. The hub IC's active 480 Mbps High-Speed PHY repeater and local
+VBUS decoupling are physically required across the EV6 console harness.
 
 Put a USB hub between the car and the adapter (prefer a plain USB 2.0 data hub or a
 powered hub; some bus-powered USB 3.0 hubs whose downstream ports expose combo-PHY or

@@ -70,7 +70,7 @@ awk '/^USB_EXPORT_LOCK=/{on=1} on{print} on && /^\}$/{if(seen_lock)exit; seen_lo
     # 1) Stale PID lock is reaped immediately
     mkdir "$USB_EXPORT_LOCK" && echo 999999 > "$USB_EXPORT_LOCK/pid"
     usb_export_lock || exit 20
-    [ -d "$USB_EXPORT_LOCK" ] && [ "$(cat "$USB_EXPORT_LOCK/pid")" = "$$" ] || exit 21
+    [ -d "$USB_EXPORT_LOCK" ] && [ "$(cat "$USB_EXPORT_LOCK/pid")" = "$$" ] && [ -s "$USB_EXPORT_LOCK/started" ] || exit 21
     usb_export_unlock
     [ ! -e "$USB_EXPORT_LOCK" ] || exit 22
     # 2) Live holder serializes second exporter cleanly
@@ -94,4 +94,14 @@ awk '/^USB_EXPORT_LOCK=/{on=1} on{print} on && /^\}$/{if(seen_lock)exit; seen_lo
     [ ! -e "$USB_EXPORT_LOCK" ] || exit 25
     [ "$(tr '\n' ',' < "$tmp/lock.seq")" = "hold-start,hold-end,waiter-got," ] || exit 26
 ) || fail "usb_export_lock test failed (rc=$?)"
+# ioniqapp-ignore opt-out marker (ioniqApp#199): collector & payload exit 0 untouched
+for ig in ioniqapp-ignore .ioniqapp-ignore .ioniqapp-ignore.txt ioniqapp-ignore.txt; do
+    rm -rf "$tmp/ig"; mkdir -p "$tmp/ig"
+    : > "$tmp/ig/$ig"
+    sh scripts/collect_logs.sh "$tmp/ig" > /dev/null 2>&1 || fail "collect_logs failed on $ig"
+    [ ! -e "$tmp/ig/addioCable-bugreport.txt" ] && [ ! -e "$tmp/ig/LOGS-READY.txt" ] || fail "collect_logs wrote on $ig"
+    cp usb-control/payload.sh "$tmp/ig/payload.sh"; : > "$tmp/ig/collect"
+    sh "$tmp/ig/payload.sh" "$tmp/ig" > /dev/null 2>&1 || fail "payload failed on $ig"
+    [ ! -e "$tmp/ig/CONTROL.log" ] && [ ! -e "$tmp/ig/addioCable-bugreport.txt" ] || fail "payload wrote on $ig"
+done
 echo "collect-logs: ok"

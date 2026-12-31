@@ -373,6 +373,8 @@ pub struct Frames {
     /// Cleared by `forget_live()` on bus quiet and never persisted in `KEPT_SLOTS`.
     batt_min_c: Option<i8>,
     batt_max_c: Option<i8>,
+    /// True once a live 29-bit CAN-FD climate frame (`0x0E03_8001..0x0E03_8401`) has been seen.
+    saw_29bit_climate: bool,
 }
 
 impl Default for Frames {
@@ -390,6 +392,7 @@ impl Default for Frames {
             slot11_has_wh: false,
             batt_min_c: None,
             batt_max_c: None,
+            saw_29bit_climate: false,
         }
     }
 }
@@ -700,6 +703,9 @@ impl Frames {
 
         if live && n < SLOT_COUNT {
             self.live_mask |= 1u64 << n;
+            if matches!(n, 0..=3) && !is_11bit {
+                self.saw_29bit_climate = true;
+            }
         }
         if self.raw[n] == Some(d) {
             return batt_changed;
@@ -770,6 +776,10 @@ impl Frames {
 
     pub fn has_live_wheel_frame(&self) -> bool {
         self.has_live_3dhigh_climate_frames() && self.is_slot_live(7)
+    }
+
+    pub fn is_3d_extend(&self) -> bool {
+        self.saw_29bit_climate
     }
 
     pub fn has_live_rear_defog_frame(&self) -> bool {

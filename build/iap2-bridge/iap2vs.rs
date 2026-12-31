@@ -33,8 +33,8 @@ mod vehicle_state;
 mod volume;
 
 use climate_cmd::{
-    Allowed, Commands, Frame, deliver, deliver_pair, hex, parse_hex_frame, request_initial,
-    wheel_heat_press,
+    Allowed, Commands, Frame, WheelHeatGoal, WheelStep, deliver, deliver_pair, hex, parse_hex_frame,
+    request_initial,
 };
 use serde_json::{Map, Value, json};
 use std::fs::{File, OpenOptions};
@@ -1828,8 +1828,10 @@ fn sender(program: String, allow_path: Option<String>) -> SyncSender<Vec<Frame>>
             if pair.len() == 2 {
                 let release = &pair[1];
                 let id = u16::from_be_bytes([release[0], release[1]]);
-                let ms = if matches!(id, 0x4A2 | 0x03D) {
+                let ms = if id == 0x03D || (id == 0x4A2 && pair[0][5] == 0xFF) {
                     120
+                } else if id == 0x4A1 && matches!(pair[0][4], 0xCF | 0xDF | 0xF3 | 0xF7) {
+                    200
                 } else if id == 0x034 && release[7] == 0xF7 {
                     20
                 } else if id == 0x49F && release[7] == 0xDF {
@@ -2094,7 +2096,7 @@ fn run(
     let mut rear_defog_asked: Option<(bool, Instant)> = None;
     let mut comfort_told: Vec<(&'static str, bool)> = Vec::new();
     let mut wheel_told: Option<bool> = None;
-    let mut wheel_asked: Option<(bool, Instant)> = None;
+    let mut wheel_asked: Option<WheelHeatGoal> = None;
     let mut precond_told: Option<bool> = None;
     let mut precond_asked_at: Option<Instant> = None;
     let mut next_housekeeping = Instant::now() + Duration::from_secs(2);
@@ -2116,7 +2118,13 @@ fn run(
         if fm_going.is_some() {
             wait = wait.min(Duration::from_millis(250));
         }
-        for deadline in [drag_quiet_until, vol_hold_until, notice_hide_at, Some(next_housekeeping)]
+        for deadline in [
+            drag_quiet_until,
+            vol_hold_until,
+            notice_hide_at,
+            wheel_asked.as_ref().and_then(WheelHeatGoal::next_deadline),
+            Some(next_housekeeping),
+        ]
             .into_iter()
             .flatten()
         {
@@ -2704,18 +2712,30 @@ fn run(
                                 "wheel" => {
                                     if allowed().allows_all()
                                         && !climate_can::is_2d()
+                                        && !climate_can::nq5_260319()
                                         && frames.has_live_wheel_frame()
                                     {
                                         if frames.wheel_heat() != Some(on) {
+                                            let now = Instant::now();
+                                            let mut goal = WheelHeatGoal::start(on, frames.is_3d_extend());
                                             vs_log!(
-                                                "[iap2vs] {} car page: wheel_heat -> {on} (car={:?})",
+                                                "[iap2vs] {} car page: wheel_heat -> {on} (car={:?}, 3d_extend={})",
                                                 uptime(),
-                                                frames.wheel_heat()
+                                                frames.wheel_heat(),
+                                                frames.is_3d_extend()
                                             );
-                                            if let Some(out) = &out {
-                                                let _ = out.try_send(wheel_heat_press());
+                                            if let WheelStep::Send { label, frames: tx } =
+                                                goal.poll(frames.wheel_heat(), now)
+                                            {
+                                                vs_log!(
+                                                    "[iap2vs] {} car page: wheel_heat -> {on} stage {label}",
+                                                    uptime()
+                                                );
+                                                if let Some(out) = &out {
+                                                    let _ = out.try_send(tx);
+                                                }
                                             }
-                                            wheel_asked = Some((on, Instant::now()));
+                                            wheel_asked = Some(goal);
                                             wheel_told = Some(on);
                                         }
                                     } else {
@@ -3036,19 +3056,33 @@ fn run(
                 rear_defog_told = Some(actual);
             }
 
-            // Reconcile heated steering wheel switch (with 4 s command timeout)
-            if let Some((want, asked_at)) = wheel_asked {
-                if frames.wheel_heat() == Some(want) {
-                    wheel_asked = None;
-                } else if now.duration_since(asked_at) >= Duration::from_secs(4) {
-                    wheel_asked = None;
-                    let actual = frames.wheel_heat().unwrap_or(false);
-                    vs_log!(
-                        "[iap2vs] {} car page: wheel_heat did not confirm {want}, reverting switch to {actual}",
-                        uptime()
-                    );
-                    answers.extend(state.set_setting("wheel", &json!(actual)));
-                    wheel_told = Some(actual);
+            // Reconcile heated steering wheel switch (staged 0x04CA -> 0x04A1 -> 0x04A2 fallback)
+            if let Some(goal) = wheel_asked.as_mut() {
+                let want = goal.want();
+                match goal.poll(frames.wheel_heat(), now) {
+                    WheelStep::Confirmed => {
+                        wheel_asked = None;
+                    }
+                    WheelStep::Send { label, frames: tx } => {
+                        vs_log!(
+                            "[iap2vs] {} car page: wheel_heat -> {want} not confirmed yet, fallback stage {label}",
+                            uptime()
+                        );
+                        if let Some(out) = &out {
+                            let _ = out.try_send(tx);
+                        }
+                    }
+                    WheelStep::Wait => {}
+                    WheelStep::TimedOut => {
+                        wheel_asked = None;
+                        let actual = frames.wheel_heat().unwrap_or(false);
+                        vs_log!(
+                            "[iap2vs] {} car page: wheel_heat did not confirm {want}, reverting switch to {actual}",
+                            uptime()
+                        );
+                        answers.extend(state.set_setting("wheel", &json!(actual)));
+                        wheel_told = Some(actual);
+                    }
                 }
             } else if let Some(actual) = frames.wheel_heat()
                 && wheel_told != Some(actual)
@@ -3857,10 +3891,34 @@ mod tests {
         assert_eq!(written(&outer), vec!["fanLevel"]);
 
         // VEH-05: parse_hex_frame round-trips 11-byte press/release frames
-        let press = wheel_heat_press();
+        let press = climate_cmd::wheel_heat_press();
         assert_eq!(parse_hex_frame(&climate_cmd::hex_compact(&press[0])), Some(press[0]));
         assert_eq!(parse_hex_frame(&climate_cmd::hex_compact(&press[1])), Some(press[1]));
         assert_eq!(parse_hex_frame("04CA08"), None);
+
+        // #243: 11-bit vs 29-bit Frames bus detection drives WheelHeatGoal stage selection
+        let mut f11 = climate_can::Frames::default();
+        assert!(f11.take(0x380, &[0, 0, 0, 0x11, 0x12, 0x13, 0x14, 0x01]));
+        assert!(!f11.is_3d_extend());
+        let mut f29 = climate_can::Frames::default();
+        assert!(f29.take(0x0E03_8001, &[0, 0, 0, 0x11, 0x12, 0x13, 0x14, 0x01]));
+        assert!(f29.is_3d_extend());
+        let now = Instant::now();
+        let mut g11 = WheelHeatGoal::start(true, f11.is_3d_extend());
+        assert_eq!(
+            g11.poll(Some(false), now),
+            WheelStep::Send { label: "0x04CA", frames: climate_cmd::wheel_heat_press() }
+        );
+        assert_eq!(
+            g11.poll(Some(false), now + climate_cmd::WHEEL_STAGE_WAIT),
+            WheelStep::Send { label: "0x04A1 3DHigh", frames: climate_cmd::wheel_heat_4a1(true, false) }
+        );
+        let mut g29 = WheelHeatGoal::start(true, f29.is_3d_extend());
+        assert!(matches!(g29.poll(Some(false), now), WheelStep::Send { label: "0x04CA", .. }));
+        assert_eq!(
+            g29.poll(Some(false), now + climate_cmd::WHEEL_STAGE_WAIT),
+            WheelStep::Send { label: "0x04A1 3DExtend", frames: climate_cmd::wheel_heat_4a1(true, true) }
+        );
     }
 
     #[test]

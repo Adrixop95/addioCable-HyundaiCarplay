@@ -843,9 +843,10 @@ if [ "${1:-}" = "--overview" ]; then
 	exit 0
 fi
 # Collecting keeps both cores busy for minutes, often while CarPlay is running: let audio and video go first.
-[ "${1:-}" = "--install-popup" ] || renice -n 15 -p $$ > /dev/null 2>&1 || true
+case "${1:-}" in --install-popup|--collect-start-popup|--popup-only) ;; *) renice -n 15 -p $$ > /dev/null 2>&1 || true ;; esac
 
 POPUP_ONLY=0
+START_POPUP_ONLY=0
 INSTALL_STAGE=""
 if [ "${1:-}" = "--install-popup" ]; then	# start|done|failed <version> <usb_root>
 	INSTALL_STAGE=${2:-}; INSTALL_VER=${3:-}
@@ -854,13 +855,22 @@ fi
 if [ "${1:-}" = "--popup-only" ]; then
 	POPUP_ONLY=1
 	shift
+elif [ "${1:-}" = "--collect-start-popup" ]; then
+	START_POPUP_ONLY=1
+	shift
 fi
 
 USB=${1:-}
 if [ -z "$USB" ] || [ ! -d "$USB" ]; then
-	echo "usage: $0 [--popup-only] <usb_root>" >&2
+	echo "usage: $0 [--popup-only|--collect-start-popup] <usb_root>" >&2
 	exit 1
 fi
+
+usb_is_ignored() {
+	[ -n "${1:-}" ] || return 1
+	[ -e "$1/.ioniqapp-ignore" ] || [ -e "$1/ioniqapp-ignore" ] || \
+	[ -e "$1/.ioniqapp-ignore.txt" ] || [ -e "$1/ioniqapp-ignore.txt" ]
+}
 
 # Per-file + directory fsync helper: Gen5W_L mounts exFAT sticks via Tuxera texfat.ko, where
 # super_operations::sync_fs (invoked by bare `sync`) neither commits per-file ValidDataLength
@@ -1061,12 +1071,67 @@ install_popup() {
 	case "$INSTALL_STAGE" in start) popup_send "$_T" "$_B" 60000 ;; *) popup_send "$_T" "$_B" 10000 ;; esac
 }
 
+show_start_popup() {
+	popup_bus || return 0
+	popup_lang
+	case "$_lang" in
+		da*)
+			_T="addioCable - Indsamler logfiler"
+			_B="Indsamler diagnoselogfiler til USB (ca. 20 til 45 sekunder). Lad USB-nøglen sidde i, indtil en pop-up bekræfter, at den kan tages ud."
+			;;
+		de*)
+			_T="addioCable - Logs werden gesammelt"
+			_B="Diagnose-Logs werden auf USB gespeichert (ca. 20 bis 45 Sekunden). Bitte den USB-Stick eingesteckt lassen, bis ein Hinweis das Abziehen erlaubt."
+			;;
+		fr*)
+			_T="addioCable - Collecte des logs"
+			_B="Collecte des logs de diagnostic sur USB (environ 20 à 45 secondes). Laissez la clé USB branchée jusqu'au message confirmant que vous pouvez la retirer."
+			;;
+		it*)
+			_T="addioCable - Raccolta log"
+			_B="Raccolta dei log diagnostici su USB (circa 20-45 secondi). Lascia inserita la chiavetta USB finché un avviso conferma che puoi rimuoverla."
+			;;
+		sv*)
+			_T="addioCable - Samlar loggar"
+			_B="Samlar diagnosloggar till USB (cirka 20 till 45 sekunder). Låt USB-minnet sitta kvar tills en popup bekräftar att det kan tas ut."
+			;;
+		tr*)
+			_T="addioCable - Günlükler Toplanıyor"
+			_B="Tanılama günlükleri USB belleğe kaydediliyor (yaklaşık 20 ile 45 saniye). Güvenle çıkarabileceğinizi bildiren uyarı çıkana kadar USB belleği takılı bırakın."
+			;;
+		pl*)
+			_T="addioCable - Zbieranie logów"
+			_B="Zbieranie logów diagnostycznych na USB (ok. 20 do 45 sekund). Nie wyjmuj pendrive'a, dopóki komunikat nie potwierdzi zakończenia."
+			;;
+		sk*)
+			_T="addioCable - Zbieranie logov"
+			_B="Zbieranie diagnostických logov na USB (približne 20 až 45 sekúnd). Nechajte USB kľúč zapojený, kým okno nepotvrdí, že ho možno vytiahnuť."
+			;;
+		es*)
+			_T="addioCable - Recopilando registros"
+			_B="Recopilando registros de diagnóstico en USB (unos 20 a 45 segundos). Deja la memoria USB conectada hasta que un aviso confirme que puedes retirarla."
+			;;
+		*)
+			_T="addioCable - Collecting Logs"
+			_B="Collecting diagnostic logs to USB (about 20 to 45 seconds). Please leave the USB stick plugged in until a pop-up confirms it is safe to unplug."
+			;;
+	esac
+	popup_send "$_T" "$_B" 9000
+}
+
 if [ -n "$INSTALL_STAGE" ]; then
 	install_popup
 	exit 0
 fi
 if [ "$POPUP_ONLY" = "1" ]; then
 	show_popup
+	exit 0
+fi
+if [ "$START_POPUP_ONLY" = "1" ]; then
+	show_start_popup
+	exit 0
+fi
+if usb_is_ignored "$USB"; then
 	exit 0
 fi
 

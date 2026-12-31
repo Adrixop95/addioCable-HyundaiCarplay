@@ -191,4 +191,19 @@ run A=1
 [ "$st" -eq 0 ] && installed || fail "broadcom root-fallback + bad usb-wifi: st=$st $(cat "$tmp/usb/CONTROL.log" "$tmp/usb/INSTALL.log")"
 grep -q 'root fallback; skipped unused usb-wifi/ on built-in Broadcom Wi-Fi' "$tmp/usb/CONTROL.log" || fail "root fallback skip not logged"
 
+# 5. Immediate collect start popup (ioniqApp#201): localized + suppressed when IONIQAIO_FROM_IQ=1
+for l in en da de fr it sv tr pl sk es; do
+	mkdir -p "$tmp/om/iap2"; echo "LANG=$l" > "$tmp/om/iap2/lang.conf"; : > "$tmp/popups"
+	COLLECT_RW_OM="$tmp/om" sh scripts/collect_logs.sh --collect-start-popup "$tmp"
+	[ "$(wc -l < "$tmp/popups")" -eq 1 ] || fail "collect-start $l: $(cat "$tmp/popups")"
+	! grep -q 'BAD LENGTH' "$tmp/popups" || fail "collect-start $l: bad length"
+	grep -q '^9000 ' "$tmp/popups" || fail "collect-start $l: wrong ms: $(cat "$tmp/popups")"
+done
+stick 0; rm "$tmp/usb/deploy"; cp scripts/collect_logs.sh "$tmp/usb/scripts/collect_logs.sh"; : > "$tmp/usb/collect"
+: > "$tmp/popups"; run A=1; got_std=$(seen)
+case "$got_std" in *"Collecting Logs"*"Logs Ready"*) ;; *) fail "standalone collect missing start+done popups: $got_std" ;; esac
+stick 0; rm "$tmp/usb/deploy"; cp scripts/collect_logs.sh "$tmp/usb/scripts/collect_logs.sh"; : > "$tmp/usb/collect"
+: > "$tmp/popups"; run IONIQAIO_FROM_IQ=1; got_aio=$(seen)
+case "$got_aio" in *"Collecting Logs"*) fail "AIO collect fired duplicate start popup: $got_aio" ;; *"Logs Ready"*) ;; *) fail "AIO collect missing done popup: $got_aio" ;; esac
+
 echo "install-popup: ok"

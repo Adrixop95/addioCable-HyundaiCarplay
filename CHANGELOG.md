@@ -4,6 +4,13 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta19 (2026-12-31)
+
+- IONIQ 6 usable battery capacity learning (`#237`, contributed by `@Kobe-Wulteputte`): learns real usable battery energy in `Auto` mode from 29-bit CAN-FD `0x0942_5A02` + `0x0BC2_FA02` (`SoC >= 60%`, not charging, `32..92 kWh` bounded with 7/8 EMA and `750 Wh` hysteresis) and persists `/rw_data/om/ev-capacity` across restarts while preserving explicit user kWh presets.
+- Pause on Mute for wireless Android Auto (`#238`, `ioniqApp#58`, contributed by `@Kobe-Wulteputte`): extends Pause on Mute to wireless Android Auto via `aa_nav.sock` media-state tracking and `KEYCODE_MEDIA_PLAY_PAUSE` (`0x55`) with a `1500 ms` settle window and `NewMainConnection` source-switch cancellation.
+- Kia EV6 CarPlay Ultra heated steering wheel fallback (`#243`, reported by `@deandcd`): ports the car-verified `ioniqApp#183` staged fallback (`0x04CA` -> `AppVH` `0x04A1` `0xDF`/`0xCF` / `0xF7`/`0xF3` -> `TmsRemoteApp` `0x04A2` `0xDF` wheel-only, strictly whitelisted in `iap2vs`) so CarPlay Ultra's heated steering wheel toggle works on vehicles with a physical console wheel-heat button.
+- USB drive opt-out marker and log-collection start pop-up (`ioniqApp#199`, `ioniqApp#201`, `#242`): skips USB drives marked with `.ioniqapp-ignore` / `ioniqapp-ignore` (`.txt`), shows an immediate localized start pop-up (~20 to 45 s) on USB-stick log collection, documents the `pcbver=5` EV6 `MAX20037` test in `docs/USB-WIFI.md` and `/etc/systemd/system` boot unit files in `README.md`, and bundles `IONIQ Tools v2.9.0-beta17`.
+
 ## v1.2.105-beta18 (2026-12-31)
 
 - Wireless Android Auto recovery after a forced reconnect (`#240`, `#241`, reported by `@KipK` and fixed by `@Kobe-Wulteputte`): keeps the live `CAndroidAutoMain` instance across `CAndroidAutoMain::deinit()` whenever teardown was triggered by our own `ByeBye` disconnect (Bluetooth UI projection tap, Parked Apps toggle, DPI, or split-screen change), fixing a `v1.2.105-beta10` (`78b3f41`) regression that left wireless Android Auto rejecting subsequent connections until a head-unit reboot.

@@ -62,6 +62,17 @@ if [ ! -f "$usb_root/payload.sh" ]; then
 	done
 fi
 
+usb_is_ignored() {
+	[ -n "${1:-}" ] || return 1
+	[ -e "$1/.ioniqapp-ignore" ] || [ -e "$1/ioniqapp-ignore" ] || \
+	[ -e "$1/.ioniqapp-ignore.txt" ] || [ -e "$1/ioniqapp-ignore.txt" ]
+}
+
+# Opt-out marker (ioniqApp#199): leave permanent music/media USB drives completely untouched.
+if usb_is_ignored "$usb_root"; then
+	exit 0
+fi
+
 # exFAT has no execute bit; stage static busybox into /tmp if provided on the stick.
 if [ -f "$usb_root/sinon-busybox" ]; then BB="$usb_root/sinon-busybox"
 elif [ -f "$usb_root/busybox" ]; then BB="$usb_root/busybox"
@@ -262,8 +273,16 @@ usb_export_lock() {
 	while [ "$_uel_w" -lt "$_uel_max" ]; do
 		if mkdir "$USB_EXPORT_LOCK" 2>/dev/null; then
 			printf '%s\n' "$$" > "$USB_EXPORT_LOCK/pid" 2>/dev/null || true
+			_uel_now=""
+			if [ -r "${UPTIME_FILE:-/proc/uptime}" ]; then
+				read -r _uel_now _ < "${UPTIME_FILE:-/proc/uptime}" 2>/dev/null || true
+				_uel_now=${_uel_now%%.*}
+			fi
+			case "$_uel_now" in ''|*[!0-9]*) _uel_now=$(date '+%s' 2>/dev/null || echo 0) ;; esac
+			case "$_uel_now" in ''|*[!0-9]*) _uel_now=0 ;; esac
+			printf '%s\n' "$_uel_now" > "$USB_EXPORT_LOCK/started" 2>/dev/null || true
 			chmod 777 "$USB_EXPORT_LOCK" 2>/dev/null || true
-			chsmack -a '_' "$USB_EXPORT_LOCK" "$USB_EXPORT_LOCK/pid" 2>/dev/null || true
+			chsmack -a '_' "$USB_EXPORT_LOCK" "$USB_EXPORT_LOCK/pid" "$USB_EXPORT_LOCK/started" 2>/dev/null || true
 			_USB_EXPORT_LOCK_HELD=1
 			trap 'usb_export_unlock' EXIT
 			trap 'usb_export_unlock; exit 130' INT
@@ -544,16 +563,15 @@ if [ "$_want_collect" = 1 ]; then
 	_collector=""; _collect_bad=0
 	if [ -f "$usb_root/scripts/collect_logs.sh" ]; then
 		_collector="$usb_root/scripts/collect_logs.sh"
-		if COLLECT_DEFER_POPUP=1 sh "$_collector" "$usb_root"; then
-			log "collect: ran usb scripts/collect_logs.sh (bugreport + archive + LOGS-READY.txt)"
-		else
-			_collect_bad=1
-			log "collect: FAILED - no report written (is the stick full, or was it removed?)"
-		fi
 	elif [ -f /rw_data/om/iap2/collect_logs.sh ]; then
 		_collector="/rw_data/om/iap2/collect_logs.sh"
+	fi
+	if [ -n "$_collector" ] && [ "${IONIQAIO_FROM_IQ:-0}" != "1" ] && [ "${IONIQAIO_COLLECT_POPUP_SHOWN:-0}" != "1" ]; then
+		sh "$_collector" --collect-start-popup "$usb_root" >/dev/null 2>&1 &
+	fi
+	if [ -n "$_collector" ]; then
 		if COLLECT_DEFER_POPUP=1 sh "$_collector" "$usb_root"; then
-			log "collect: ran /rw_data/om/iap2/collect_logs.sh (bugreport + archive + LOGS-READY.txt)"
+			log "collect: ran $_collector (bugreport + archive + LOGS-READY.txt)"
 		else
 			_collect_bad=1
 			log "collect: FAILED - no report written (is the stick full, or was it removed?)"

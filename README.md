@@ -22,7 +22,7 @@
 
 ## Safety & Architecture
 
-- Stock read-only `/app` and system partitions are never modified on disk; runtime shims and patched `vbtd` run via `/tmp` and `/run` RAM bind mounts, with persistent state isolated under `/rw_data/om`.
+- Stock OEM binaries and libraries under `/app` and `/usr` are never modified on disk; runtime shims and patched `vbtd` run via `/tmp` and `/run` RAM bind mounts, with persistent state under `/rw_data/om` and boot unit files in `/etc/systemd/system` (removed on uninstall).
 - `scripts/preflight.sh` checks exact firmware build (`260128` / `260820`), stock binary SHA-256 digests, and `SHA256SUMS` before deploying, failing closed without altering the unit if anything differs.
 - A boot-trial counter (`boot.trial`) automatically skips early boot binds after repeated incomplete starts so a bad build cannot trap `AppProjection` in a restart loop.
 - Verbose diagnostics and packet captures are off by default and run in tmpfs when enabled to avoid eMMC flash wear.

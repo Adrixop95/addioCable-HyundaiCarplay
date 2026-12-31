@@ -966,7 +966,107 @@ pub fn wheel_heat_press() -> Vec<Frame> {
     vec![set(0x4CA, 6, 0x7F), set(0x4CA, 6, 0x3F)]
 }
 
-/// `call` refuses anything that is not one of command()'s / command_2d()'s frames (or wheel_heat_press())
+/// AppVH HU_CNTL_E_01 (0x04A1) steering-wheel heater command (IGN ON):
+/// - 3DHigh (11-bit CAN, e.g. Kia EV6 / IONIQ 5): d[1] bits 5:4 (0xDF ON, 0xCF OFF)
+/// - 3DExtend (29-bit CAN-FD): d[1] bits 3:2 (0xF7 ON, 0xF3 OFF)
+/// All other 7 payload bytes stay 0xFF so side-window / sunroof fields are never touched,
+/// followed by a neutral all-0xFF release frame.
+pub fn wheel_heat_4a1(enable: bool, is_3d_extend: bool) -> Vec<Frame> {
+    let d1 = match (is_3d_extend, enable) {
+        (true, true) => 0xF7,
+        (true, false) => 0xF3,
+        (false, true) => 0xDF,
+        (false, false) => 0xCF,
+    };
+    vec![set(0x4A1, 1, d1), set(0x4A1, 0, 0xFF)]
+}
+
+/// TmsRemoteApp TMU_01_200ms (0x04A2) heating1=3 steering-wheel-only ON fallback:
+/// d[2] = 0xDF (bit 5 cleared = steering wheel ON; bit 7 stays 1 so rear defogger is untouched,
+/// d[4..5] stay 0xFF so seats are untouched), followed by a neutral all-0xFF release frame.
+pub fn wheel_heat_4a2_on() -> Vec<Frame> {
+    vec![set(0x4A2, 2, 0xDF), set(0x4A2, 0, 0xFF)]
+}
+
+pub const WHEEL_STAGE_WAIT: Duration = Duration::from_millis(900);
+pub const WHEEL_FINAL_WAIT: Duration = Duration::from_millis(1200);
+
+#[derive(Debug, PartialEq)]
+pub enum WheelStep {
+    Send { label: &'static str, frames: Vec<Frame> },
+    Wait,
+    Confirmed,
+    TimedOut,
+}
+
+/// Staged steering-wheel heater controller:
+/// Stage 1: AppHomeScreen 0x04CA toggle (IONIQ 5 / IONIQ 6).
+/// Stage 2: AppVH 0x04A1 explicit ON/OFF (3DExtend 0xF7/0xF3 then 3DHigh 0xDF/0xCF on 29-bit;
+///          3DHigh 0xDF/0xCF on 11-bit such as Kia EV6).
+/// Stage 3 (ON only): TmsRemoteApp 0x04A2 wheel-only (d[2]=0xDF).
+#[derive(Debug, Clone)]
+pub struct WheelHeatGoal {
+    want: bool,
+    stages: Vec<(&'static str, Vec<Frame>)>,
+    next_idx: usize,
+    last_sent: Option<Instant>,
+}
+
+impl WheelHeatGoal {
+    pub fn start(want: bool, is_3d_extend: bool) -> Self {
+        let mut stages = vec![("0x04CA", wheel_heat_press())];
+        if is_3d_extend {
+            stages.push(("0x04A1 3DExtend", wheel_heat_4a1(want, true)));
+            stages.push(("0x04A1 3DHigh", wheel_heat_4a1(want, false)));
+        } else {
+            stages.push(("0x04A1 3DHigh", wheel_heat_4a1(want, false)));
+        }
+        if want {
+            stages.push(("0x04A2 wheel-only", wheel_heat_4a2_on()));
+        }
+        Self { want, stages, next_idx: 0, last_sent: None }
+    }
+
+    pub fn want(&self) -> bool {
+        self.want
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let sent = self.last_sent?;
+        let wait = if self.next_idx < self.stages.len() {
+            WHEEL_STAGE_WAIT
+        } else {
+            WHEEL_FINAL_WAIT
+        };
+        Some(sent + wait)
+    }
+
+    pub fn poll(&mut self, actual: Option<bool>, now: Instant) -> WheelStep {
+        if actual == Some(self.want) {
+            return WheelStep::Confirmed;
+        }
+        if let Some(sent) = self.last_sent {
+            let wait = if self.next_idx < self.stages.len() {
+                WHEEL_STAGE_WAIT
+            } else {
+                WHEEL_FINAL_WAIT
+            };
+            if now.saturating_duration_since(sent) < wait {
+                return WheelStep::Wait;
+            }
+        }
+        if self.next_idx < self.stages.len() {
+            let (label, frames) = self.stages[self.next_idx].clone();
+            self.next_idx += 1;
+            self.last_sent = Some(now);
+            WheelStep::Send { label, frames }
+        } else {
+            WheelStep::TimedOut
+        }
+    }
+}
+
+/// `call` refuses anything that is not one of command()'s / command_2d()'s frames (or wheel_heat_*())
 pub fn known(f: &Frame) -> bool {
     if climate_can::nq5_260319() {
         return known_260319(f);
@@ -992,8 +1092,11 @@ pub fn known(f: &Frame) -> bool {
             (0x49F, [(4 | 5, 0x3F | 0x7F)]) => true,
             (0x49F, [(4, 0xF3 | 0xF7)]) => true,
             (0x4A2 | 0x4A1, []) => true,
-            // rear window heating only: d0 and d3 of this id move the side windows
-            (0x4A1, [(1, 0x3F | 0x7F)]) => true,
+            // rear window heating (0x3F/0x7F) and steering-wheel heating (3DHigh 0xCF/0xDF, 3DExtend 0xF3/0xF7)
+            // only: d0 and d3 of this id move the side windows and must remain 0xFF
+            (0x4A1, [(1, 0x3F | 0x7F | 0xCF | 0xDF | 0xF3 | 0xF7)]) => true,
+            // TmsRemoteApp heating1=3 wheel-only ON (d2=0xDF, bit 7 stays 1 so rear defogger is untouched)
+            (0x4A2, [(2, 0xDF)]) => true,
             (0x4A2, [(4 | 5, v)]) => {
                 let s = |n: u8| matches!(n, 2..=8);
                 (v & 0x0F == 0x0F && s(v >> 4)) || (v >> 4 == 0x0F && s(v & 0x0F))
@@ -1225,7 +1328,7 @@ mod tests {
 
     #[test]
     fn nothing_else_can_be_called() {
-        for (id, byte, v) in [(0x4AE, 0, 1), (0x49F, 1, 0x1F), (0x49F, 5, 0xFB), (0x49F, 4, 0xFB), (0x49F, 7, 0xFD), (0x4A1, 0, 0x3F), (0x4A1, 3, 0x3F), (0x4A1, 1, 0xDF), (0x49F, 6, 0xF7), (0x4A0, 0, 5), (0x4A0, 1, 18), (0x4A2, 4, 0x1F), (0x4A2, 4, 0x9F), (0x4A2, 3, 0x3F), (0x4A2, 5, 0x1F), (0x4A2, 5, 0x9F), (0x4A2, 6, 0x2F), (0x4CA, 5, 0x7F), (0x4CA, 6, 0xFF), (0x4CA, 6, 0xBF)] {
+        for (id, byte, v) in [(0x4AE, 0, 1), (0x49F, 1, 0x1F), (0x49F, 5, 0xFB), (0x49F, 4, 0xFB), (0x49F, 7, 0xFD), (0x4A1, 0, 0x3F), (0x4A1, 3, 0x3F), (0x4A1, 1, 0xBF), (0x4A1, 1, 0x5F), (0x4A1, 1, 0xFE), (0x4A2, 2, 0x5F), (0x4A2, 2, 0x7F), (0x49F, 6, 0xF7), (0x4A0, 0, 5), (0x4A0, 1, 18), (0x4A2, 4, 0x1F), (0x4A2, 4, 0x9F), (0x4A2, 3, 0x3F), (0x4A2, 5, 0x1F), (0x4A2, 5, 0x9F), (0x4A2, 6, 0x2F), (0x4CA, 5, 0x7F), (0x4CA, 6, 0xFF), (0x4CA, 6, 0xBF)] {
             assert!(!known(&set(id, byte, v)), "{id:X} {byte} {v:X}");
         }
         let press = wheel_heat_press();
@@ -1812,5 +1915,112 @@ mod tests {
         // Reject invalid nibble or simultaneous d4+d5 mutation in known()
         assert!(!known(&[0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x8F, 0x8F, 0xFF, 0xFF]));
         assert!(!known(&[0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x9F, 0xFF, 0xFF]));
+    }
+
+    #[test]
+    fn wheel_heat_staged_fallback_and_4a1_safety_whitelist() {
+        let t = Instant::now();
+
+        // Whitelist checks: all 0x04A1 wheel frames and 0x04A2 wheel-only frame are accepted
+        for (enable, ext, d1) in [
+            (true, false, 0xDFu8),
+            (false, false, 0xCFu8),
+            (true, true, 0xF7u8),
+            (false, true, 0xF3u8),
+        ] {
+            let pair = wheel_heat_4a1(enable, ext);
+            assert_eq!(pair[0], [0x04, 0xA1, 0x08, 0xFF, d1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+            assert_eq!(pair[1], [0x04, 0xA1, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+            assert!(pair.iter().all(known));
+        }
+        let a2 = wheel_heat_4a2_on();
+        assert_eq!(a2[0], [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(a2[1], [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert!(a2.iter().all(known));
+
+        // Safety validator MUST reject any 0x04A1 frame where any byte outside d[1] is non-0xFF
+        for idx in [3usize, 5, 6, 7, 8, 9, 10] {
+            let mut bad = [0x04, 0xA1, 0x08, 0xFF, 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+            bad[idx] = 0xFE;
+            assert!(!known(&bad), "0x04A1 with non-FF at byte {idx} must be rejected");
+        }
+        // Reject any disallowed d[1] value on 0x04A1 and any non-0xDF d[2] or mixed byte on 0x04A2
+        for bad_d1 in [0x00u8, 0x5F, 0xBF, 0xEF, 0xF0, 0xFE] {
+            assert!(!known(&set(0x4A1, 1, bad_d1)), "0x04A1 d1={bad_d1:02X} must be rejected");
+        }
+        let mut mixed_4a2 = [0x04, 0xA2, 0x08, 0xFF, 0xFF, 0xDF, 0xFF, 0x8F, 0xFF, 0xFF, 0xFF];
+        assert!(!known(&mixed_4a2), "0x04A2 combining d2 and seat d4 must be rejected");
+        mixed_4a2[7] = 0xFF;
+        mixed_4a2[5] = 0x5F; // rear defogger bit 7 cleared
+        assert!(!known(&mixed_4a2), "0x04A2 d2=0x5F (rear defogger) must be rejected");
+
+        // (a) IONIQ 5/6: 0x04CA succeeds immediately without emitting 0x04A1 or 0x04A2
+        let mut g_ok = WheelHeatGoal::start(true, false);
+        assert_eq!(
+            g_ok.poll(Some(false), t),
+            WheelStep::Send { label: "0x04CA", frames: wheel_heat_press() }
+        );
+        assert_eq!(g_ok.poll(Some(false), t + Duration::from_millis(200)), WheelStep::Wait);
+        assert_eq!(g_ok.poll(Some(true), t + Duration::from_millis(400)), WheelStep::Confirmed);
+
+        // (b) Kia EV6 (11-bit): 0x04CA ignored -> 0x04A1 0xDF ON succeeds; 0x04A1 0xCF OFF succeeds
+        let mut g_ev6_on = WheelHeatGoal::start(true, false);
+        assert_eq!(
+            g_ev6_on.poll(Some(false), t),
+            WheelStep::Send { label: "0x04CA", frames: wheel_heat_press() }
+        );
+        assert_eq!(g_ev6_on.poll(Some(false), t + WHEEL_STAGE_WAIT - Duration::from_millis(1)), WheelStep::Wait);
+        assert_eq!(
+            g_ev6_on.poll(Some(false), t + WHEEL_STAGE_WAIT),
+            WheelStep::Send { label: "0x04A1 3DHigh", frames: wheel_heat_4a1(true, false) }
+        );
+        assert_eq!(g_ev6_on.poll(Some(true), t + WHEEL_STAGE_WAIT + Duration::from_millis(300)), WheelStep::Confirmed);
+
+        let mut g_ev6_off = WheelHeatGoal::start(false, false);
+        assert_eq!(
+            g_ev6_off.poll(Some(true), t),
+            WheelStep::Send { label: "0x04CA", frames: wheel_heat_press() }
+        );
+        assert_eq!(
+            g_ev6_off.poll(Some(true), t + WHEEL_STAGE_WAIT),
+            WheelStep::Send { label: "0x04A1 3DHigh", frames: wheel_heat_4a1(false, false) }
+        );
+        assert_eq!(g_ev6_off.poll(Some(false), t + WHEEL_STAGE_WAIT + Duration::from_millis(300)), WheelStep::Confirmed);
+
+        // (c) Stage 3 fallback for want=true: 0x04CA -> 0x04A1 -> 0x04A2 wheel-only -> timeout
+        let mut g_s3 = WheelHeatGoal::start(true, false);
+        assert!(matches!(g_s3.poll(Some(false), t), WheelStep::Send { label: "0x04CA", .. }));
+        let t1 = t + WHEEL_STAGE_WAIT;
+        assert!(matches!(g_s3.poll(Some(false), t1), WheelStep::Send { label: "0x04A1 3DHigh", .. }));
+        let t2 = t1 + WHEEL_STAGE_WAIT;
+        assert_eq!(
+            g_s3.poll(Some(false), t2),
+            WheelStep::Send { label: "0x04A2 wheel-only", frames: wheel_heat_4a2_on() }
+        );
+        assert_eq!(g_s3.poll(Some(false), t2 + WHEEL_FINAL_WAIT - Duration::from_millis(1)), WheelStep::Wait);
+        assert_eq!(g_s3.poll(Some(false), t2 + WHEEL_FINAL_WAIT), WheelStep::TimedOut);
+
+        // (d) 29-bit 3DExtend tries 0x04CA -> 0x04A1 0xF7 -> 0x04A1 0xDF -> 0x04A2 0xDF
+        let mut g_ext = WheelHeatGoal::start(true, true);
+        assert!(matches!(g_ext.poll(Some(false), t), WheelStep::Send { label: "0x04CA", .. }));
+        assert_eq!(
+            g_ext.poll(Some(false), t + WHEEL_STAGE_WAIT),
+            WheelStep::Send { label: "0x04A1 3DExtend", frames: wheel_heat_4a1(true, true) }
+        );
+        assert_eq!(
+            g_ext.poll(Some(false), t + WHEEL_STAGE_WAIT * 2),
+            WheelStep::Send { label: "0x04A1 3DHigh", frames: wheel_heat_4a1(true, false) }
+        );
+        assert_eq!(
+            g_ext.poll(Some(false), t + WHEEL_STAGE_WAIT * 3),
+            WheelStep::Send { label: "0x04A2 wheel-only", frames: wheel_heat_4a2_on() }
+        );
+        assert_eq!(g_ext.poll(Some(true), t + WHEEL_STAGE_WAIT * 3 + Duration::from_millis(200)), WheelStep::Confirmed);
+
+        // OFF never sends 0x04A2 (heating1=3 is ON-only)
+        let mut g_off_to = WheelHeatGoal::start(false, false);
+        assert!(matches!(g_off_to.poll(Some(true), t), WheelStep::Send { label: "0x04CA", .. }));
+        assert!(matches!(g_off_to.poll(Some(true), t + WHEEL_STAGE_WAIT), WheelStep::Send { label: "0x04A1 3DHigh", .. }));
+        assert_eq!(g_off_to.poll(Some(true), t + WHEEL_STAGE_WAIT + WHEEL_FINAL_WAIT), WheelStep::TimedOut);
     }
 }
