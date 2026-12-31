@@ -17,7 +17,7 @@
 #   enable-ap      enable autostart + reset trial -> reboot to wireless CarPlay AP
 #   collect        copy logs + system diagnostics to collected/ and diag/ (no reboot)
 #   collect-keep   same as collect, stays armed across inserts
-#   flight-box     persistent crash/disconnect blackbox: dumps past + live logs to flight-logs/ & keeps watcher running (no reboot)
+#   flight-box     persistent crash/disconnect blackbox: dumps past + live logs to flight-logs/ & keeps watcher running for 10 starts (no reboot)
 #   flight-off     stop and remove the in-drive flight recorder watcher (no reboot)
 #   finalize       reset audio config to compiled defaults, re-arm autostart, dump state
 #   diag-on/off    enable/disable heavy DLT/channel/shim diagnostics (off by default)

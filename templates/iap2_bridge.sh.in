@@ -1299,14 +1299,18 @@ radio_report(){
 # `diag-on` is meant for a few drives, but it stayed on for good, through updates too, and costs a good part of a core
 # (car log 2026-12-30: 85 to 100 % of both busy). Called once for each start of the unit; `diag-on` again counts anew.
 DIAG_STARTS=10
-diag_count(){
-  [ -f "$OM/iap2/diag" ] || return 0
-  _dg_n=$(tr -cd '0-9' < "$OM/iap2/diag" 2>/dev/null | cut -c1-3)
+diag_count(){ starts_count diag "heavy diagnostics" diag-on diag-off; }
+# The flight recorder the same: `flight-box` on the stick left it on for good
+flight_count(){ starts_count flight_on "flight recorder" flight-box flight-off; }
+starts_count(){   # starts_count <file> <name for the log> <marker on> <marker off>
+  _dg_f="$OM/iap2/$1"
+  [ -f "$_dg_f" ] || return 0
+  _dg_n=$(tr -cd '0-9' < "$_dg_f" 2>/dev/null | cut -c1-3)
   _dg_n=$((${_dg_n:-0} + 1))
   if [ "$_dg_n" -gt "$DIAG_STARTS" ]; then
-    rm -f "$OM/iap2/diag"; L "heavy diagnostics: OFF by itself after $DIAG_STARTS starts (USB marker diag-on turns it on again)"
+    rm -f "$_dg_f"; L "$2: OFF by itself after $DIAG_STARTS starts (USB marker $3 turns it on again)"
   else
-    echo "$_dg_n" > "$OM/iap2/diag"; L "heavy diagnostics: ON, start $_dg_n of $DIAG_STARTS - costs CPU, USB marker diag-off ends it"
+    echo "$_dg_n" > "$_dg_f"; L "$2: ON, start $_dg_n of $DIAG_STARTS - costs CPU, USB marker $4 ends it"
   fi
 }
 # One line every 5 s in tmpfs ($R/iap2-chanmon.log) when diagnostics are active.
@@ -3089,14 +3093,22 @@ start_flight_watch(){
   [ -f "$fw" ] || return 0
   fp=$(cat "$R/flightwatch.pid" 2>/dev/null)
   [ -n "$fp" ] && kill -0 "$fp" 2>/dev/null && return 0
-  setsid sh "$fw" < /dev/null > /dev/null 2>&1 &
-  L "flight recorder watcher started (pid $!)"
+  # Its first snapshot takes some 120 processes, and at 40 s the unit is still starting. With diag-on the start is what
+  # we want to see. The one that waits has the script's name in its command line, so ap_down finds it like the watcher.
+  _fw_wait=0
+  if ! diag_wanted; then
+    _fw_up=90; { read -r _fw_up _ < "${UPTIME_FILE:-/proc/uptime}"; } 2>/dev/null
+    _fw_wait=$((90 - ${_fw_up%%.*})); [ "$_fw_wait" -gt 0 ] || _fw_wait=0
+  fi
+  setsid sh -c 'sleep "$1"; exec sh "$0"' "$fw" "$_fw_wait" < /dev/null > /dev/null 2>&1 &
+  echo $! > "$R/flightwatch.pid"
+  L "flight recorder watcher started (pid $!, after $_fw_wait s)"
 }
 
 if [ -d "$USB_WIFI" ] && { [ "$MODE" = usbboot ] || [ "$MODE" = on ]; }; then
   if [ "$MODE" = usbboot ]; then UP=1; LOG=$BOOTLOG; rotate_boot_history; fi
   : > "$LOG"
-  [ "$MODE" != usbboot ] || diag_count
+  [ "$MODE" != usbboot ] || { diag_count; flight_count; }
   max20037_replay_log
   max20037_sdp_apply
   if usb_start; then
@@ -3161,6 +3173,7 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   L "==== start at boot: early part (before AppProjection and vbtd start)  build $VBTD_PATCHED_SHA  version $ADDIO_VERSION ===="
   R_ "  own smack label: $(cat /proc/self/attr/current 2>/dev/null) (the unit runs it as _, like Run from USB), work dir $B"
   diag_count
+  flight_count
   # wired baseline: bind the log-only shim before AppProjection starts, no AP (overnight test)
   if [ -f "$OM/iap2/wiredboot" ]; then
     n=$(trial_read "$TRIAL")

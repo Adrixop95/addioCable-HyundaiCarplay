@@ -7,14 +7,14 @@ SRC=${1:-$ROOT/templates/iap2_bridge.sh.in}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-for f in diag_count dlt_keeper proj_streaming; do
+for f in diag_count flight_count starts_count start_flight_watch dlt_keeper proj_streaming; do
 	F=$f awk 'index($0, ENVIRON["F"] "(){") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$SRC" > "$TMP/$f"
 	[ -s "$TMP/$f" ] || fail "$f not found"
 done
 OM=$TMP/om; R=$TMP/run; mkdir -p "$OM/iap2" "$R" "$TMP/dlt" "$TMP/bin"
 L() { echo "$*" >> "$TMP/log"; }
 eval "$(grep '^DIAG_STARTS=' "$SRC")"
-. "$TMP/diag_count"
+for f in diag_count flight_count starts_count; do . "$TMP/$f"; done
 
 # --- off by itself ---
 diag_count; [ ! -e "$OM/iap2/diag" ] || fail "turned on by the count"
@@ -23,6 +23,25 @@ while [ $i -lt "$DIAG_STARTS" ]; do i=$((i + 1)); diag_count; [ -f "$OM/iap2/dia
 diag_count; [ ! -e "$OM/iap2/diag" ] && grep -q 'OFF by itself' "$TMP/log" || fail "still on after $DIAG_STARTS starts"
 : > "$OM/iap2/diag"; diag_count; [ "$(cat "$OM/iap2/diag")" = 1 ] || fail "diag-on again must count anew"
 echo garbage > "$OM/iap2/diag"; diag_count; [ "$(cat "$OM/iap2/diag")" = 1 ] || fail "unreadable count"
+
+# --- the flight recorder: off by itself too, each with its own count, and not before 90 s unless diag is on ---
+rm "$OM/iap2/diag"; : > "$OM/iap2/flight_on"; i=0
+while [ $i -lt "$DIAG_STARTS" ]; do i=$((i + 1)); flight_count; [ -f "$OM/iap2/flight_on" ] || fail "recorder off at start $i"; done
+[ ! -e "$OM/iap2/diag" ] || fail "the recorder's count turned diag on"
+flight_count; [ ! -e "$OM/iap2/flight_on" ] && grep -q 'flight recorder: OFF by itself.*flight-box' "$TMP/log" || fail "recorder still on"
+. "$TMP/start_flight_watch"; set +e	# the shipped script runs without -e
+diag_wanted() { [ -f "$OM/iap2/diag" ]; }; setsid() { echo "$5 $4" > "$TMP/fw"; }
+starts() { rm -f "$TMP/fw" "$R/flightwatch.pid"; echo "$1 9.9" > "$TMP/uptime"; UPTIME_FILE=$TMP/uptime start_flight_watch; wait; cat "$TMP/fw" 2>/dev/null || echo no; }
+echo 'echo "$$" > "'"$TMP"'/ran"' > "$OM/iap2/flight_watch.sh"; FW=$OM/iap2/flight_watch.sh
+[ "$(starts 40.13)" = no ] || fail "recorder started without its file"
+: > "$OM/iap2/flight_on"
+[ "$(starts 40.13)" = "50 $FW" ] || fail "at 40 s: $(cat "$TMP/fw")"
+[ "$(starts 90.00)" = "0 $FW" ] && [ "$(starts 1234.5)" = "0 $FW" ] || fail "later: $(cat "$TMP/fw")"
+: > "$OM/iap2/diag"; [ "$(starts 40.13)" = "0 $FW" ] || fail "with diag: $(cat "$TMP/fw")"; rm "$OM/iap2/diag"
+unset -f setsid; setsid() { exec "$@"; }	# the real thing: the same pid from the wait to the watcher
+echo "89.5 1" > "$TMP/uptime"; rm -f "$R/flightwatch.pid"; UPTIME_FILE=$TMP/uptime start_flight_watch; p=$(cat "$R/flightwatch.pid"); wait
+[ "$(cat "$TMP/ran")" = "$p" ] || fail "the pid file names $p, the watcher is $(cat "$TMP/ran" 2>/dev/null)"
+rm -f "$OM/iap2/flight_on"; set -e
 
 # --- the collector: stand-ins for dlt-convert (a line per message) and for the pause (writes the next messages, then stops) ---
 printf '#!/bin/sh\necho "${2##*/}" >> "%s/calls"\ncat "$2"\n' "$TMP" > "$TMP/bin/dlt-convert"; chmod +x "$TMP/bin/dlt-convert"
