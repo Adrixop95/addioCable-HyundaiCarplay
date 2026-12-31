@@ -234,13 +234,19 @@ its own.
 
 A style's audio counts as car-verified only with a log of a real drive in exactly that style (#189):
 
-| Style | Still needed |
+| Style | Status |
 |---|---|
-| `Ultra` | One drive on `v1.2.102` or later with music and at least one Siri request or phone call (stream `102` to `100` and back), and `glitches +0` in `cpaac-run.log`. `iap2bt.log` belongs to it |
-| `Apps` | One drive in `vs-apps` with exact-frame playout and `glitches +0` in `cpaac-run.log` |
+| `Ultra` | **Car-verified** on a 2024 Hyundai Elantra (CN7_PE), firmware 260820, iPhone 15 Pro, `v1.2.105-beta6`, wireless |
+| `Apps` | Open. Still needed: one drive in `vs-apps` with exact-frame playout and `glitches +0` in `cpaac-run.log` |
 
-An older `Ultra` drive is in #189 (Elantra CN7_PE, `v1.2.64-beta3`): 66 minutes of music without a glitch, then two
-breaks of the connection.
+The `Ultra` drive (30 December 2026, log lines in #189) had both in one session:
+- 128 s of voice with the microphone (24 kHz Opus): 6,361 packets, 0 silent, 0 decode misses, 0 encode errors.
+- About 5 minutes of music after it: 14,125 packets, 0 silent, 0 decode misses, 30 of 30 windows with `glitches +0`,
+  smallest margin 861 ms.
+
+A weak wireless link can still break the sound, in every style. The next start of the same car had 5 glitches in 42
+windows, each time because packets from the phone came late; decoding stayed below 1.2 ms. `v1.2.105-beta7` (`ampdu_tx`
+off again) and `beta12` (#223) have changes for that.
 
 ## Climate controls in the Ultra and Apps styles
 
