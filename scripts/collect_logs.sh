@@ -1233,7 +1233,7 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 		echo "-- iw dev wlan0 station dump --"; iw dev wlan0 station dump 2>&1 || true
 	}
 	if command -v wl >/dev/null 2>&1; then
-		echo "-- wl status/rate/chanspec/chanim_mode/bw_cap/vhtmode/mpc/PM/wme_apsd/scansuppress/ampdu_mpdu/ampdu_ba_wsize/ampdu_txaggr/ampdu_rxaggr/txbf/frameburst/chanim_stats/assoclist --"
+		echo "-- wl status/rate/chanspec/chanim_mode/bw_cap/vhtmode/mpc/PM/wme_apsd/scansuppress/ampdu_mpdu/ampdu_ba_wsize/ampdu_tx/ampdu_rx/ampdu_manual_mode/ampdu_txaggr/ampdu_rxaggr/txbf/frameburst/chanim_stats/assoclist --"
 		wl -i wlan0 status 2>&1 || true
 		wl -i wlan0 rate 2>&1 || true
 		wl -i wlan0 chanspec 2>&1 || true
@@ -1246,6 +1246,9 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 		wl -i wlan0 scansuppress 2>&1 || true
 		wl -i wlan0 ampdu_mpdu 2>&1 || true
 		wl -i wlan0 ampdu_ba_wsize 2>&1 || true
+		wl -i wlan0 ampdu_tx 2>&1 || true
+		wl -i wlan0 ampdu_rx 2>&1 || true
+		wl -i wlan0 ampdu_manual_mode 2>&1 || true
 		wl -i wlan0 ampdu_txaggr 2>&1 || true
 		wl -i wlan0 ampdu_rxaggr 2>&1 || true
 		wl -i wlan0 txbf 2>&1 || true

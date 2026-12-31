@@ -1103,7 +1103,7 @@ apply_wl_ap_pre(){   # apply_wl_ap_pre <is_5g: 1|0>
     "$_wlc" -i wlan0 mpc 0 >/dev/null 2>&1 || true
     "$_wlc" -i wlan0 PM 0 >/dev/null 2>&1 || true
     wl "SETROAMMODE 1" >/dev/null 2>&1 || true
-    # What the chip answers is read back by wl_ap_report once the AP is on air: twelve reads here only delay it.
+    # What the chip answers is read back by wl_ap_report once the AP is on air (at boot only with diag-on): twelve reads here only delay it.
     if [ "$_is5" = "1" ]; then L "5 GHz firmware bw_cap -> $_lbl"; fi
   elif [ "$_is5" = "1" ]; then
     wl "vhtmode $_vm" >/dev/null 2>&1 || true
@@ -1752,7 +1752,10 @@ ap_finish(){
   elif ids_ready; then ap_ready_set; write_ids
   else write_ids; ap_ready_set; fi
   radio_report
-  wl_ap_report
+  # Some 15 more reads, 1.4 to 2.5 s while everything on the unit starts. Later is no better: then the phone streams, and
+  # wl must stay away from the radio (#61). collect_logs.sh reads the same values.
+  if [ "$MODE" = bootrun ] && ! diag_wanted; then L "firmware readback: left out at boot, the log collector has it (USB marker diag-on: here too)"
+  else wl_ap_report; fi
   if [ -d "$USB_WIFI" ] && cpie_wanted; then
     carplay_ie_meta
     on_5g && _cp_fl="0x0021(5G)" || _cp_fl="0x0022(2.4G)"
