@@ -4,6 +4,10 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta14 (2026-12-31)
+
+- Wireless Android Auto initial Split-Screen load and cluster Now Playing (`#227`, contributed by `@baiileyp`): matches Qt 5's `QGenericArgument` field layout (`{ data, name }`) in `QGenArg` so `CAAPCtrl::onStandbyStatus(11)` runs before `onStartAAPInterface` on cold start and profile switches (loading `ANDROID_AUTO_SS` and `AW_ENABLE` before the first wireless session instead of starting in full screen and bouncing) and `sigSetClusterUpdate(bool, bool)` reaches `CAAPCtrl`.
+
 ## v1.2.105-beta13 (2026-12-31)
 
 - Wireless Android Auto cluster and HUD directions after forced reconnect (`#226`, contributed by `@baiileyp`): `aaw_nav_send()` now opens and closes a fresh datagram socket per message instead of holding a persistent descriptor across `teardown_pty()`, preventing `liblinux-head-unit.so`'s duplicate pipe-FD closes during an early `aaw-split` bounce from silently closing `g_nav_fd` before the first route starts.
