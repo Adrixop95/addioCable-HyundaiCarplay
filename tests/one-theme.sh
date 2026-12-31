@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 SRC=templates/iap2_bridge.sh.in; TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 fail() { echo "one-theme: FAIL: $*" >&2; exit 1; }
 for f in bind_themes gui_code theme_learn popup_bind popup_unbind bt_ui_bind bt_ui_unbind; do
-	awk -v n="$f" 'index($0, n "(){") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$SRC"
+	N="$f" awk 'index($0, ENVIRON["N"] "(){") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$SRC"
 done | sed "s#/app/share#$TMP/app#g; s#/proc/mounts#$TMP/mounts#g; s#\"/proc/#\"$TMP/proc/#g" > "$TMP/f.sh"
 [ "$(grep -c '(){' "$TMP/f.sh")" = 7 ] || fail "functions not found"
 R=$TMP/run; OM=$TMP/om; GUI_CODE=$OM/iap2/vehicle_gui; POPUP_XML=$TMP/app/none.xml; mkdir -p "$R" "$OM/iap2" "$TMP/proc/7"

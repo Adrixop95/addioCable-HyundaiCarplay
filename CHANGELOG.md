@@ -4,6 +4,13 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta15 (2026-12-31)
+
+- Faster cold-boot startup and lower background load (`#228`, `#229`, `#232`, contributed by `@Adrixop95`): bind-mounts `SystemPopup` and `BluetoothHMI` overlays only for the car's active `-gui:1/2/3` theme once learned in `/rw_data/om/iap2/vehicle_gui`, skips `wl_ap_report`'s 15 readback queries during `bootrun` unless `diag-on` is active (`collect_logs.sh` reads all 15 values on export), auto-expires `flight-box` after 10 starts like `diag-on`, and defers `flight_watch`'s initial snapshot until 90 s uptime unless `diag-on` is active.
+- Cold-boot and in-drive CPU summary line (`#231`, contributed by `@Adrixop95`): `iap2bt` writes a zero-spawn `/proc` CPU summary line into `iap2bt.log` at 15, 30, 45, and 60 s after power-on and once per minute thereafter, and `collect_logs.sh` records `/bin/sh`'s target shell.
+- CarPlay Ultra recovery after Classic fallback (`#230`, contributed by `@Adrixop95`): clears `ultra.backoff` once per `AppProjection` lifetime after a clean `>= 60 s` Classic session so transient iPhone setup silences do not lock out CarPlay Ultra for the rest of the drive.
+- Bundles `IONIQ Tools v2.9.0-beta14` (`ioniqApp#188`, `#189`, `#191` startup and Home overlay optimizations) in the pre-release All-in-One USB packages.
+
 ## v1.2.105-beta14 (2026-12-31)
 
 - Wireless Android Auto initial Split-Screen load and cluster Now Playing (`#227`, contributed by `@baiileyp`): matches Qt 5's `QGenericArgument` field layout (`{ data, name }`) in `QGenArg` so `CAAPCtrl::onStandbyStatus(11)` runs before `onStartAAPInterface` on cold start and profile switches (loading `ANDROID_AUTO_SS` and `AW_ENABLE` before the first wireless session instead of starting in full screen and bouncing) and `sigSetClusterUpdate(bool, bool)` reaches `CAAPCtrl`.
