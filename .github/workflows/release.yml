@@ -88,6 +88,7 @@ jobs:
           sh tests/diag-load.sh
           sh tests/display-scale.sh
           sh tests/boot-wifi.sh
+          sh tests/one-theme.sh
           sh tests/carplay-ie.sh
           sh tests/ap-conf.sh
           sh scripts/test-wpa-conf.sh

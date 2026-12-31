@@ -2913,6 +2913,35 @@ append_extra_boot(){
   chmod 600 "$CONF" 2>/dev/null || true
 }
 
+# Hyundai's screens come in three themes and a car uses one: "-gui:1" (new2.0), 2 (genesis) or 3 (eco3.0) in the command
+# line of its apps. The launcher waits for the binds below, so only that theme is laid over, and all three until it is
+# known. Taking them away again always goes through all.
+GUI_CODE=$OM/iap2/vehicle_gui
+bind_themes(){   # sets BIND_THEMES, without a process
+  _gc=""
+  [ ! -r "$GUI_CODE" ] || read -r _gc < "$GUI_CODE" || true
+  case "$_gc" in
+    1) BIND_THEMES="new2.0" ;;
+    2) BIND_THEMES="genesis" ;;
+    3) BIND_THEMES="eco3.0" ;;
+    *) BIND_THEMES="eco3.0 new2.0 genesis" ;;
+  esac
+}
+gui_code(){
+  for _gp in $(pidof AppHomeScreen 2>/dev/null) $(pidof ApplicationManager 2>/dev/null); do
+    _gv=$({ tr '\0' '\n' < "/proc/$_gp/cmdline"; } 2>/dev/null | sed -n 's/^-gui:\([0-9][0-9]*\)$/\1/p' | sed -n 1p)
+    [ -z "$_gv" ] || { echo "$_gv"; return 0; }
+  done
+}
+theme_learn(){   # late in a boot, when Hyundai's apps run: for the next one
+  _gn=$(gui_code); _gc=""
+  [ ! -r "$GUI_CODE" ] || read -r _gc < "$GUI_CODE" || true
+  [ -n "$_gn" ] && [ "$_gn" != "$_gc" ] || return 0
+  echo "$_gn" > "$GUI_CODE.n" 2>/dev/null && mv -f "$GUI_CODE.n" "$GUI_CODE" 2>/dev/null || return 0
+  L "theme of the car: ${_gc:-unknown} -> $_gn"
+  popup_bind; bt_ui_bind   # another theme than the one laid over at this boot
+}
+
 # Cosmetic UI bind-mount (RAM-only, reversible): switch the stock Phone Projection popup strings
 # from wired-only to the OEM "via an approved USB cable or wirelessly" translations (all 26 languages).
 POPUP_XML=/app/share/SystemPopup/popup/noti_popup.xml
@@ -2926,7 +2955,8 @@ popup_bind(){
       mount --bind "$R/noti_popup.xml" "$POPUP_XML" 2>/dev/null && L "popup UI: wireless Phone Projection text bound" || true
     fi
   fi
-  for th in eco3.0 new2.0 genesis; do
+  bind_themes
+  for th in $BIND_THEMES; do
     pf="/app/share/SystemPopup/qml_$th/typeB.qml"
     [ -f "$pf" ] || continue
     grep -q " $pf " /proc/mounts 2>/dev/null && continue
@@ -2963,7 +2993,8 @@ bt_ui_bind(){
     both) _dp="" ;;
     *)    _dp="ios" ;;
   esac
-  for th in eco3.0 new2.0 genesis; do
+  bind_themes
+  for th in $BIND_THEMES; do
     f="/app/share/BluetoothHMI/qml/$th/Component/General_Visual_Item.qml"
     [ -f "$f" ] || continue
     grep -q " $f " /proc/mounts 2>/dev/null && continue
@@ -3293,6 +3324,7 @@ connect_early=20"
   fi
   [ -f "$OM/iap2/once" ] && { rm -f "$OM/iap2/once"; L "one-shot boot: bridge applied early once (autostart untouched)"; }
   cp "$0" "$B/iap2_bridge.sh" 2>/dev/null
+  theme_learn
   start_flight_watch
   if diag_wanted; then
     setsid sh "$B/iap2_bridge.sh" dltkeeper < /dev/null > /dev/null 2>&1 &
