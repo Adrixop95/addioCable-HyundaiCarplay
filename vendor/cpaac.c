@@ -4639,8 +4639,10 @@ EXPORT _Bool _ZN11QMetaObject12invokeMethodEP7QObjectPKcN2Qt14ConnectionTypeE22Q
 			int mode = tunekey_mode_get();
 
 			if (key == 0x13A && mode != TUNE_OFF) {
-				int is_up = (status > 0 && status <= 0x7F);
-				int is_down = (status < 0 || (status >= 0x80 && status <= 0xFF));
+				/* Car-verified polarity (ioniqApp#128): physical TUNE UP sends status=-1 (or 0xFF),
+				 * physical TUNE DOWN sends status=+1. */
+				int is_down = (status > 0 && status <= 0x7F);
+				int is_up = (status < 0 || (status >= 0x80 && status <= 0xFF));
 				if (!is_up && !is_down) return 1;	/* suppress OSD_UNSUPPORTED_ACTION */
 				int mapped_key = (mode == TUNE_UP_NEXT)
 					? (is_up ? 0x138 : 0x137)

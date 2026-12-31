@@ -4,6 +4,14 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta20 (2026-12-31)
+
+- Console `TUNE` switch physical direction fix (`ioniqApp#128`, verified by `@blfarkas`): swaps `0x13A` Up/Down status polarity (`-1`/`0xFF` = Up, `+1` = Down) in `vendor/cpaac.c` and `tests/tune-keys.sh` so `Up = Next` and `Up = Previous` match the physical console rocker.
+- Instant collection pop-up, AIO log deduplication, and `/rw_data` disk summary (`ioniqApp#201`, `#205`): moves `--collect-start-popup` / `--popup-only` / `--install-popup` dispatch to the top of `scripts/collect_logs.sh` (before secret discovery and `renice`), runs `--collect-start-popup` synchronously in `usb-control/payload.sh`, skips duplicate `addioCable` collection when `IONIQ Tools`'s combined collector finished within 300 s (`/tmp/ioniqapp-combined-collect.ts`), and adds `du -xh -d 2 /rw_data` to `addioCable-bugreport.txt`.
+- Left-hand traffic (`LHT` / `RHD`) cluster and HUD highway ramps (`#50`, reported by `@GooseyTheLucy`): latches `driving_side` across the session in `hud.rs`, switches `route_left_hand()` to majority voting so a single opposite-side U-turn cannot poison the route, falls back to the car's RHD indicator (`/rw_data/om/iap2/rhd` / `/run/iap2bt/cpaac.rhd`) on pure freeway routes where Apple Maps omits `driving_side`, and honors `left_hand` on `OnRamp` (`9`) when `exit_angle` is omitted.
+- Retire experimental `MAX20037` I2C SDP toggle (`ioniqApp#136`, `#242`): removes the temporary `i2c-7` SDP write path and `max20037-sdp-on` marker while automatically cleaning any leftover `/rw_data/om/iap2/max20037_sdp` flag on deploy or `max20037-sdp-off`, keeping the EV6 hardware test findings in `docs/USB-WIFI.md`.
+- Bundles `IONIQ Tools v2.9.0-beta18` (`#201` SWR `/api/status` `"Service offline"` fix, `#208` built-in `ioniq-dhcpc` + static Dropbear SSH for Rust SINON `v1.0+`, `#212` cold-boot LKA & `Test` fix, opt-in `#206`/`#211` markers) in the All-in-One USB packages.
+
 ## v1.2.105-beta19 (2026-12-31)
 
 - IONIQ 6 usable battery capacity learning (`#237`, contributed by `@Kobe-Wulteputte`): learns real usable battery energy in `Auto` mode from 29-bit CAN-FD `0x0942_5A02` + `0x0BC2_FA02` (`SoC >= 60%`, not charging, `32..92 kWh` bounded with 7/8 EMA and `750 Wh` hysteresis) and persists `/rw_data/om/ev-capacity` across restarts while preserving explicit user kWh presets.

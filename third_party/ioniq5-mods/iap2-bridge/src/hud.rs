@@ -546,10 +546,11 @@ pub fn look_for_profile_with_side(
             None => if left_hand { highway_left } else { highway_right },
             Some(_) => l(0x41, 0x00),
         },
-        9 => match m.exit_angle.unwrap_or(0) {
-            a if a >= 10 => ramp_angle_right,
-            a if a <= -10 => ramp_angle_left,
-            _ => l(0x41, 0x00),
+        9 => match m.exit_angle {
+            Some(a) if a >= 10 => ramp_angle_right,
+            Some(a) if a <= -10 => ramp_angle_left,
+            None => if left_hand { ramp_angle_left } else { ramp_angle_right },
+            Some(_) => l(0x41, 0x00),
         },
         _ => l(0x41, 0x00),                    // straight, follow road, ferries, ...
     }
@@ -945,12 +946,27 @@ impl Route {
             .is_some_and(|s| s.to_ascii_lowercase().contains("google"))
     }
 
-    /// True when maneuvers on the active route report left-hand traffic (`driving_side == Some(1)`)
-    /// without conflicting right-hand (`Some(0)`) tags, providing a fallback if an individual step
-    /// omits `driving_side`.
-    fn route_left_hand(&self) -> bool {
-        self.maneuvers.values().any(|m| m.driving_side == Some(1))
-            && !self.maneuvers.values().any(|m| m.driving_side == Some(0))
+    /// Majority vote across `driving_side` tags in the active route's maneuvers:
+    /// `Some(true)` if left-hand (`Some(1)`) outnumbers right-hand (`Some(0)`),
+    /// `Some(false)` if right-hand (`Some(0)`) outnumbers left-hand (`Some(1)`),
+    /// `None` if no maneuver carries `driving_side` or counts are tied.
+    fn route_left_hand(&self) -> Option<bool> {
+        let mut lht = 0usize;
+        let mut rht = 0usize;
+        for m in self.maneuvers.values() {
+            match m.driving_side {
+                Some(1) => lht += 1,
+                Some(0) => rht += 1,
+                _ => {}
+            }
+        }
+        if lht > rht {
+            Some(true)
+        } else if rht > lht {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     /// Active slice of `self.current`, skipping any leading `ProceedToRoute` (`maneuver_type == 11`)
@@ -1072,6 +1088,15 @@ pub struct Hud {
     pub onboard_tbt_paths: Vec<String>,
     onboard_tbt: bool,
     onboard_tbt_checked: Option<Instant>,
+    /// Session-latched left-hand traffic indicator (`Some(true)` = LHT, `Some(false)` = RHT),
+    /// preserved across AA `TurnEvent` `maneuvers.clear()` and subsequent pure-freeway steps (#50).
+    session_left_hand: Option<bool>,
+    /// Car RHD indicator files (`cpaac.rhd` / `rhd`) checked as fallback when no maneuver has
+    /// specified `driving_side` yet (#50).
+    pub car_rhd_paths: Vec<String>,
+    car_rhd_override: Option<bool>,
+    car_rhd_cached: Option<bool>,
+    car_rhd_checked: Option<Instant>,
     /// distance units on the cluster/HUD (default Auto: follow the phone)
     pub units: Units,
     decode_errs_5201: u32,
@@ -1266,6 +1291,14 @@ fn lenient_decode_5204(frame: &[u8]) -> Option<LaneGuidanceInformation> {
     Some(m)
 }
 
+fn parse_rhd_flag(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" | "right" | "rhd" => Some(true),
+        "0" | "false" | "no" | "off" | "left" | "lhd" => Some(false),
+        _ => None,
+    }
+}
+
 fn system_utc_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -1337,6 +1370,16 @@ impl Hud {
             ],
             onboard_tbt: false,
             onboard_tbt_checked: None,
+            session_left_hand: None,
+            car_rhd_paths: vec![
+                "/rw_data/om/iap2/rhd".to_string(),
+                "/run/iap2bt/cpaac.rhd".to_string(),
+                "/rw_data/om/iap2/rhd.cache".to_string(),
+                "/rw_data/om/iap2/vs_rhd".to_string(),
+            ],
+            car_rhd_override: None,
+            car_rhd_cached: None,
+            car_rhd_checked: None,
             units: Units::Auto,
             decode_errs_5201: 0,
             decode_errs_5202: 0,
@@ -1384,6 +1427,7 @@ impl Hud {
             return;
         }
         self.redetect_profile();
+        self.refresh_car_rhd();
         match u16::from_be_bytes([frame[4], frame[5]]) {
             0x5201 => {
                 if self.aa_guiding {
@@ -1454,6 +1498,9 @@ impl Hud {
                     self.route.last_valid_primary = None;
                 }
                 self.route.maneuvers.insert(i, m);
+                if let Some(lht) = self.route.route_left_hand() {
+                    self.session_left_hand = Some(lht);
+                }
                 let (cur, list_base) = self.route.primary_and_list_base(self.route.state == Some(2));
                 if cur.is_some() {
                     self.route.last_valid_primary = cur;
@@ -1743,6 +1790,53 @@ impl Hud {
         }
     }
 
+    fn refresh_car_rhd(&mut self) {
+        if self.car_rhd_override.is_some() || self.car_rhd_paths.is_empty() {
+            return;
+        }
+        let interval = if self.car_rhd_cached.is_some() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(2)
+        };
+        if self.car_rhd_checked.is_some_and(|t| t.elapsed() < interval) {
+            return;
+        }
+        self.car_rhd_checked = Some(Instant::now());
+        let mut found = None;
+        for path in &self.car_rhd_paths {
+            if path.is_empty() {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(path) {
+                if let Some(b) = parse_rhd_flag(&raw) {
+                    found = Some(b);
+                    break;
+                }
+            }
+        }
+        if found != self.car_rhd_cached {
+            self.car_rhd_cached = found;
+            if let Some(b) = found {
+                log!("hud: car RHD fallback -> {}", if b { "LHT/RHD" } else { "RHT/LHD" });
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_car_rhd(&mut self, rhd: Option<bool>) {
+        self.car_rhd_override = rhd;
+    }
+
+    fn effective_left_hand(&self) -> bool {
+        self.route
+            .route_left_hand()
+            .or(self.session_left_hand)
+            .or(self.car_rhd_override)
+            .or(self.car_rhd_cached)
+            .unwrap_or(false)
+    }
+
     /// Parse one datagram from `aawireless.c` (`NavigationStatusEndpoint::routeMessage` + vtable hooks):
     ///   `S\t<status>`
     ///   `N6\t<hex>`  (`0x8006` `NavigationNotification`: steps, lanes, destinations)
@@ -1750,6 +1844,7 @@ impl Hud {
     ///   `T\t<turn_side>\t<event>\t<turn_angle>\t<turn_number>\t<road>` (legacy PDK < 1.6 fallback)
     ///   `D\t<dist_m>\t<time_s>\t<disp_e3>\t<unit>` (legacy PDK < 1.6 fallback)
     pub fn on_aa_nav_packet(&mut self, pkt: &str) {
+        self.refresh_car_rhd();
         if !self.aa_guiding {
             self.route.cp_stop = None;
         }
@@ -1937,6 +2032,9 @@ impl Hud {
         }
         if !self.route.maneuvers.is_empty() {
             self.aa_rich_nav = true;
+            if let Some(lht) = self.route.route_left_hand() {
+                self.session_left_hand = Some(lht);
+            }
         }
 
         // Lane guidance from steps[0].lanes -> Gen3 0x680 / 0x681 F1 lane arrows
@@ -2052,6 +2150,9 @@ impl Hud {
         }
         if !self.route.maneuvers.is_empty() {
             self.aa_rich_nav = true;
+            if let Some(lht) = self.route.route_left_hand() {
+                self.session_left_hand = Some(lht);
+            }
         }
 
         if let Some(road) = ev.current_road.filter(|s| !s.is_empty()) {
@@ -2249,6 +2350,9 @@ impl Hud {
             },
         );
         self.route.current = vec![0];
+        if let Some(lht) = self.route.route_left_hand() {
+            self.session_left_hand = Some(lht);
+        }
         if changed {
             self.route.near = self.route.dist_to_maneuver.is_some_and(|d| d <= NEAR_M);
             log!(
@@ -2506,6 +2610,7 @@ impl Hud {
     /// The CarPlay/Android Auto session or the phone went away.
     pub fn end(&mut self, why: &str) {
         self.route = Route::default();
+        self.session_left_hand = None;
         self.eta_updated_at = None;
         self.explicitly_canceled = false;
         self.arrived_at = None;
@@ -2547,7 +2652,7 @@ impl Hud {
             return Some(f);
         }
         let arrived = r.state == Some(2);
-        let route_lht = r.route_left_hand();
+        let route_lht = self.effective_left_hand();
         let (cur, list_base) = r.primary_and_list_base(arrived);
         let m = cur.and_then(|i| r.maneuvers.get(&i));
         let lk = if arrived {
@@ -6220,5 +6325,115 @@ mod tests {
         let f1e7 = f_2d.can.iter().find(|(id, _)| *id == 0x1E7).expect("0x1E7 must be emitted even without ETA");
         assert_eq!(f1e7.1[1], 0xFF);
         assert_eq!(f1e7.1[2], 0xFF);
+    }
+
+    #[test]
+    fn driving_side_session_latch_majority_and_rhd_fallback() {
+        // 1. Pure freeway route (all driving_side = None) on RHD car falls back to LHT (#50)
+        let mut h = Hud::new_with_profile("", Profile::Gen3, "test");
+        h.onboard_tbt_paths.clear();
+        h.car_rhd_paths.clear();
+        h.set_car_rhd(Some(true));
+
+        let g = RouteGuidanceUpdate {
+            display_component_id: None,
+            state: Some(1),
+            maneuver_state: None,
+            current_road_name: Some("M1".into()),
+            destination_name: Some("Sydney".into()),
+            eta: None,
+            time_remaining: Some(600),
+            distance_remaining: Some(10_000),
+            distance_remaining_display: None,
+            distance_remaining_units: None,
+            distance_to_maneuver: Some(300),
+            distance_to_maneuver_display: None,
+            distance_to_maneuver_units: None,
+            current_maneuver_list: Some(vec![0]),
+            maneuver_count: Some(1),
+            visible_in_app: None,
+            lane_guidance_index: None,
+            lane_guidance_count: None,
+            lane_guidance_shown: None,
+            source_name: Some("Maps".into()),
+            source_supports_route_guidance: None,
+            destination_time_zone_offset_minutes: None,
+        };
+        let ramp_off = RouteGuidanceManeuverUpdate {
+            display_component_id: None,
+            index: Some(0),
+            description: None,
+            maneuver_type: Some(8), // generic RampOff
+            after_maneuver_road_name: Some("Exit 4".into()),
+            distance_between: None,
+            distance_between_display: None,
+            distance_between_units: None,
+            driving_side: None, // omitted by Apple Maps on freeway!
+            junction_type: None,
+            junction_element_angles: Vec::new(),
+            exit_angle: None,
+            linked_lane_guidance: None,
+            exit_info: None,
+        };
+        h.on_frame(&g.encode());
+        h.on_frame(&ramp_off.encode());
+        let f = h.frames().expect("Gen3 freeway ramp-off frames");
+        let f4cc = f.can.iter().find(|(id, _)| *id == 0x4CC).unwrap().1;
+        // Gen3 off_ramp_left = mode 0x0D, arrow 0x2A when near (300 m), code 0x47 when far
+        assert_eq!(f4cc[0], 0x0D, "RHD fallback near mode must be 0x0D");
+        assert_eq!(f4cc[3], 0x2A, "RHD fallback near arrow must be 0x2A (left exit)");
+        let mut g_far = g.clone();
+        g_far.distance_to_maneuver = Some(2000);
+        h.on_frame(&g_far.encode());
+        let f_far = h.frames().expect("Gen3 far freeway ramp-off frames");
+        let f4cc_far = f_far.can.iter().find(|(id, _)| *id == 0x4CC).unwrap().1;
+        assert_eq!(f4cc_far[0], 0x47, "RHD fallback must emit far off_ramp_left (0x47) on pure freeway route");
+
+        // 2. File-backed RHD fallback (/run/iap2bt/cpaac.rhd)
+        let tmp_rhd = std::env::temp_dir().join(format!("hud_rhd_test_{}", std::process::id()));
+        std::fs::write(&tmp_rhd, "1\n").unwrap();
+        let mut hf = Hud::new_with_profile("", Profile::Classic2D, "test");
+        hf.onboard_tbt_paths.clear();
+        hf.car_rhd_paths = vec![tmp_rhd.to_string_lossy().into_owned()];
+        hf.on_frame(&g_far.encode());
+        hf.on_frame(&ramp_off.encode());
+        let f2 = hf.frames().expect("2D freeway ramp-off frames");
+        let f115 = f2.can.iter().find(|(id, _)| *id == 0x115).unwrap().1;
+        let _ = std::fs::remove_file(&tmp_rhd);
+        assert_eq!(f115[0], 0xAE, "Classic2D file-backed RHD fallback must emit far off_ramp_left (0xAE)");
+
+        // 3. Session latch across AA TurnEvent maneuvers.clear() (roundabout LHT -> OFF_RAMP UNSPECIFIED)
+        let mut haa = Hud::new_with_profile("", Profile::Gen3, "test");
+        haa.onboard_tbt_paths.clear();
+        haa.car_rhd_paths.clear();
+        haa.on_aa_nav_packet("S\t1\nD\t300\t120\t300\t1\nT\t1\t12\t180\t2\tRoundabout\n");
+        assert_eq!(haa.session_left_hand, Some(true), "AA LHT roundabout must latch session_left_hand");
+        // Subsequent OFF_RAMP with turn_side=0 (UNSPECIFIED) clears maneuvers; session latch preserves LHT
+        haa.on_aa_nav_packet("D\t2000\t120\t2000\t1\nT\t0\t8\t0\t0\tM1 Exit\n");
+        let faa = haa.frames().expect("AA OFF_RAMP frames");
+        let faa4cc = faa.can.iter().find(|(id, _)| *id == 0x4CC).unwrap().1;
+        assert_eq!(faa4cc[0], 0x47, "session latch must keep far off_ramp_left (0x47) after AA maneuvers.clear()");
+        // Session end clears the latch
+        haa.end("test");
+        assert_eq!(haa.session_left_hand, None);
+
+        // 4. Majority vote: 2 LHT steps + 1 opposite-side RHT U-turn must not poison route_left_hand()
+        let mut r = Route::default();
+        for (idx, side) in [(0u16, Some(1u8)), (1, Some(1)), (2, Some(0))] {
+            let mut m = ramp_off.clone();
+            m.index = Some(idx);
+            m.driving_side = side;
+            r.maneuvers.insert(idx, m);
+        }
+        assert_eq!(r.route_left_hand(), Some(true), "majority LHT (2 vs 1) must remain Some(true)");
+
+        // 5. OnRamp (9) respects left_hand when exit_angle is None, keeps straight when Some(0)
+        let mut on_ramp = ramp_off.clone();
+        on_ramp.maneuver_type = Some(9);
+        on_ramp.exit_angle = None;
+        assert_eq!(look_for_profile_with_side(&on_ramp, Profile::Gen3, true).code, 0x47);
+        assert_eq!(look_for_profile_with_side(&on_ramp, Profile::Gen3, false).code, 0x42);
+        on_ramp.exit_angle = Some(0);
+        assert_eq!(look_for_profile_with_side(&on_ramp, Profile::Gen3, true).code, 0x41);
     }
 }

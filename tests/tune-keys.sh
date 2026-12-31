@@ -192,51 +192,51 @@ int main(void)
 	CHECK(send_fp(0x13B, 1) == 1 && g_inv_calls == 1 && g_inv_keys[0] == 0x13B && g_inv_stats[0] == 1,
 	      "off (missing): 0x13B passes through");
 
-	/* 2. up_next via primary path (ioniqapp/tunekey_mode): +1 -> 0x138, -1 and 0xFF -> 0x137 */
+	/* 2. up_next via primary path (ioniqapp/tunekey_mode): -1 and 0xFF (physical UP) -> 0x138, +1 (DOWN) -> 0x137 */
 	write_mode(TUNEKEY_MODE_A, "up_next\n");
 	g_now_ms += 2000.0;
 	reset_counts();
-	CHECK(send_fp(0x13A, 1) == 1 && g_inv_calls == 2 &&
+	CHECK(send_fp(0x13A, -1) == 1 && g_inv_calls == 2 &&
 	      g_inv_keys[0] == 0x138 && g_inv_stats[0] == 1 &&
 	      g_inv_keys[1] == 0x138 && g_inv_stats[1] == 2 &&
 	      g_cp_calls == 2 && g_cp_bytes[0] == 0x02 && g_cp_bytes[1] == 0x00,
-	      "up_next: 0x13A +1 -> 0x138 press+rel (CarPlay Scan Next 0x02/0x00)");
+	      "up_next: 0x13A -1 (UP) -> 0x138 press+rel (CarPlay Scan Next 0x02/0x00)");
 
 	reset_counts();
-	CHECK(send_fp(0x13A, -1) == 1 && g_inv_calls == 2 &&
+	CHECK(send_fp(0x13A, 1) == 1 && g_inv_calls == 2 &&
 	      g_inv_keys[0] == 0x137 && g_inv_stats[0] == 1 &&
 	      g_inv_keys[1] == 0x137 && g_inv_stats[1] == 2 &&
 	      g_cp_calls == 2 && g_cp_bytes[0] == 0x04 && g_cp_bytes[1] == 0x00,
-	      "up_next: 0x13A -1 -> 0x137 press+rel (CarPlay Scan Prev 0x04/0x00)");
+	      "up_next: 0x13A +1 (DOWN) -> 0x137 press+rel (CarPlay Scan Prev 0x04/0x00)");
 
 	reset_counts();
 	CHECK(send_fp(0x13A, 0xFF) == 1 && g_inv_calls == 2 &&
-	      g_inv_keys[0] == 0x137 && g_inv_stats[0] == 1 &&
-	      g_inv_keys[1] == 0x137 && g_inv_stats[1] == 2,
-	      "up_next: 0x13A 0xFF (unsigned-widened -1) -> 0x137 press+rel");
+	      g_inv_keys[0] == 0x138 && g_inv_stats[0] == 1 &&
+	      g_inv_keys[1] == 0x138 && g_inv_stats[1] == 2,
+	      "up_next: 0x13A 0xFF (unsigned-widened -1 UP) -> 0x138 press+rel");
 
 	reset_counts();
 	CHECK(send_fp(0x13A, 0) == 1 && g_inv_calls == 0,
 	      "up_next: 0x13A status=0 suppressed cleanly");
 
-	/* 3. up_prev via fallback path (om/iap2/tunekey_mode): +1 -> 0x137, -1 -> 0x138 */
+	/* 3. up_prev via fallback path (om/iap2/tunekey_mode): -1 (UP) -> 0x137, +1 (DOWN) -> 0x138 */
 	write_mode(TUNEKEY_MODE_A, NULL);
 	write_mode(TUNEKEY_MODE_B, "up_prev\n");
 	g_now_ms += 2000.0;
 	g_active_target = TARGET_AA;
 	reset_counts();
-	CHECK(send_fp(0x13A, 1) == 1 && g_inv_calls == 2 &&
+	CHECK(send_fp(0x13A, -1) == 1 && g_inv_calls == 2 &&
 	      g_inv_keys[0] == 0x137 && g_inv_keys[1] == 0x137 &&
 	      g_aa_calls == 2 && g_aa_keys[0] == 0x58 && g_aa_acts[0] == 0 &&
 	      g_aa_keys[1] == 0x58 && g_aa_acts[1] == 1,
-	      "up_prev (fallback file): 0x13A +1 -> 0x137 (AA KEYCODE_MEDIA_PREVIOUS 0x58)");
+	      "up_prev (fallback file): 0x13A -1 (UP) -> 0x137 (AA KEYCODE_MEDIA_PREVIOUS 0x58)");
 
 	reset_counts();
-	CHECK(send_fp(0x13A, -1) == 1 && g_inv_calls == 2 &&
+	CHECK(send_fp(0x13A, 1) == 1 && g_inv_calls == 2 &&
 	      g_inv_keys[0] == 0x138 && g_inv_keys[1] == 0x138 &&
 	      g_aa_calls == 2 && g_aa_keys[0] == 0x57 && g_aa_acts[0] == 0 &&
 	      g_aa_keys[1] == 0x57 && g_aa_acts[1] == 1,
-	      "up_prev: 0x13A -1 -> 0x138 (AA KEYCODE_MEDIA_NEXT 0x57)");
+	      "up_prev: 0x13A +1 (DOWN) -> 0x138 (AA KEYCODE_MEDIA_NEXT 0x57)");
 
 	/* 4. 0x13B Press/Hold/Release -> CarPlay Play/Pause (0x08 -> 0x00) */
 	g_active_target = TARGET_CARPLAY;

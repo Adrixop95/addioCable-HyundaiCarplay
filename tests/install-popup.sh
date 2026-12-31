@@ -205,5 +205,15 @@ case "$got_std" in *"Collecting Logs"*"Logs Ready"*) ;; *) fail "standalone coll
 stick 0; rm "$tmp/usb/deploy"; cp scripts/collect_logs.sh "$tmp/usb/scripts/collect_logs.sh"; : > "$tmp/usb/collect"
 : > "$tmp/popups"; run IONIQAIO_FROM_IQ=1; got_aio=$(seen)
 case "$got_aio" in *"Collecting Logs"*) fail "AIO collect fired duplicate start popup: $got_aio" ;; *"Logs Ready"*) ;; *) fail "AIO collect missing done popup: $got_aio" ;; esac
+grep -q -- '-- Disk usage (/rw_data) --' "$tmp/usb/addioCable-bugreport.txt" || fail "addioCable-bugreport.txt missing disk usage section (#205)"
+
+# 6. AIO duplicate-collection deduplication via IONIQAPP_COMBINED_STAMP (<300s)
+stick 0; rm "$tmp/usb/deploy"; cp scripts/collect_logs.sh "$tmp/usb/scripts/collect_logs.sh"; : > "$tmp/usb/collect"
+date +%s > "$tmp/comb.ts"
+: > "$tmp/popups"; run IONIQAIO_FROM_IQ=1 IONIQAPP_COMBINED_STAMP="$tmp/comb.ts"; got_dedup=$(seen)
+[ ! -e "$tmp/comb.ts" ] || fail "combined stamp was not consumed"
+[ ! -e "$tmp/usb/addioCable-bugreport.txt" ] || fail "duplicate addioCable-bugreport.txt should have been skipped"
+grep -q 'skipped duplicate addioCable collect_logs.sh' "$tmp/usb/CONTROL.log" || fail "CONTROL.log missing duplicate skip note"
+case "$got_dedup" in *"Logs Ready"*) ;; *) fail "deduped AIO collect missing final done popup: $got_dedup" ;; esac
 
 echo "install-popup: ok"

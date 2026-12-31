@@ -10,12 +10,266 @@
 #   - <usb_root>/collected/ & diag/        (redacted copies for backward compatibility)
 #   - <usb_root>/LOGS-READY.txt            (written last after sync)
 
-# ---- Secret discovery (RAM only; never printed or saved) -----------------------------------
+# ---- Path overrides -------------------------------------------------------------------------
 RW_OM="${COLLECT_RW_OM:-/rw_data/om}"
 RUN_DIR="${COLLECT_RUN_DIR:-/run/iap2bt}"
 LOG_DATA="${COLLECT_LOG_DATA:-/log_data}"
 ETC_DIR="${COLLECT_ETC_DIR:-/etc}"
 APP_DIR="${COLLECT_APP_DIR:-/app}"
+
+usb_is_ignored() {
+	[ -n "${1:-}" ] || return 1
+	[ -e "$1/.ioniqapp-ignore" ] || [ -e "$1/ioniqapp-ignore" ] || \
+	[ -e "$1/.ioniqapp-ignore.txt" ] || [ -e "$1/ioniqapp-ignore.txt" ]
+}
+
+popup_bus() {	# fails when there is no bus to show a pop-up on
+	[ "${COLLECT_NO_POPUP:-0}" = "1" ] && return 1
+	command -v dbus-send >/dev/null 2>&1 || return 1
+	[ -f /tmp/session_appmgr.env ] && . /tmp/session_appmgr.env 2>/dev/null || true
+	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/session_appmgr 2>/dev/null)
+	if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+		for _sp in $(pidof NotificationManager ApplicationManager AppHomeScreen 2>/dev/null); do
+			[ -r "/proc/$_sp/environ" ] || continue
+			DBUS_SESSION_BUS_ADDRESS=$(tr '\0' '\n' < "/proc/$_sp/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' | head -n 1)
+			[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && break
+		done
+	fi
+	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 1
+	export DBUS_SESSION_BUS_ADDRESS
+}
+
+popup_lang() {	# -> _lang
+	_lang="en"
+	if [ -f "$RW_OM/iap2/lang.conf" ]; then
+		_l=$(sed -n 's/^[[:space:]]*\(LANG=\)*\([a-zA-Z]*\).*/\2/p' "$RW_OM/iap2/lang.conf" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
+		[ -n "$_l" ] && _lang="$_l"
+	elif [ -f /rw_data/ioniqapp/settings.conf ]; then
+		_l=$(sed -n 's/^LANG=\([a-zA-Z]*\).*/\1/p' /rw_data/ioniqapp/settings.conf 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
+		[ -n "$_l" ] && _lang="$_l"
+	fi
+}
+
+popup_send() {	# <title> <body> <ms>
+	_T=$1; _B=$2; _MS=$3
+	_le() { echo "$(($1 & 255)),$(($1 >> 8 & 255)),$(($1 >> 16 & 255)),$(($1 >> 24 & 255))"; }
+	_bytes() { printf %s "$1" | od -An -v -tu1 | tr -s ' \n' ',' | sed 's/^,//; s/,$//'; }
+
+	_p="$(_le 1),$(_le 1),$(_le 0),$(_le 2001),$(_le "$_MS"),$(_le "$(printf %s "$_T" | wc -c)"),$(_le "$(printf %s "$_B" | wc -c)"),$(_le 1),$(_le 0),$(_le 0)"
+	_tb=$(_bytes "$_T"); _bb=$(_bytes "$_B")
+	[ -n "$_tb" ] && _p="$_p,$_tb"
+	[ -n "$_bb" ] && _p="$_p,$_bb"
+
+	dbus-send --session --print-reply --reply-timeout=2000 \
+		--dest=com.lge.hkmc.avn.appfunc.NotificationManager \
+		/com/lge/hkmc/avn/appfunc/notification \
+		com.lge.hkmc.avn.appfunc.appInterface.NotifySystemPopupRequest \
+		int32:250 "array:byte:$_p" >/dev/null 2>&1 || true
+}
+
+show_popup() {
+	popup_bus || return 0
+	popup_lang
+	if [ -s "$USB/ioniqApp-bugreport.txt" ]; then
+		case "$_lang" in
+			de*)
+				_T="addioCable + IONIQ Tools - Logs bereit"
+				_B="Beide Diagnoseberichte auf USB gespeichert (Passwoerter & private Daten entfernt). USB-Stick kann abgezogen werden."
+				;;
+			fr*)
+				_T="addioCable + IONIQ Tools - Logs prêts"
+				_B="Les deux rapports ont été enregistrés sur USB (mots de passe et données privées supprimés). Vous pouvez retirer la clé USB."
+				;;
+			it*)
+				_T="addioCable + IONIQ Tools - Log pronti"
+				_B="Entrambi i report diagnostici salvati su USB (password e dati privati rimossi). Puoi rimuovere la chiavetta USB."
+				;;
+			sv*)
+				_T="addioCable + IONIQ Tools - Loggar klara"
+				_B="Båda diagnosrapporterna sparade på USB (lösenord och privat info borttagna). Du kan ta ut USB-minnet."
+				;;
+			tr*)
+				_T="addioCable + IONIQ Tools - Günlükler Hazır"
+				_B="Her iki tanılama raporu da USB'ye kaydedildi (parolalar ve kişisel veriler gizlendi). USB belleği çıkarabilirsiniz."
+				;;
+			pl*)
+				_T="addioCable + IONIQ Tools - logi gotowe"
+				_B="Oba raporty zapisano na USB (bez haseł i danych prywatnych). Możesz wyjąć pendrive."
+				;;
+			sk*)
+				_T="addioCable + IONIQ Tools - Logy pripravené"
+				_B="Oba diagnostické reporty uložené na USB (bez hesiel a súkromných údajov). USB kľúč môžete vytiahnuť."
+				;;
+			es*)
+				_T="addioCable + IONIQ Tools - Registros listos"
+				_B="Ambos informes de diagnóstico guardados en USB (sin contraseñas ni datos privados). Ya puedes retirar la memoria USB."
+				;;
+			*)
+				_T="addioCable + IONIQ Tools - Logs Ready"
+				_B="Both diagnostic reports saved to USB (passwords & private info removed). Safe to unplug USB stick."
+				;;
+		esac
+	else
+		case "$_lang" in
+			de*)
+				_T="addioCable - Logs bereit"
+				_B="Diagnosebericht auf USB gespeichert (Passwoerter & private Daten entfernt). Sie koennen den USB-Stick jetzt abziehen."
+				;;
+			fr*)
+				_T="addioCable - Logs prêts"
+				_B="Rapport de diagnostic enregistré sur USB (mots de passe et données privées supprimés). Vous pouvez retirer la clé USB."
+				;;
+			it*)
+				_T="addioCable - Log pronti"
+				_B="Report diagnostico salvato su USB (password e dati privati rimossi). Puoi rimuovere la chiavetta USB."
+				;;
+			sv*)
+				_T="addioCable - Loggar klara"
+				_B="Diagnosrapport sparad på USB (lösenord och privat info borttagna). Du kan ta ut USB-minnet nu."
+				;;
+			tr*)
+				_T="addioCable - Günlükler Hazır"
+				_B="Tanılama raporu USB'ye kaydedildi (parolalar ve kişisel veriler gizlendi). USB belleği şimdi çıkarabilirsiniz."
+				;;
+			pl*)
+				_T="addioCable - logi gotowe"
+				_B="Raport zapisano na USB (bez haseł i danych prywatnych). Możesz wyjąć pendrive."
+				;;
+			sk*)
+				_T="addioCable - Logy pripravené"
+				_B="Diagnostický report uložený na USB (bez hesiel a súkromných údajov). USB kľúč môžete vytiahnuť."
+				;;
+			es*)
+				_T="addioCable - Registros listos"
+				_B="Informe de diagnóstico guardado en USB (sin contraseñas ni datos privados). Ya puedes retirar la memoria USB."
+				;;
+			*)
+				_T="addioCable - Logs Ready"
+				_B="Diagnostic report saved to USB (passwords & private info removed). You can unplug the USB stick now."
+				;;
+		esac
+	fi
+	popup_send "$_T" "$_B" 10000
+}
+
+# What the USB install is doing: the checks and copying take minutes, with nothing else on the screen.
+install_popup() {
+	popup_bus || return 0
+	popup_lang
+	_v=addioCable${INSTALL_VER:+ $INSTALL_VER}
+	case "$_lang:$INSTALL_STAGE" in
+		de*:start) _T="$_v wird installiert"; _B="Bitte nichts berühren, den USB-Stick nicht abziehen und das Auto nicht ausschalten. Es dauert 2-4 Minuten, danach startet der Bildschirm von selbst neu." ;;
+		de*:done) _T="$_v installiert"; _B="Der Bildschirm startet jetzt von selbst neu. Danach kann der USB-Stick abgezogen werden." ;;
+		de*:*) _T="$_v wurde nicht installiert"; _B="Die Installation wurde abgebrochen. Der Grund steht in INSTALL.log und CONTROL.log auf dem USB-Stick." ;;
+		fr*:start) _T="Installation de $_v"; _B="Ne touchez à rien, ne retirez pas la clé USB et ne coupez pas la voiture. Cela prend 2 à 4 minutes, puis l'écran redémarre tout seul." ;;
+		fr*:done) _T="$_v installé"; _B="L'écran redémarre maintenant tout seul. Vous pourrez ensuite retirer la clé USB." ;;
+		fr*:*) _T="$_v n'a pas été installé"; _B="L'installation s'est arrêtée. La raison est dans INSTALL.log et CONTROL.log sur la clé USB." ;;
+		it*:start) _T="Installazione di $_v"; _B="Non toccare nulla, non rimuovere la chiavetta USB e non spegnere l'auto. Ci vogliono 2-4 minuti, poi lo schermo si riavvia da solo." ;;
+		it*:done) _T="$_v installato"; _B="Lo schermo ora si riavvia da solo. Dopo puoi rimuovere la chiavetta USB." ;;
+		it*:*) _T="$_v non è stato installato"; _B="L'installazione si è interrotta. Il motivo è in INSTALL.log e CONTROL.log sulla chiavetta USB." ;;
+		sv*:start) _T="Installerar $_v"; _B="Rör ingenting, ta inte ut USB-minnet och stäng inte av bilen. Det tar 2-4 minuter, sedan startar skärmen om av sig själv." ;;
+		sv*:done) _T="$_v installerat"; _B="Skärmen startar nu om av sig själv. Därefter kan du ta ut USB-minnet." ;;
+		sv*:*) _T="$_v installerades inte"; _B="Installationen avbröts. Orsaken finns i INSTALL.log och CONTROL.log på USB-minnet." ;;
+		tr*:start) _T="$_v yükleniyor"; _B="Lütfen hiçbir şeye dokunmayın, USB belleği çıkarmayın ve aracı kapatmayın. 2-4 dakika sürer, sonra ekran kendiliğinden yeniden başlar." ;;
+		tr*:done) _T="$_v yüklendi"; _B="Ekran şimdi kendiliğinden yeniden başlıyor. Sonra USB belleği çıkarabilirsiniz." ;;
+		tr*:*) _T="$_v yüklenmedi"; _B="Yükleme durdu. Nedeni USB bellekteki INSTALL.log ve CONTROL.log dosyalarında yazıyor." ;;
+		pl*:start) _T="Trwa instalacja $_v"; _B="Niczego nie dotykaj, nie wyjmuj pendrive'a i nie wyłączaj auta. Potrwa to 2-4 minuty, potem ekran sam uruchomi się ponownie." ;;
+		pl*:done) _T="Zainstalowano $_v"; _B="Ekran zaraz sam uruchomi się ponownie. Potem możesz wyjąć pendrive." ;;
+		pl*:*) _T="Nie zainstalowano $_v"; _B="Instalacja została przerwana. Powód jest w plikach INSTALL.log i CONTROL.log na pendrivie." ;;
+		sk*:start) _T="Inštaluje sa $_v"; _B="Ničoho sa nedotýkajte, nevyťahujte USB kľúč a nevypínajte auto. Potrvá to 2-4 minúty, potom sa obrazovka sama reštartuje." ;;
+		sk*:done) _T="$_v nainštalované"; _B="Obrazovka sa teraz sama reštartuje. Potom môžete USB kľúč vytiahnuť." ;;
+		sk*:*) _T="$_v sa nenainštalovalo"; _B="Inštalácia sa zastavila. Dôvod je v súboroch INSTALL.log a CONTROL.log na USB kľúči." ;;
+		es*:start) _T="Instalando $_v"; _B="No toque nada, no retire la memoria USB ni apague el coche. Tarda de 2 a 4 minutos y después la pantalla se reinicia sola." ;;
+		es*:done) _T="$_v instalado"; _B="La pantalla se reinicia ahora sola. Después puede retirar la memoria USB." ;;
+		es*:*) _T="$_v no se ha instalado"; _B="La instalación se ha detenido. El motivo está en INSTALL.log y CONTROL.log en la memoria USB." ;;
+		*:start) _T="Installing $_v"; _B="Please do not touch anything, unplug the USB stick or switch the car off. It takes 2-4 minutes, then the screen restarts by itself." ;;
+		*:done) _T="$_v installed"; _B="The screen now restarts by itself. You can unplug the USB stick after that." ;;
+		*) _T="$_v was not installed"; _B="The installation stopped. The reason is in INSTALL.log and CONTROL.log on the USB stick." ;;
+	esac
+	case "$INSTALL_STAGE" in start) popup_send "$_T" "$_B" 60000 ;; *) popup_send "$_T" "$_B" 10000 ;; esac
+}
+
+show_start_popup() {
+	popup_bus || return 0
+	popup_lang
+	case "$_lang" in
+		da*)
+			_T="addioCable - Indsamler logfiler"
+			_B="Indsamler diagnoselogfiler til USB (ca. 20 til 45 sekunder). Lad USB-nøglen sidde i, indtil en pop-up bekræfter, at den kan tages ud."
+			;;
+		de*)
+			_T="addioCable - Logs werden gesammelt"
+			_B="Diagnose-Logs werden auf USB gespeichert (ca. 20 bis 45 Sekunden). Bitte den USB-Stick eingesteckt lassen, bis ein Hinweis das Abziehen erlaubt."
+			;;
+		fr*)
+			_T="addioCable - Collecte des logs"
+			_B="Collecte des logs de diagnostic sur USB (environ 20 à 45 secondes). Laissez la clé USB branchée jusqu'au message confirmant que vous pouvez la retirer."
+			;;
+		it*)
+			_T="addioCable - Raccolta log"
+			_B="Raccolta dei log diagnostici su USB (circa 20-45 secondi). Lascia inserita la chiavetta USB finché un avviso conferma che puoi rimuoverla."
+			;;
+		sv*)
+			_T="addioCable - Samlar loggar"
+			_B="Samlar diagnosloggar till USB (cirka 20 till 45 sekunder). Låt USB-minnet sitta kvar tills en popup bekräftar att det kan tas ut."
+			;;
+		tr*)
+			_T="addioCable - Günlükler Toplanıyor"
+			_B="Tanılama günlükleri USB belleğe kaydediliyor (yaklaşık 20 ile 45 saniye). Güvenle çıkarabileceğinizi bildiren uyarı çıkana kadar USB belleği takılı bırakın."
+			;;
+		pl*)
+			_T="addioCable - Zbieranie logów"
+			_B="Zbieranie logów diagnostycznych na USB (ok. 20 do 45 sekund). Nie wyjmuj pendrive'a, dopóki komunikat nie potwierdzi zakończenia."
+			;;
+		sk*)
+			_T="addioCable - Zbieranie logov"
+			_B="Zbieranie diagnostických logov na USB (približne 20 až 45 sekúnd). Nechajte USB kľúč zapojený, kým okno nepotvrdí, že ho možno vytiahnuť."
+			;;
+		es*)
+			_T="addioCable - Recopilando registros"
+			_B="Recopilando registros de diagnóstico en USB (unos 20 a 45 segundos). Deja la memoria USB conectada hasta que un aviso confirme que puedes retirarla."
+			;;
+		*)
+			_T="addioCable - Collecting Logs"
+			_B="Collecting diagnostic logs to USB (about 20 to 45 seconds). Please leave the USB stick plugged in until a pop-up confirms it is safe to unplug."
+			;;
+	esac
+	popup_send "$_T" "$_B" 9000
+}
+
+# Fast-path popup dispatch BEFORE secret discovery or renice so pop-ups fire in <1s (ioniqApp#201).
+case "${1:-}" in
+	--install-popup)
+		INSTALL_STAGE=${2:-}; INSTALL_VER=${3:-}
+		[ $# -ge 3 ] && shift 3
+		USB=${1:-}
+		if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+			echo "usage: $0 [--popup-only|--collect-start-popup] <usb_root>" >&2
+			exit 1
+		fi
+		install_popup
+		exit 0
+		;;
+	--popup-only|--collect-start-popup)
+		_pop_mode=$1
+		USB=${2:-}
+		if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+			echo "usage: $0 [--popup-only|--collect-start-popup] <usb_root>" >&2
+			exit 1
+		fi
+		if usb_is_ignored "$USB"; then
+			exit 0
+		fi
+		if [ "$_pop_mode" = "--popup-only" ]; then
+			show_popup
+		else
+			show_start_popup
+		fi
+		exit 0
+		;;
+esac
+
+# ---- Secret discovery (RAM only; never printed or saved) -----------------------------------
 
 ADDIO_SECRETS=""
 add_secret() {
@@ -843,34 +1097,13 @@ if [ "${1:-}" = "--overview" ]; then
 	exit 0
 fi
 # Collecting keeps both cores busy for minutes, often while CarPlay is running: let audio and video go first.
-case "${1:-}" in --install-popup|--collect-start-popup|--popup-only) ;; *) renice -n 15 -p $$ > /dev/null 2>&1 || true ;; esac
-
-POPUP_ONLY=0
-START_POPUP_ONLY=0
-INSTALL_STAGE=""
-if [ "${1:-}" = "--install-popup" ]; then	# start|done|failed <version> <usb_root>
-	INSTALL_STAGE=${2:-}; INSTALL_VER=${3:-}
-	[ $# -ge 3 ] && shift 3
-fi
-if [ "${1:-}" = "--popup-only" ]; then
-	POPUP_ONLY=1
-	shift
-elif [ "${1:-}" = "--collect-start-popup" ]; then
-	START_POPUP_ONLY=1
-	shift
-fi
+renice -n 15 -p $$ > /dev/null 2>&1 || true
 
 USB=${1:-}
 if [ -z "$USB" ] || [ ! -d "$USB" ]; then
 	echo "usage: $0 [--popup-only|--collect-start-popup] <usb_root>" >&2
 	exit 1
 fi
-
-usb_is_ignored() {
-	[ -n "${1:-}" ] || return 1
-	[ -e "$1/.ioniqapp-ignore" ] || [ -e "$1/ioniqapp-ignore" ] || \
-	[ -e "$1/.ioniqapp-ignore.txt" ] || [ -e "$1/ioniqapp-ignore.txt" ]
-}
 
 # Per-file + directory fsync helper: Gen5W_L mounts exFAT sticks via Tuxera texfat.ko, where
 # super_operations::sync_fs (invoked by bare `sync`) neither commits per-file ValidDataLength
@@ -905,232 +1138,6 @@ usb_fsync() {
 	sync 2>/dev/null || true
 }
 
-popup_bus() {	# fails when there is no bus to show a pop-up on
-	[ "${COLLECT_NO_POPUP:-0}" = "1" ] && return 1
-	command -v dbus-send >/dev/null 2>&1 || return 1
-	[ -f /tmp/session_appmgr.env ] && . /tmp/session_appmgr.env 2>/dev/null || true
-	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/session_appmgr 2>/dev/null)
-	if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-		for _sp in $(pidof NotificationManager ApplicationManager AppHomeScreen 2>/dev/null); do
-			[ -r "/proc/$_sp/environ" ] || continue
-			DBUS_SESSION_BUS_ADDRESS=$(tr '\0' '\n' < "/proc/$_sp/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' | head -n 1)
-			[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && break
-		done
-	fi
-	[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 1
-	export DBUS_SESSION_BUS_ADDRESS
-}
-
-popup_lang() {	# -> _lang
-	_lang="en"
-	if [ -f "$RW_OM/iap2/lang.conf" ]; then
-		_l=$(sed -n 's/^[[:space:]]*\(LANG=\)*\([a-zA-Z]*\).*/\2/p' "$RW_OM/iap2/lang.conf" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
-		[ -n "$_l" ] && _lang="$_l"
-	elif [ -f /rw_data/ioniqapp/settings.conf ]; then
-		_l=$(sed -n 's/^LANG=\([a-zA-Z]*\).*/\1/p' /rw_data/ioniqapp/settings.conf 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
-		[ -n "$_l" ] && _lang="$_l"
-	fi
-}
-
-popup_send() {	# <title> <body> <ms>
-	_T=$1; _B=$2; _MS=$3
-	_le() { echo "$(($1 & 255)),$(($1 >> 8 & 255)),$(($1 >> 16 & 255)),$(($1 >> 24 & 255))"; }
-	_bytes() { printf %s "$1" | od -An -v -tu1 | tr -s ' \n' ',' | sed 's/^,//; s/,$//'; }
-
-	_p="$(_le 1),$(_le 1),$(_le 0),$(_le 2001),$(_le "$_MS"),$(_le "$(printf %s "$_T" | wc -c)"),$(_le "$(printf %s "$_B" | wc -c)"),$(_le 1),$(_le 0),$(_le 0)"
-	_tb=$(_bytes "$_T"); _bb=$(_bytes "$_B")
-	[ -n "$_tb" ] && _p="$_p,$_tb"
-	[ -n "$_bb" ] && _p="$_p,$_bb"
-
-	dbus-send --session --print-reply --reply-timeout=2000 \
-		--dest=com.lge.hkmc.avn.appfunc.NotificationManager \
-		/com/lge/hkmc/avn/appfunc/notification \
-		com.lge.hkmc.avn.appfunc.appInterface.NotifySystemPopupRequest \
-		int32:250 "array:byte:$_p" >/dev/null 2>&1 || true
-}
-
-show_popup() {
-	popup_bus || return 0
-	popup_lang
-	if [ -s "$USB/ioniqApp-bugreport.txt" ]; then
-		case "$_lang" in
-			de*)
-				_T="addioCable + IONIQ Tools - Logs bereit"
-				_B="Beide Diagnoseberichte auf USB gespeichert (Passwoerter & private Daten entfernt). USB-Stick kann abgezogen werden."
-				;;
-			fr*)
-				_T="addioCable + IONIQ Tools - Logs prêts"
-				_B="Les deux rapports ont été enregistrés sur USB (mots de passe et données privées supprimés). Vous pouvez retirer la clé USB."
-				;;
-			it*)
-				_T="addioCable + IONIQ Tools - Log pronti"
-				_B="Entrambi i report diagnostici salvati su USB (password e dati privati rimossi). Puoi rimuovere la chiavetta USB."
-				;;
-			sv*)
-				_T="addioCable + IONIQ Tools - Loggar klara"
-				_B="Båda diagnosrapporterna sparade på USB (lösenord och privat info borttagna). Du kan ta ut USB-minnet."
-				;;
-			tr*)
-				_T="addioCable + IONIQ Tools - Günlükler Hazır"
-				_B="Her iki tanılama raporu da USB'ye kaydedildi (parolalar ve kişisel veriler gizlendi). USB belleği çıkarabilirsiniz."
-				;;
-			pl*)
-				_T="addioCable + IONIQ Tools - logi gotowe"
-				_B="Oba raporty zapisano na USB (bez haseł i danych prywatnych). Możesz wyjąć pendrive."
-				;;
-			sk*)
-				_T="addioCable + IONIQ Tools - Logy pripravené"
-				_B="Oba diagnostické reporty uložené na USB (bez hesiel a súkromných údajov). USB kľúč môžete vytiahnuť."
-				;;
-			es*)
-				_T="addioCable + IONIQ Tools - Registros listos"
-				_B="Ambos informes de diagnóstico guardados en USB (sin contraseñas ni datos privados). Ya puedes retirar la memoria USB."
-				;;
-			*)
-				_T="addioCable + IONIQ Tools - Logs Ready"
-				_B="Both diagnostic reports saved to USB (passwords & private info removed). Safe to unplug USB stick."
-				;;
-		esac
-	else
-		case "$_lang" in
-			de*)
-				_T="addioCable - Logs bereit"
-				_B="Diagnosebericht auf USB gespeichert (Passwoerter & private Daten entfernt). Sie koennen den USB-Stick jetzt abziehen."
-				;;
-			fr*)
-				_T="addioCable - Logs prêts"
-				_B="Rapport de diagnostic enregistré sur USB (mots de passe et données privées supprimés). Vous pouvez retirer la clé USB."
-				;;
-			it*)
-				_T="addioCable - Log pronti"
-				_B="Report diagnostico salvato su USB (password e dati privati rimossi). Puoi rimuovere la chiavetta USB."
-				;;
-			sv*)
-				_T="addioCable - Loggar klara"
-				_B="Diagnosrapport sparad på USB (lösenord och privat info borttagna). Du kan ta ut USB-minnet nu."
-				;;
-			tr*)
-				_T="addioCable - Günlükler Hazır"
-				_B="Tanılama raporu USB'ye kaydedildi (parolalar ve kişisel veriler gizlendi). USB belleği şimdi çıkarabilirsiniz."
-				;;
-			pl*)
-				_T="addioCable - logi gotowe"
-				_B="Raport zapisano na USB (bez haseł i danych prywatnych). Możesz wyjąć pendrive."
-				;;
-			sk*)
-				_T="addioCable - Logy pripravené"
-				_B="Diagnostický report uložený na USB (bez hesiel a súkromných údajov). USB kľúč môžete vytiahnuť."
-				;;
-			es*)
-				_T="addioCable - Registros listos"
-				_B="Informe de diagnóstico guardado en USB (sin contraseñas ni datos privados). Ya puedes retirar la memoria USB."
-				;;
-			*)
-				_T="addioCable - Logs Ready"
-				_B="Diagnostic report saved to USB (passwords & private info removed). You can unplug the USB stick now."
-				;;
-		esac
-	fi
-	popup_send "$_T" "$_B" 10000
-}
-
-# What the USB install is doing: the checks and copying take minutes, with nothing else on the screen.
-install_popup() {
-	popup_bus || return 0
-	popup_lang
-	_v=addioCable${INSTALL_VER:+ $INSTALL_VER}
-	case "$_lang:$INSTALL_STAGE" in
-		de*:start) _T="$_v wird installiert"; _B="Bitte nichts berühren, den USB-Stick nicht abziehen und das Auto nicht ausschalten. Es dauert 2-4 Minuten, danach startet der Bildschirm von selbst neu." ;;
-		de*:done) _T="$_v installiert"; _B="Der Bildschirm startet jetzt von selbst neu. Danach kann der USB-Stick abgezogen werden." ;;
-		de*:*) _T="$_v wurde nicht installiert"; _B="Die Installation wurde abgebrochen. Der Grund steht in INSTALL.log und CONTROL.log auf dem USB-Stick." ;;
-		fr*:start) _T="Installation de $_v"; _B="Ne touchez à rien, ne retirez pas la clé USB et ne coupez pas la voiture. Cela prend 2 à 4 minutes, puis l'écran redémarre tout seul." ;;
-		fr*:done) _T="$_v installé"; _B="L'écran redémarre maintenant tout seul. Vous pourrez ensuite retirer la clé USB." ;;
-		fr*:*) _T="$_v n'a pas été installé"; _B="L'installation s'est arrêtée. La raison est dans INSTALL.log et CONTROL.log sur la clé USB." ;;
-		it*:start) _T="Installazione di $_v"; _B="Non toccare nulla, non rimuovere la chiavetta USB e non spegnere l'auto. Ci vogliono 2-4 minuti, poi lo schermo si riavvia da solo." ;;
-		it*:done) _T="$_v installato"; _B="Lo schermo ora si riavvia da solo. Dopo puoi rimuovere la chiavetta USB." ;;
-		it*:*) _T="$_v non è stato installato"; _B="L'installazione si è interrotta. Il motivo è in INSTALL.log e CONTROL.log sulla chiavetta USB." ;;
-		sv*:start) _T="Installerar $_v"; _B="Rör ingenting, ta inte ut USB-minnet och stäng inte av bilen. Det tar 2-4 minuter, sedan startar skärmen om av sig själv." ;;
-		sv*:done) _T="$_v installerat"; _B="Skärmen startar nu om av sig själv. Därefter kan du ta ut USB-minnet." ;;
-		sv*:*) _T="$_v installerades inte"; _B="Installationen avbröts. Orsaken finns i INSTALL.log och CONTROL.log på USB-minnet." ;;
-		tr*:start) _T="$_v yükleniyor"; _B="Lütfen hiçbir şeye dokunmayın, USB belleği çıkarmayın ve aracı kapatmayın. 2-4 dakika sürer, sonra ekran kendiliğinden yeniden başlar." ;;
-		tr*:done) _T="$_v yüklendi"; _B="Ekran şimdi kendiliğinden yeniden başlıyor. Sonra USB belleği çıkarabilirsiniz." ;;
-		tr*:*) _T="$_v yüklenmedi"; _B="Yükleme durdu. Nedeni USB bellekteki INSTALL.log ve CONTROL.log dosyalarında yazıyor." ;;
-		pl*:start) _T="Trwa instalacja $_v"; _B="Niczego nie dotykaj, nie wyjmuj pendrive'a i nie wyłączaj auta. Potrwa to 2-4 minuty, potem ekran sam uruchomi się ponownie." ;;
-		pl*:done) _T="Zainstalowano $_v"; _B="Ekran zaraz sam uruchomi się ponownie. Potem możesz wyjąć pendrive." ;;
-		pl*:*) _T="Nie zainstalowano $_v"; _B="Instalacja została przerwana. Powód jest w plikach INSTALL.log i CONTROL.log na pendrivie." ;;
-		sk*:start) _T="Inštaluje sa $_v"; _B="Ničoho sa nedotýkajte, nevyťahujte USB kľúč a nevypínajte auto. Potrvá to 2-4 minúty, potom sa obrazovka sama reštartuje." ;;
-		sk*:done) _T="$_v nainštalované"; _B="Obrazovka sa teraz sama reštartuje. Potom môžete USB kľúč vytiahnuť." ;;
-		sk*:*) _T="$_v sa nenainštalovalo"; _B="Inštalácia sa zastavila. Dôvod je v súboroch INSTALL.log a CONTROL.log na USB kľúči." ;;
-		es*:start) _T="Instalando $_v"; _B="No toque nada, no retire la memoria USB ni apague el coche. Tarda de 2 a 4 minutos y después la pantalla se reinicia sola." ;;
-		es*:done) _T="$_v instalado"; _B="La pantalla se reinicia ahora sola. Después puede retirar la memoria USB." ;;
-		es*:*) _T="$_v no se ha instalado"; _B="La instalación se ha detenido. El motivo está en INSTALL.log y CONTROL.log en la memoria USB." ;;
-		*:start) _T="Installing $_v"; _B="Please do not touch anything, unplug the USB stick or switch the car off. It takes 2-4 minutes, then the screen restarts by itself." ;;
-		*:done) _T="$_v installed"; _B="The screen now restarts by itself. You can unplug the USB stick after that." ;;
-		*) _T="$_v was not installed"; _B="The installation stopped. The reason is in INSTALL.log and CONTROL.log on the USB stick." ;;
-	esac
-	case "$INSTALL_STAGE" in start) popup_send "$_T" "$_B" 60000 ;; *) popup_send "$_T" "$_B" 10000 ;; esac
-}
-
-show_start_popup() {
-	popup_bus || return 0
-	popup_lang
-	case "$_lang" in
-		da*)
-			_T="addioCable - Indsamler logfiler"
-			_B="Indsamler diagnoselogfiler til USB (ca. 20 til 45 sekunder). Lad USB-nøglen sidde i, indtil en pop-up bekræfter, at den kan tages ud."
-			;;
-		de*)
-			_T="addioCable - Logs werden gesammelt"
-			_B="Diagnose-Logs werden auf USB gespeichert (ca. 20 bis 45 Sekunden). Bitte den USB-Stick eingesteckt lassen, bis ein Hinweis das Abziehen erlaubt."
-			;;
-		fr*)
-			_T="addioCable - Collecte des logs"
-			_B="Collecte des logs de diagnostic sur USB (environ 20 à 45 secondes). Laissez la clé USB branchée jusqu'au message confirmant que vous pouvez la retirer."
-			;;
-		it*)
-			_T="addioCable - Raccolta log"
-			_B="Raccolta dei log diagnostici su USB (circa 20-45 secondi). Lascia inserita la chiavetta USB finché un avviso conferma che puoi rimuoverla."
-			;;
-		sv*)
-			_T="addioCable - Samlar loggar"
-			_B="Samlar diagnosloggar till USB (cirka 20 till 45 sekunder). Låt USB-minnet sitta kvar tills en popup bekräftar att det kan tas ut."
-			;;
-		tr*)
-			_T="addioCable - Günlükler Toplanıyor"
-			_B="Tanılama günlükleri USB belleğe kaydediliyor (yaklaşık 20 ile 45 saniye). Güvenle çıkarabileceğinizi bildiren uyarı çıkana kadar USB belleği takılı bırakın."
-			;;
-		pl*)
-			_T="addioCable - Zbieranie logów"
-			_B="Zbieranie logów diagnostycznych na USB (ok. 20 do 45 sekund). Nie wyjmuj pendrive'a, dopóki komunikat nie potwierdzi zakończenia."
-			;;
-		sk*)
-			_T="addioCable - Zbieranie logov"
-			_B="Zbieranie diagnostických logov na USB (približne 20 až 45 sekúnd). Nechajte USB kľúč zapojený, kým okno nepotvrdí, že ho možno vytiahnuť."
-			;;
-		es*)
-			_T="addioCable - Recopilando registros"
-			_B="Recopilando registros de diagnóstico en USB (unos 20 a 45 segundos). Deja la memoria USB conectada hasta que un aviso confirme que puedes retirarla."
-			;;
-		*)
-			_T="addioCable - Collecting Logs"
-			_B="Collecting diagnostic logs to USB (about 20 to 45 seconds). Please leave the USB stick plugged in until a pop-up confirms it is safe to unplug."
-			;;
-	esac
-	popup_send "$_T" "$_B" 9000
-}
-
-if [ -n "$INSTALL_STAGE" ]; then
-	install_popup
-	exit 0
-fi
-if [ "$POPUP_ONLY" = "1" ]; then
-	show_popup
-	exit 0
-fi
-if [ "$START_POPUP_ONLY" = "1" ]; then
-	show_start_popup
-	exit 0
-fi
 if usb_is_ignored "$USB"; then
 	exit 0
 fi
@@ -1214,6 +1221,11 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	echo ""
 
 	echo "== Jailbreak & Smack State =="
+	echo "-- Disk usage (/rw_data) --"
+	df -h /rw_data /run /tmp 2>&1 || true
+	if [ -d /rw_data ]; then
+		du -xh -d 2 /rw_data 2>/dev/null || du -x /rw_data 2>/dev/null | head -n 40 || true
+	fi
 	ls -ld "$RW_OM"/../sinon* "$RW_OM"/../eris* /rw_data/sinon* /rw_data/eris* 2>/dev/null | head -n 20 || true
 	[ -f "$ETC_DIR/smack_setup.sh" ] && { echo "-- smack_setup.sh bringup-switch --"; grep -n 'bringup-switch' "$ETC_DIR/smack_setup.sh" 2>/dev/null || true; }
 	[ -f /sys/fs/smackfs/enforce ] && echo "smackfs/enforce: $(cat /sys/fs/smackfs/enforce 2>/dev/null)"
@@ -1237,7 +1249,7 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	done
 	echo "-- flags --"
 	ls -la "$RW_OM/iap2/autostart" "$RW_OM/iap2/nohudshim" "$RW_OM/iap2/wiredboot" "$RW_OM/iap2/display.conf" "$RW_OM/iap2/display_stock" \
-	       "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_radio" "$RW_OM/iap2/multitouch" "$RW_OM/iap2/rhd.conf" "$RW_OM/iap2/rhd.cache" "$RW_OM/iap2/max20037_sdp" "$RW_OM/iap2/aa_dhu" \
+	       "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_radio" "$RW_OM/iap2/multitouch" "$RW_OM/iap2/rhd.conf" "$RW_OM/iap2/rhd.cache" "$RW_OM/iap2/aa_dhu" \
 	       "$RUN_DIR/cpaac.ultra" "$RUN_DIR/cpaac.apps" "$RUN_DIR/cpaac.vspi" /tmp/CANService 2>&1 || true
 	echo ""
 
