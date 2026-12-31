@@ -4,6 +4,13 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta12 (2026-12-31)
+
+- Kia Sportage `NQ5` (`260319`, `-pvv:0x1A`) climate controls (`#221`, contributed by `@mtp-24`): adds verified single-frame HVAC command support (`cmd-temp` and `cmd-all`, off by default) with 3-level AUTO debounce and `0x380..0x384` state persistence across `iap2vs` restarts.
+- Cluster / HUD guidance teardown (`#222`, contributed by `@mtp-24`): retries dropped no-guidance frames when the UART queue is full (unless onboard navigation took over) and clears cluster guidance immediately when the iAP2 tunnel closes.
+- Wireless CarPlay audio & session recovery (`#223`, `#224`, contributed by `@mtp-24`): consumes `g_playout_reset` only on music stream type `102` so the `300 ms` extra delay is added at most once per stream setup, aligns the `margin-on` USB marker with the `300 ms` default, and clears `vs` / `corners` backoff once after a clean `>= 60 s` session.
+- Wireless NowPlaying seek & restart (`#225`, contributed by `@mtp-24`): forwards elapsed-time jumps larger than `3 s` (track seek or restart) and post-winding playback resume while continuing to drop steady 2-3 Hz elapsed-time ticks.
+
 ## v1.2.105-beta11 (2026-12-31)
 
 - MAX20037 SDP reconfiguration on `pcbver=5` Kia EV6 (`ioniqApp#136`): prioritizes the driver-bound I2C device (`7-0033` bound to `lge_usb_emulator` with `reg02=0x4c`) over unbound static `7-0030` board entries, falls back by probing `reg02` readability across `0x30` and `0x33`, and re-verifies `reg02=0x0c` immediately after `vbus` toggles back on.
