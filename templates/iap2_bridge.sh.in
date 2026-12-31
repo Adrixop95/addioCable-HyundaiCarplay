@@ -79,11 +79,26 @@ max20037_sdp_apply(){
     return 0
   fi
   _m37_addr=""; _m37_dev=""
-  if [ -d "$MAX20037_SYSFS/bus/i2c/devices/7-0030" ]; then
-    _m37_addr=0x30; _m37_dev="$MAX20037_SYSFS/bus/i2c/devices/7-0030"
-  elif [ -d "$MAX20037_SYSFS/bus/i2c/devices/7-0033" ]; then
-    _m37_addr=0x33; _m37_dev="$MAX20037_SYSFS/bus/i2c/devices/7-0033"
-  else
+  for _m37_pair in "7-0030:0x30" "7-0033:0x33"; do
+    _m37_cand_d="$MAX20037_SYSFS/bus/i2c/devices/${_m37_pair%:*}"
+    if [ -d "$_m37_cand_d" ] && [ -e "$_m37_cand_d/driver" ]; then
+      _m37_addr="${_m37_pair#*:}"; _m37_dev="$_m37_cand_d"; break
+    fi
+  done
+  if [ -z "$_m37_addr" ]; then
+    _m37_fb_a=""; _m37_fb_d=""
+    for _m37_pair in "7-0030:0x30" "7-0033:0x33"; do
+      _m37_cand_d="$MAX20037_SYSFS/bus/i2c/devices/${_m37_pair%:*}"
+      _m37_cand_a="${_m37_pair#*:}"
+      [ -d "$_m37_cand_d" ] || continue
+      [ -n "$_m37_fb_a" ] || { _m37_fb_a="$_m37_cand_a"; _m37_fb_d="$_m37_cand_d"; }
+      case "$("$_m37_get" -f -y 7 "$_m37_cand_a" 0x02 2>/dev/null || true)" in
+        0x[0-9a-fA-F]*) _m37_addr="$_m37_cand_a"; _m37_dev="$_m37_cand_d"; break ;;
+      esac
+    done
+    [ -n "$_m37_addr" ] || { _m37_addr="$_m37_fb_a"; _m37_dev="$_m37_fb_d"; }
+  fi
+  if [ -z "$_m37_addr" ]; then
     max20037_log "max20037: skipped (no 7-0030 or 7-0033 I2C device)"
     return 0
   fi
@@ -101,6 +116,12 @@ max20037_sdp_apply(){
     [ "$MAX20037_VBUS_SLEEP" = 0 ] || sleep "$MAX20037_VBUS_SLEEP"
     echo 1 > "$_m37_dev/vbus" 2>/dev/null || true
     _m37_vbus_how="sysfs vbus"
+    case "$("$_m37_get" -f -y 7 "$_m37_addr" 0x02 2>/dev/null || true)" in
+      0x0c|0x0C) ;;
+      *)
+        "$_m37_set" -f -y 7 "$_m37_addr" 0x02 0x0c 2>/dev/null || true
+        _m37_vbus_how="sysfs vbus+reassert" ;;
+    esac
   else
     case "$_m37_r0_pre" in
       0x[0-9a-fA-F]*)

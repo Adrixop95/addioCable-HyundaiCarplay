@@ -17,6 +17,7 @@ cat > "$TMP/bin/i2cget" <<'EOF'
 # i2cget -f -y 7 <addr> <reg>
 addr=$4; reg=$5
 printf 'get %s %s\n' "$addr" "$reg" >> "$FAKE_STATE/i2c.log"
+[ ! -e "$FAKE_STATE/nack_${addr}" ] || exit 1
 f="$FAKE_STATE/reg_${addr}_${reg}"
 if [ -f "$f" ]; then cat "$f"; else echo "0x00"; fi
 EOF
@@ -25,6 +26,7 @@ cat > "$TMP/bin/i2cset" <<'EOF'
 # i2cset -f -y 7 <addr> <reg> <val>
 addr=$4; reg=$5; val=$6
 printf 'set %s %s %s\n' "$addr" "$reg" "$val" >> "$FAKE_STATE/i2c.log"
+[ ! -e "$FAKE_STATE/nack_${addr}" ] || exit 1
 printf '%s\n' "$val" > "$FAKE_STATE/reg_${addr}_${reg}"
 EOF
 chmod +x "$TMP/bin/i2cget" "$TMP/bin/i2cset"
@@ -161,4 +163,22 @@ grep -Fq 'max20037_sdp' "$ROOT/usb-control/payload.sh" || {
   echo "FAIL: max20037_sdp missing from payload.sh" >&2; exit 1
 }
 
-echo "PASS: max20037-sdp (off-by-default, USB-storage guards, 0x0c+VBUS cycle, 0x33/EN_DCDC fallback, 0x4c phone-charging auto-restore)"
+# 10. Real pcbver=5 Kia EV6 layout: unbound 7-0030 (NACK) + lge_usb_emulator-bound 7-0033 (reg00=0x23, reg02=0x4c)
+setup_case
+: > "$OM/iap2/max20037_sdp"
+: > "$TMP/state/nack_0x30"
+mkdir -p "$TMP/sys/bus/i2c/devices/7-0033" "$TMP/sys/bus/i2c/drivers/lge_usb_emulator"
+ln -s "../../drivers/lge_usb_emulator" "$TMP/sys/bus/i2c/devices/7-0033/driver"
+: > "$TMP/sys/bus/i2c/devices/7-0033/vbus"
+printf '0x23\n' > "$TMP/state/reg_0x33_0x00"
+printf '0x4c\n' > "$TMP/state/reg_0x33_0x02"
+printf '1\n' > "$TMP/state/present_at"
+max20037_sdp_apply
+! grep -Fq '0x30' "$TMP/state/i2c.log" || { echo "FAIL: touched unbound 0x30 when 7-0033 has bound driver" >&2; exit 1; }
+grep -Fq 'set 0x33 0x02 0x0c' "$TMP/state/i2c.log" || { echo "FAIL: did not write 0x0c to bound 0x33" >&2; exit 1; }
+[ "$(cat "$TMP/sys/bus/i2c/devices/7-0033/vbus")" = "1" ] || { echo "FAIL: 7-0033 vbus not restored to 1" >&2; exit 1; }
+grep -Fq 'SDP 0x0c + VBUS cycle (sysfs vbus) OK: reg00=0x23 reg02=0x0c' "$LOG" || {
+  echo "FAIL: unexpected pcbver=5 7-0033 log:" >&2; cat "$LOG" >&2; exit 1
+}
+
+echo "PASS: max20037-sdp (off-by-default, USB-storage guards, 0x0c+VBUS cycle, pcbver=5 7-0033 bound-driver priority, 0x4c phone-charging auto-restore)"

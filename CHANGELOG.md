@@ -4,6 +4,12 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta11 (2026-12-31)
+
+- MAX20037 SDP reconfiguration on `pcbver=5` Kia EV6 (`ioniqApp#136`): prioritizes the driver-bound I2C device (`7-0033` bound to `lge_usb_emulator` with `reg02=0x4c`) over unbound static `7-0030` board entries, falls back by probing `reg02` readability across `0x30` and `0x33`, and re-verifies `reg02=0x0c` immediately after `vbus` toggles back on.
+- Switch CarPlay Phone friendly Bluetooth name (`ioniqApp#121`): reads `vbtd` `org.bluez.Device.Device.v2_0.getAliasAttribute` before falling back to `getNameAttribute` or the raw MAC in `/switch-next`.
+- Bundles `IONIQ Tools v2.9.0-beta12` (`IONIQ Kontrol` localized app title across all 10 languages, 300-row `Terminal` scrollback, ERIS Dropbear `-e` compatibility, and German Wi-Fi header layout fix) in the pre-release All-in-One USB packages.
+
 ## v1.2.105-beta10 (2026-12-30)
 
 - Apple Maps highway exit arrows on MY21/22 IONIQ 5 AR-HUD (`#219`): replaces the directionless `0xA4` far-maneuver icon code on `3Gen` clusters (`0x4CC`) with standard slight-right (`0x42`) and slight-left (`0x47`) codes so highway off-ramps and km distances remain visible from 10 km down to the 400 m near-turn animation.
