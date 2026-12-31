@@ -4,6 +4,11 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta13 (2026-12-31)
+
+- Wireless Android Auto cluster and HUD directions after forced reconnect (`#226`, contributed by `@baiileyp`): `aaw_nav_send()` now opens and closes a fresh datagram socket per message instead of holding a persistent descriptor across `teardown_pty()`, preventing `liblinux-head-unit.so`'s duplicate pipe-FD closes during an early `aaw-split` bounce from silently closing `g_nav_fd` before the first route starts.
+- Bundles `IONIQ Tools v2.9.0-beta13` (`ioniqApp#183` Kia EV6 heated steering wheel `0x04A1` / `0x04A2` fallback and Auto-Off support) in the pre-release All-in-One USB packages.
+
 ## v1.2.105-beta12 (2026-12-31)
 
 - Kia Sportage `NQ5` (`260319`, `-pvv:0x1A`) climate controls (`#221`, contributed by `@mtp-24`): adds verified single-frame HVAC command support (`cmd-temp` and `cmd-all`, off by default) with 3-level AUTO debounce and `0x380..0x384` state persistence across `iap2vs` restarts.
