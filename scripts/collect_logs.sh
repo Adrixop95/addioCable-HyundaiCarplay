@@ -1121,6 +1121,7 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	echo "Timestamp: $(date 2>/dev/null || echo unknown)"
 	echo "Uptime: $(cat /proc/uptime 2>/dev/null || echo unknown)"
 	echo "Kernel: $(uname -a 2>/dev/null || echo unknown)"
+	echo "Shell: $(readlink -f /bin/sh 2>/dev/null || echo unknown)"
 	echo ""
 
 	echo "== Installed addioCable Hashes =="
