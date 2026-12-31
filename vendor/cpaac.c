@@ -2937,6 +2937,17 @@ static void end_tracked_session(void *session, const char *why)
 				__atomic_store_n(&g_corners_backoff, 0, __ATOMIC_RELEASE);	/* set along with it */
 				L("session guard: a session lasted %.0f s - climate and dock are offered again from the next one", dur / 1000.0);
 			}
+			/* The same for Ultra: a phone that was silent twice while it connected is not without Ultra until the
+			 * next boot. Once; two short sessions bring Classic back as before (#75). Not when the phone is back
+			 * already (its new key kept above): that connection has begun as Classic. */
+			static int ultra_again;
+			if (dur >= 60000.0 && !ultra_again && !was_ultra && rel_pairing && ultra_backoff_active()) {
+				ultra_again = 1;
+				__atomic_store_n(&g_ultra_backoff_file_written, 0, __ATOMIC_RELEASE);
+				__atomic_store_n(&g_ultra_backoff, 0, __ATOMIC_RELEASE);
+				(void)unlink(ULTRA_BACKOFF_FLAG);	/* last: iap2bt and iap2vs go by the file */
+				L("ultra: a Classic session lasted %.0f s - Ultra is offered once more from the next one", dur / 1000.0);
+			}
 		}
 	}
 	if (ended) {
