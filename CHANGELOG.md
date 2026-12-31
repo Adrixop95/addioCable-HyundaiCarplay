@@ -4,6 +4,11 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta16 (2026-12-31)
+
+- Bundles `IONIQ Tools v2.9.0-beta15` (`ioniqApp#195` full localization of `Terminal`, `TouchKeyboard`, and remaining `IONIQ Control` labels across all 10 languages, plus `#193` single-flight Home polling `QMLPATCH_VER=13` and `#194` zero-wakeup idle `ioniqtermd`) in the pre-release All-in-One USB packages.
+- CarPlay Ultra audio documentation (`#189`, `#233`, contributed by `@Adrixop95`): marks `Ultra` CarPlay audio as car-verified in `README.md` and `docs/VEHICLE-STATE.md` following a real wireless 24 kHz Opus voice/mic + 48 kHz AAC-LC music drive log (`glitches +0`).
+
 ## v1.2.105-beta15 (2026-12-31)
 
 - Faster cold-boot startup and lower background load (`#228`, `#229`, `#232`, contributed by `@Adrixop95`): bind-mounts `SystemPopup` and `BluetoothHMI` overlays only for the car's active `-gui:1/2/3` theme once learned in `/rw_data/om/iap2/vehicle_gui`, skips `wl_ap_report`'s 15 readback queries during `bootrun` unless `diag-on` is active (`collect_logs.sh` reads all 15 values on export), auto-expires `flight-box` after 10 starts like `diag-on`, and defers `flight_watch`'s initial snapshot until 90 s uptime unless `diag-on` is active.
