@@ -4,6 +4,11 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta17 (2026-12-31)
+
+- Console `TUNE` switch in CarPlay and Android Auto (`ioniqApp#128`, requested by `@acn128` with live faceplate key capture from `@blfarkas`): remaps center-console `TUNE` rocker/dial `0x13A` (`314`, Up/Down) to Next/Previous Track (`up_next` or `up_prev`) and `0x13B` (`315`, Press) to Play/Pause (`0x08` Consumer Play/Pause `0xCD` on CarPlay, `KEYCODE_MEDIA_PLAY_PAUSE` `0x55` on Android Auto) inside `AppProjection` via `libcpaac.so`, reusing `AppProjection`'s native media-ownership guard and beep while leaving FM/DAB radio tuning untouched when radio owns audio. Opt-in via `IONIQ Control -> Controls -> Console Tune Switch` or USB markers `tune-up-next`, `tune-up-prev`, `tune-off`.
+- Bundles `IONIQ Tools v2.9.0-beta16` (`ioniqApp#128` Console Tune Switch selector across all 10 languages and `#196` native Danish UI refinements) in the pre-release All-in-One USB packages.
+
 ## v1.2.105-beta16 (2026-12-31)
 
 - Bundles `IONIQ Tools v2.9.0-beta15` (`ioniqApp#195` full localization of `Terminal`, `TouchKeyboard`, and remaining `IONIQ Control` labels across all 10 languages, plus `#193` single-flight Home polling `QMLPATCH_VER=13` and `#194` zero-wakeup idle `ioniqtermd`) in the pre-release All-in-One USB packages.

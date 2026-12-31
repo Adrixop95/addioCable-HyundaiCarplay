@@ -3415,6 +3415,22 @@ void aaw_poll_vehicle_gui_theme(void)
 	}
 }
 
+static void install_dual_nav_got_hooks(void);
+
+/* ---- Issue #128: Console TUNE Press -> AA Play/Pause GOT hook ---- */
+typedef void (*AaSendKeyEventFn)(void *, unsigned int, int);
+static AaSendKeyEventFn g_real_aa_send_key_event;
+extern int cpaac_tune_rewrite_aa_key(unsigned int *keycode, int action);
+
+static void aaw_hook_aa_send_key_event(void *self, unsigned int keycode, int action)
+{
+	if (access(AAW_CPAAC_OFF_FLAG, F_OK) != 0) {
+		(void)cpaac_tune_rewrite_aa_key(&keycode, action);
+	}
+	AaSendKeyEventFn fn = __atomic_load_n(&g_real_aa_send_key_event, __ATOMIC_ACQUIRE);
+	if (fn) fn(self, keycode, action);
+}
+
 static void install_dual_nav_got_hooks(void)
 {
 	static int installed = 0;
@@ -3445,6 +3461,10 @@ static void install_dual_nav_got_hooks(void)
 		  "liblinux-head-unit.so", NULL,
 		  (void *)aaw_hook_aa_send_night_mode,
 		  (void **)&g_real_aa_send_night_mode },
+		{ "_ZN21CAndroidAutoInterface12sendKeyEventEji",
+		  "liblinux-head-unit.so", NULL,
+		  (void *)aaw_hook_aa_send_key_event,
+		  (void **)&g_real_aa_send_key_event },
 	};
 
 	LhuGotWalkCtx ctx;
@@ -3461,6 +3481,11 @@ static void install_dual_nav_got_hooks(void)
 	dl_iterate_phdr(lhu_phdr_cb, &ctx);
 	cpaac_log_ext("dual_nav: bound %d GOT slot(s) across %d module(s) for CAndroidAutoInterface",
 		      ctx.patched, ctx.modules_patched);
+}
+
+void aaw_ensure_tune_got_hook(void)
+{
+	install_dual_nav_got_hooks();
 }
 
 /* AudioSink::mMaxUnacked (+0x28) is already 4096 in stock libreceiver-lib.so; +0x20 is

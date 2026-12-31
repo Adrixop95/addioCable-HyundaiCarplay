@@ -4461,6 +4461,226 @@ EXPORT int32_t _Z36CarPlayAppFrameworkSetRightHandDriveP26CarPlayAppFrameworkPri
 	return real(priv, rhd);
 }
 
+/* ---- Console TUNE switch remap in CarPlay & Android Auto (ioniqApp#128) ---- */
+#ifndef TUNEKEY_MODE_A
+#define TUNEKEY_MODE_A "/rw_data/ioniqapp/tunekey_mode"
+#endif
+#ifndef TUNEKEY_MODE_B
+#define TUNEKEY_MODE_B "/rw_data/om/iap2/tunekey_mode"
+#endif
+#ifndef TUNEKEY_CACHE_MS
+#define TUNEKEY_CACHE_MS 1000.0
+#endif
+
+enum {
+	TUNE_OFF     = 0,
+	TUNE_UP_NEXT = 1,
+	TUNE_UP_PREV = 2
+};
+
+extern void aaw_ensure_tune_got_hook(void);
+
+static pthread_key_t g_tune_pp_key;
+static pthread_once_t g_tune_pp_key_once = PTHREAD_ONCE_INIT;
+static int g_tune_pp_key_ok;
+static void tune_pp_key_init(void) { g_tune_pp_key_ok = (pthread_key_create(&g_tune_pp_key, NULL) == 0); }
+static int tune_pp_tl_get(void)
+{
+	pthread_once(&g_tune_pp_key_once, tune_pp_key_init);
+	return g_tune_pp_key_ok && pthread_getspecific(g_tune_pp_key) != NULL;
+}
+static void tune_pp_tl_set(int on)
+{
+	pthread_once(&g_tune_pp_key_once, tune_pp_key_init);
+	if (g_tune_pp_key_ok) pthread_setspecific(g_tune_pp_key, on ? (void *)(uintptr_t)1 : NULL);
+}
+static int g_tune_pp_held;
+static int g_tune_pp_aa_held;
+
+static struct {
+	pthread_mutex_t mu;
+	int init;
+	int mode;
+	double last_ms;
+} g_tunekey_cfg = { PTHREAD_MUTEX_INITIALIZER, 0, TUNE_OFF, 0.0 };
+
+static int tunekey_parse_mode(const char *buf)
+{
+	if (!buf) return TUNE_OFF;
+	while (*buf == ' ' || *buf == '\t' || *buf == '\r' || *buf == '\n') buf++;
+	char tok[24];
+	size_t n = 0;
+	while (buf[n] && buf[n] != ' ' && buf[n] != '\t' && buf[n] != '\r' && buf[n] != '\n' && n + 1 < sizeof tok) {
+		char c = buf[n];
+		if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+		tok[n++] = c;
+	}
+	tok[n] = '\0';
+	if (strcmp(tok, "up_next") == 0 || strcmp(tok, "1") == 0 || strcmp(tok, "on") == 0)
+		return TUNE_UP_NEXT;
+	if (strcmp(tok, "up_prev") == 0 || strcmp(tok, "2") == 0)
+		return TUNE_UP_PREV;
+	return TUNE_OFF;
+}
+
+static int tunekey_read_file(const char *path)
+{
+	if (!path || !path[0]) return -1;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	char buf[32];
+	ssize_t n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	if (n < 0) return TUNE_OFF;
+	buf[n] = '\0';
+	return tunekey_parse_mode(buf);
+}
+
+static int tunekey_mode_get(void)
+{
+	double now = mono_ms();
+	pthread_mutex_lock(&g_tunekey_cfg.mu);
+	if (!g_tunekey_cfg.init || (now - g_tunekey_cfg.last_ms) >= TUNEKEY_CACHE_MS) {
+		g_tunekey_cfg.last_ms = now;
+		pthread_mutex_unlock(&g_tunekey_cfg.mu);
+		int m = tunekey_read_file(TUNEKEY_MODE_A);
+		if (m < 0) m = tunekey_read_file(TUNEKEY_MODE_B);
+		if (m < 0) m = TUNE_OFF;
+		pthread_mutex_lock(&g_tunekey_cfg.mu);
+		g_tunekey_cfg.mode = m;
+		g_tunekey_cfg.init = 1;
+	}
+	int res = g_tunekey_cfg.mode;
+	pthread_mutex_unlock(&g_tunekey_cfg.mu);
+	return res;
+}
+
+int cpaac_tune_rewrite_aa_key(unsigned int *keycode, int action)
+{
+	if (!keycode || *keycode != 0x57u) return 0;
+	int tl = tune_pp_tl_get();
+	int held = __atomic_load_n(&g_tune_pp_aa_held, __ATOMIC_ACQUIRE);
+	if (!tl && !held) return 0;
+	if (action == 0) {
+		__atomic_store_n(&g_tune_pp_aa_held, 1, __ATOMIC_RELEASE);
+		*keycode = 0x55u;	/* KEYCODE_MEDIA_PLAY_PAUSE (85) */
+		return 1;
+	}
+	if (action == 1) {
+		__atomic_store_n(&g_tune_pp_aa_held, 0, __ATOMIC_RELEASE);
+		*keycode = 0x55u;
+		return 1;
+	}
+	return 0;
+}
+
+typedef int32_t (*CpPostBtnFn)(void *priv, unsigned char *buf, unsigned long len);
+
+EXPORT int32_t _Z29CarPlayAppFrameworkPostButtonP26CarPlayAppFrameworkPrivatePhm(
+	void *priv, unsigned char *buf, unsigned long len)
+{
+	static CpPostBtnFn real;
+	if (!real)
+		real = (CpPostBtnFn)next("_Z29CarPlayAppFrameworkPostButtonP26CarPlayAppFrameworkPrivatePhm");
+	if (!real) return ERR_PARAM;
+	if (!disabled() && tune_pp_tl_get() && buf && len == 1 && buf[0] == 0x02u) {
+		unsigned char pp = 0x08u;	/* HID Consumer Play/Pause 0xCD in stock 33B + 36B + 38B descriptors */
+		return real(priv, &pp, 1);
+	}
+	return real(priv, buf, len);
+}
+
+typedef struct {
+	const void *data;
+	const char *name;
+} QGenArg;
+
+typedef _Bool (*QMetaInvokeFn)(
+	void *obj, const char *member, int conn_type,
+	QGenArg ret,
+	QGenArg v0, QGenArg v1, QGenArg v2, QGenArg v3, QGenArg v4,
+	QGenArg v5, QGenArg v6, QGenArg v7, QGenArg v8, QGenArg v9);
+
+EXPORT _Bool _ZN11QMetaObject12invokeMethodEP7QObjectPKcN2Qt14ConnectionTypeE22QGenericReturnArgument16QGenericArgumentS7_S7_S7_S7_S7_S7_S7_S7_S7_(
+	void *obj, const char *member, int conn_type,
+	QGenArg ret,
+	QGenArg v0, QGenArg v1, QGenArg v2, QGenArg v3, QGenArg v4,
+	QGenArg v5, QGenArg v6, QGenArg v7, QGenArg v8, QGenArg v9)
+{
+	static QMetaInvokeFn real;
+	if (!real) {
+		real = (QMetaInvokeFn)next(
+			"_ZN11QMetaObject12invokeMethodEP7QObjectPKcN2Qt14ConnectionTypeE22QGenericReturnArgument16QGenericArgumentS7_S7_S7_S7_S7_S7_S7_S7_S7_");
+	}
+	if (!real) return 0;
+
+	if (member && strcmp(member, "faceplatekey") == 0 &&
+	    v0.data && v1.data &&
+	    v0.name && strcmp(v0.name, "int") == 0 &&
+	    v1.name && strcmp(v1.name, "int") == 0) {
+		int key = *(const int *)v0.data;
+		if ((key == 0x13A || key == 0x13B) && !disabled()) {
+			int status = *(const int *)v1.data;
+			int held = __atomic_load_n(&g_tune_pp_held, __ATOMIC_ACQUIRE);
+			int mode = tunekey_mode_get();
+
+			if (key == 0x13A && mode != TUNE_OFF) {
+				int is_up = (status > 0 && status <= 0x7F);
+				int is_down = (status < 0 || (status >= 0x80 && status <= 0xFF));
+				if (!is_up && !is_down) return 1;	/* suppress OSD_UNSUPPORTED_ACTION */
+				int mapped_key = (mode == TUNE_UP_NEXT)
+					? (is_up ? 0x138 : 0x137)
+					: (is_up ? 0x137 : 0x138);
+				int st_down = 1, st_up = 2;
+				QGenArg mv0 = { &mapped_key, "int" };
+				QGenArg mv1_down = { &st_down, "int" };
+				QGenArg mv1_up   = { &st_up,   "int" };
+				static int logged_13a;
+				if (logged_13a < 20) {
+					logged_13a++;
+					L("tune: 0x13a status=%d -> key=0x%x (press+rel)", status, mapped_key);
+				}
+				_Bool r1 = real(obj, member, conn_type, ret, mv0, mv1_down, v2, v3, v4, v5, v6, v7, v8, v9);
+				_Bool r2 = real(obj, member, conn_type, ret, mv0, mv1_up,   v2, v3, v4, v5, v6, v7, v8, v9);
+				return r1 && r2;
+			}
+
+			if (key == 0x13B && (mode != TUNE_OFF || (held && (status == 2 || status == 4 || status < 0)))) {
+				aaw_ensure_tune_got_hook();
+				int k_next = 0x138;
+				QGenArg mv0 = { &k_next, "int" };
+				if (status == 1 && mode != TUNE_OFF) {
+					int st_down = 1;
+					QGenArg mv1 = { &st_down, "int" };
+					static int logged_13b;
+					if (logged_13b < 20) {
+						logged_13b++;
+						L("tune: 0x13b press -> play/pause (via 0x138 guard)");
+					}
+					__atomic_store_n(&g_tune_pp_held, 1, __ATOMIC_RELEASE);
+					tune_pp_tl_set(1);
+					_Bool r = real(obj, member, conn_type, ret, mv0, mv1, v2, v3, v4, v5, v6, v7, v8, v9);
+					tune_pp_tl_set(0);
+					return r;
+				}
+				if (status == 2 || (held && (status == 4 || status < 0))) {
+					int st_up = 2;
+					QGenArg mv1 = { &st_up, "int" };
+					__atomic_store_n(&g_tune_pp_held, 0, __ATOMIC_RELEASE);
+					tune_pp_tl_set(1);
+					_Bool r = real(obj, member, conn_type, ret, mv0, mv1, v2, v3, v4, v5, v6, v7, v8, v9);
+					tune_pp_tl_set(0);
+					__atomic_store_n(&g_tune_pp_aa_held, 0, __ATOMIC_RELEASE);
+					return r;
+				}
+				return 1;	/* suppress status==3 repeat/hold & OSD_UNSUPPORTED_ACTION */
+			}
+		}
+	}
+
+	return real(obj, member, conn_type, ret, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9);
+}
+
 /* the phone's SETUP requests (session, then streams) and the receiver's replies, for comparing
  * with LIVI's receiver (which e.g. answers the phone's offered "features" with "enabledFeatures") */
 #define SETUP_DUMPS 16
