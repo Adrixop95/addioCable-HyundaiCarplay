@@ -162,6 +162,14 @@ where
             }) {
                 flag_explicit = Some((Profile::Classic2D, "auto: -vv:36"));
             } else if args.iter().any(|a| {
+                a == "-vv:79" || a.eq_ignore_ascii_case("-pvv:0x0f")
+            }) {
+                flag_explicit = Some((Profile::Classic2D, "auto: -vv:79"));
+            } else if args.iter().any(|a| {
+                a == "-vv:9" || a.eq_ignore_ascii_case("-pvv:0x09")
+            }) {
+                flag_explicit = Some((Profile::Classic2D, "auto: -vv:9"));
+            } else if args.iter().any(|a| {
                 a == "-vv:34" || a == "-vv:75" || a.eq_ignore_ascii_case("-pvv:0x22")
             }) {
                 flag_explicit = Some((Profile::Gen3, "auto: -pvv:0x22"));
@@ -208,7 +216,13 @@ where
     {
         return (Profile::Classic2D, "auto: VBTConfig name");
     }
-    if name_lc.contains("ioniq")
+    // Only E-GMP IONIQ 5/6/9 are Gen3; bare "Ioniq" (AE_P_PE original IONIQ) is 2D (#254).
+    if name_lc.contains("ioniq 5")
+        || name_lc.contains("ioniq5")
+        || name_lc.contains("ioniq 6")
+        || name_lc.contains("ioniq6")
+        || name_lc.contains("ioniq 9")
+        || name_lc.contains("ioniq9")
         || name_lc.contains("ev6")
         || name_lc.contains("ev9")
         || name_lc.contains("ev3")
@@ -557,7 +571,9 @@ pub fn look_for_profile_with_side(
 }
 
 /// One lane's arrow from its angle (degrees, 0 = straight, positive = right).
-fn lane_arrow(a: i16) -> u8 {
+/// Explicit AA GAL U-turn sentinels: `-181` = Left U-turn (`0x05`), `181` = Right U-turn (`0x22`).
+/// Ambiguous iAP2 U-turn angles (`|a| >= 170`) follow driving side (`0x22` in LHT, `0x05` in RHT; #50).
+fn lane_arrow_for_side(a: i16, left_hand: bool) -> u8 {
     match a {
         -10..=10 => 0x01,
         11..=60 => 0x02,
@@ -566,14 +582,28 @@ fn lane_arrow(a: i16) -> u8 {
         -60..=-11 => 0x08,
         -120..=-61 => 0x07,
         -169..=-121 => 0x06,
-        _ => 0x05, // U-turn
+        181 => 0x22,  // explicit Right U-turn (AA GAL U_TURN_RIGHT)
+        -181 => 0x05, // explicit Left U-turn (AA GAL U_TURN_LEFT)
+        _ => if left_hand { 0x22 } else { 0x05 }, // U-turn (Right in LHT, Left in RHT)
     }
+}
+
+#[cfg(test)]
+fn lane_arrow(a: i16) -> u8 {
+    lane_arrow_for_side(a, false)
 }
 
 /// The F1 lane message (81 bytes): F1 <count> 00 <colour per lane, 16> then per lane
 /// <underlay> <overlay> 00. Colour = overlay << 2 | underlay, 1 white (take this lane), 3 grey.
 /// CarPlay lane status: 0 not good, 1 good, 2 preferred.
+#[cfg(test)]
 pub fn lanes_msg(g: &LaneGuidanceInformation) -> Vec<u8> {
+    lanes_msg_for_side(g, false)
+}
+
+/// Side-aware F1 lane message (`left_hand = true` renders iAP2 U-turn lanes as Right U-turn `0x22`
+/// and combined Straight + Right U-turn as `(0x10, 0x23)`; #50).
+pub fn lanes_msg_for_side(g: &LaneGuidanceInformation, left_hand: bool) -> Vec<u8> {
     let mut m = vec![0u8; 81];
     m[0] = 0xF1;
     let lanes: Vec<&LaneInformation> = g.lanes.iter().take(16).collect();
@@ -584,7 +614,7 @@ pub fn lanes_msg(g: &LaneGuidanceInformation) -> Vec<u8> {
         if angles.is_empty() {
             angles.extend(l.highlight_angle);
         }
-        let arrows: Vec<u8> = angles.iter().map(|&a| lane_arrow(a)).collect();
+        let arrows: Vec<u8> = angles.iter().map(|&a| lane_arrow_for_side(a, left_hand)).collect();
         let pair = |a: u8, b: u8| arrows.contains(&a) && arrows.contains(&b);
         let combined = if arrows.len() < 2 {
             None
@@ -600,6 +630,8 @@ pub fn lanes_msg(g: &LaneGuidanceInformation) -> Vec<u8> {
             Some((0x09, 0x0B))
         } else if pair(0x01, 0x05) {
             Some((0x09, 0x0A))
+        } else if pair(0x01, 0x22) {
+            Some((0x10, 0x23))
         } else if pair(0x07, 0x03) {
             Some((0x1F, 0x20))
         } else {
@@ -608,7 +640,10 @@ pub fn lanes_msg(g: &LaneGuidanceInformation) -> Vec<u8> {
         let (under, over, colour) = match combined {
             Some((u, o)) => (u, o, if good { 0x05 } else { 0x0F }),
             None => {
-                let a = l.highlight_angle.or(angles.first().copied()).map_or(0x01, lane_arrow);
+                let a = l
+                    .highlight_angle
+                    .or(angles.first().copied())
+                    .map_or(0x01, |ang| lane_arrow_for_side(ang, left_hand));
                 (a, 0x00, if good { 0x01 } else { 0x03 })
             }
         };
@@ -2756,7 +2791,14 @@ impl Hud {
                 f.can.push((0x63E, [(t1 << 4) | u1, (u2 << 4) | t2, w1[0], w1[1], w2[0], w2[1], w3[0], w3[1]]));
                 let lanes_to = if self.sent.lanes.is_some() { LANES_EXIT_M } else { LANES_M };
                 if r.lanes_shown && !arrived && dist_known && dist < lanes_to {
-                    f.lanes = r.lane_index.and_then(|i| r.lanes.get(&i)).map(lanes_msg);
+                    let lanes_lht = m
+                        .and_then(|man| man.driving_side)
+                        .map(|d| d == 1)
+                        .unwrap_or(route_lht);
+                    f.lanes = r
+                        .lane_index
+                        .and_then(|i| r.lanes.get(&i))
+                        .map(|g| lanes_msg_for_side(g, lanes_lht));
                 }
                 // The metres in 0x640 are the distance to the lanes: the cluster keeps drawing the last lanes for
                 // as long as they are there. Without lanes, and for a roundabout, the built-in nav sends
@@ -3312,8 +3354,8 @@ fn aa_lane_shape_angle(shape: i32) -> Option<i16> {
         5 => Some(90),   // NORMAL_RIGHT
         6 => Some(-135), // SHARP_LEFT
         7 => Some(135),  // SHARP_RIGHT
-        8 => Some(-180), // U_TURN_LEFT
-        9 => Some(180),  // U_TURN_RIGHT
+        8 => Some(-181), // U_TURN_LEFT (always 0x05 regardless of driving side)
+        9 => Some(181),  // U_TURN_RIGHT (always 0x22 regardless of driving side)
         _ => None,
     }
 }
@@ -6190,6 +6232,47 @@ mod tests {
             ]).0,
             Profile::Gen3
         );
+        // 11. Hyundai i30 N Hatchback (PDeN_PE)
+        assert_eq!(
+            detect_profile_from_cmdlines("auto", "i30 N", vec![
+                cmd(&["/app/bin/AppHomeScreen", "-by:0", "-gui:1", "-vv:79", "-pvv:0x0F", "-dt:3", "-et:0"]),
+                cmd(&["/navi/Bin/CANService", "1", "0", "0", "0"]),
+            ]).0,
+            Profile::Classic2D
+        );
+        // 12. Hyundai i30 petrol 2025-27 EU (PDe_PE2: -vv:79 -pvv:0x0F -> Classic2D before & after CANService)
+        assert_eq!(
+            detect_profile_from_cmdlines("auto", "i30", vec![
+                cmd(&["/app/bin/AppHomeScreen", "-by:0", "-gui:1", "-vv:79", "-pvv:0x0F", "-dt:3", "-et:0"]),
+            ]).0,
+            Profile::Classic2D
+        );
+        assert_eq!(
+            detect_profile_from_cmdlines("auto", "i30", vec![
+                cmd(&["/app/bin/AppHomeScreen", "-by:0", "-gui:1", "-vv:79", "-pvv:0x0F", "-dt:3", "-et:0"]),
+                cmd(&["/navi/Bin/CANService", "1", "0", "0", "0"]),
+            ]).0,
+            Profile::Classic2D
+        );
+        // 13. Hyundai IONIQ PHEV 2020-21 EU (AE_P_PE: -vv:9 -pvv:0x09 -> Classic2D; bare "Ioniq" must NEVER match Gen3)
+        assert_eq!(
+            detect_profile_from_cmdlines("auto", "Ioniq", vec![]).0,
+            Profile::Unknown,
+            "bare VBTConfig name 'Ioniq' (AE_P_PE) must not be misdetected as Gen3"
+        );
+        assert_eq!(
+            detect_profile_from_cmdlines("auto", "Ioniq", vec![
+                cmd(&["/app/bin/AppHomeScreen", "-by:0", "-gui:1", "-vv:9", "-pvv:0x09", "-dt:3", "-et:16"]),
+            ]).0,
+            Profile::Classic2D
+        );
+        assert_eq!(
+            detect_profile_from_cmdlines("auto", "Ioniq", vec![
+                cmd(&["/app/bin/AppHomeScreen", "-by:0", "-gui:1", "-vv:9", "-pvv:0x09", "-dt:3", "-et:16"]),
+                cmd(&["/navi/Bin/CANService", "1", "0", "0", "3"]),
+            ]).0,
+            Profile::Classic2D
+        );
 
         // Generic -dt:3 car booted before CANService spawns must upgrade once CANService 1 2 0 0 appears
         let mut h = Hud::new_with_profile("", Profile::Classic2D, "auto: -dt:3");
@@ -6435,5 +6518,59 @@ mod tests {
         assert_eq!(look_for_profile_with_side(&on_ramp, Profile::Gen3, false).code, 0x42);
         on_ramp.exit_angle = Some(0);
         assert_eq!(look_for_profile_with_side(&on_ramp, Profile::Gen3, true).code, 0x41);
+    }
+
+    #[test]
+    fn right_uturn_3gen_lane_glyphs_carplay_and_aa() {
+        // #50: Lucy-verified 3Gen F1 lane glyphs: standalone Right U-turn = 0x22,
+        // combined Straight + Right U-turn = (0x10, 0x23) vs Left U-turn 0x05 / (0x09, 0x0A).
+        assert_eq!(lane_arrow_for_side(180, false), 0x05, "RHT iAP2 U-turn -> Left 0x05");
+        assert_eq!(lane_arrow_for_side(180, true), 0x22, "LHT iAP2 U-turn -> Right 0x22");
+        assert_eq!(lane_arrow_for_side(-180, true), 0x22, "LHT iAP2 -180 -> Right 0x22");
+        assert_eq!(aa_lane_shape_angle(8), Some(-181));
+        assert_eq!(aa_lane_shape_angle(9), Some(181));
+        assert_eq!(lane_arrow_for_side(-181, true), 0x05, "AA U_TURN_LEFT stays 0x05 even in LHT");
+        assert_eq!(lane_arrow_for_side(181, false), 0x22, "AA U_TURN_RIGHT stays 0x22 even in RHT");
+
+        let lane = |status, angles: &[i16], hi: Option<i16>| LaneInformation {
+            index: None,
+            status: Some(status),
+            angles: angles.to_vec(),
+            highlight_angle: hi,
+        };
+        // LHT CarPlay: lane 0 = active Straight + Right U-turn, lane 1 = inactive Straight + Right U-turn,
+        // lane 2 = active standalone Right U-turn.
+        let g_cp = LaneGuidanceInformation {
+            display_component_id: None,
+            index: Some(0),
+            lanes: vec![
+                lane(2, &[0, 180], Some(180)),
+                lane(0, &[0, 180], None),
+                lane(1, &[180], Some(180)),
+            ],
+            description: None,
+        };
+        let m_lht = lanes_msg_for_side(&g_cp, true);
+        assert_eq!(&m_lht[..6], &[0xF1, 3, 0, 0x05, 0x0F, 0x01]);
+        assert_eq!(&m_lht[19..28], &[0x10, 0x23, 0x00, 0x10, 0x23, 0x00, 0x22, 0x00, 0x00]);
+
+        // RHT CarPlay with the exact same iAP2 angles stays Left U-turn (0x09/0x0A and 0x05).
+        let m_rht = lanes_msg_for_side(&g_cp, false);
+        assert_eq!(&m_rht[19..28], &[0x09, 0x0A, 0x00, 0x09, 0x0A, 0x00, 0x05, 0x00, 0x00]);
+
+        // Android Auto GAL explicit U_TURN_RIGHT (181) vs U_TURN_LEFT (-181)
+        let g_aa = LaneGuidanceInformation {
+            display_component_id: None,
+            index: Some(0),
+            lanes: vec![
+                lane(1, &[0, 181], Some(181)),
+                lane(1, &[181], Some(181)),
+                lane(0, &[0, -181], None),
+            ],
+            description: None,
+        };
+        let m_aa = lanes_msg_for_side(&g_aa, false);
+        assert_eq!(&m_aa[..6], &[0xF1, 3, 0, 0x05, 0x01, 0x0F]);
+        assert_eq!(&m_aa[19..28], &[0x10, 0x23, 0x00, 0x22, 0x00, 0x00, 0x09, 0x0A, 0x00]);
     }
 }

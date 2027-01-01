@@ -10,7 +10,7 @@ Check **Software Version**:
 - Your head unit also needs to be **rooted/jailbroken** (able to run `payload.sh` from a USB stick, e.g. `SINON` or `ERIS`).
 
 > [!TIP]
-> **Not sure?** It is completely safe to try — the USB installer checks your exact system files and Wi-Fi chip *before* touching anything. If your car isn't supported, it stops cleanly, explains why in `INSTALL.log`, and changes nothing.
+> **Not sure?** It is completely safe to try: the USB installer checks your exact system files and Wi-Fi chip *before* touching anything. If your car isn't supported, it stops cleanly, explains why in `INSTALL.log`, and changes nothing.
 
 ---
 
@@ -19,16 +19,18 @@ Check **Software Version**:
 | Car | Software Version | Wireless CarPlay | Wireless Android Auto | Dashboard / HUD Directions | Status |
 |---|---|:---:|:---:|:---:|---|
 | **Hyundai IONIQ 6** | `260128` / `260820` | Verified | Working | Gen3 cluster + HUD (km & miles) | **Verified** |
-| **Hyundai IONIQ 5 (`NE`, incl. EU MY21–MY22)** | `260128` / `260820` | Verified *(incl. CarPlay Ultra & Apple Maps EV routing)* | Verified | Gen3 cluster + Windscreen HUD (CarPlay & Android Auto, km & miles) | **Verified** |
+| **Hyundai IONIQ 5 (`NE`, incl. EU MY21-MY22)** | `260128` / `260820` | Verified *(incl. CarPlay Ultra & Apple Maps EV routing)* | Verified | Gen3 cluster + Windscreen HUD (CarPlay & Android Auto, km & miles) | **Verified** |
 | **Hyundai Inster (EU)** | `260128` / `260820` | Verified | Working | 2D cluster (auto-detected) | **Verified** |
 | **Kia EV6 (Wi-Fi-equipped trims)** | `260128` / `260820` | Verified | Working | Gen3 cluster + HUD + Apple Maps EV Routing | **Verified** |
 | **Hyundai i30 Sedan / i30 Sedan N / Elantra (`CN7_PE` / `CN7N_PE`)** | `260128` / `260820` | Verified | Verified | 2D cluster (auto-detected via `CANService` / `VBTConfig`) | **Verified** |
+| **Hyundai i30 Hatchback / i30 N Hatchback (`PDe_PE2` / `PDeN_PE`, EU)** | `260128` / `260820` | Verified | Verified | 2D cluster (auto-detected via `-vv:79` / `-pvv:0x0F` / `CANService`) | **Verified** |
+| **Hyundai IONIQ Plug-in Hybrid (`AE_P_PE`, 2020-21 EU)** | `260128` / `260820` | Verified | Verified | 2D cluster (auto-detected via `-vv:9` / `-pvv:0x09` / `CANService`; `IONIQ-CarPlay` AP) | **Verified** |
 | **Hyundai Tucson (`NX4` ICE & HEV, EU)** | `260820` (`260128` supported) | Verified | Verified | Cluster TBT verified (CarPlay & Android Auto; IONIQ Tools verified on `NX4AS.S5BLC.ARU`) | **Verified** |
 | **Kia Sportage (`NQ5`)** | `260319` (`260128` / `260820` also supported) | Pending road test | Pending road test | Auto-detected (`2d` vs `3gen` via `CANService`) | **Experimental** (`#180`, hashes & on-unit `vbtd` patcher verified; road-test pending) |
 | **Other Linux Gen5W_L cars** with matching software & Wi-Fi chip | `260128` / `260319` / `260820` | Supported | Supported | Auto-detected (`2d` vs `3gen` via `CANService`) | Allowed by safety check |
-| **Older or newer Gen5W_L builds** (not `260128` / `260319` / `260820`) | Other | — | — | — | **Blocked by safety check** *(update car firmware or port via `docs/REPRODUCE.md`)* |
+| **Older or newer Gen5W_L builds** (not `260128` / `260319` / `260820`) | Other | - | - | - | **Blocked by safety check** *(update car firmware or port via `docs/REPRODUCE.md`)* |
 | **[USB Wi-Fi fallback](USB-WIFI.md)** *(e.g. non-Wi-Fi Kia EV6)* | Matching pair (`260128`, `260319`, or `260820`) and active `vbtd-51` or `vbtd-63` | Car-verified (EV6, 260128, iPhone XS iOS 17) | Car-verified (EV6 260128 Archer T3U `88x2bu`; EV6 260820 Archer T2U `2357:011f` `8821au` `v1.2.90+` through a USB hub) | Early HUD filter skipped | **Experimental (EV6 260128 & 260820 `vbtd-63` car-verified)**. See [vbtd-63 receive-tap patch](USB-WIFI.md#vbtd-63-receive-tap-patch-ev6). |
-| **Android-based Gen5W** or **ccNC** head units | Any | — | — | — | **Not supported** *(completely different OS/hardware)* |
+| **Android-based Gen5W** or **ccNC** head units | Any | - | - | - | **Not supported** *(completely different OS/hardware)* |
 
 ---
 

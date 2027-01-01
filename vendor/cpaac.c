@@ -101,6 +101,7 @@
 #define ALTOPUS48_FLAG CPAAC_RUNDIR "/cpaac.altopus48"
 #define ALTOPUSALL_FLAG CPAAC_RUNDIR "/cpaac.altopusall"
 #define NOUPMIX_FLAG CPAAC_RUNDIR "/cpaac.noupmix"
+#define SIRI_TEL_FLAG CPAAC_RUNDIR "/cpaac.siri_tel"
 #define NOALTKA_FLAG CPAAC_RUNDIR "/cpaac.noaltka"
 #define ULTRA_LOG CPAAC_RUNDIR "/cpaac-ultra.log"
 #define THEME_CONF CPAAC_RUNDIR "/cpaac.theme"
@@ -318,18 +319,24 @@ typedef struct {
 	int off;
 	int diag;
 	int noupmix;
+	int siri_tel;
 	long frames;
 	long smooth_ms;
 	long delay_ema_ms;
 } HotCfg;
 
-static HotCfg g_cfg = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, FRAMES_DEFAULT, 0, DELAY_DEFAULT_MS};
+static HotCfg g_cfg = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, FRAMES_DEFAULT, 0, DELAY_DEFAULT_MS};
 
 static void hot_cfg_refresh(void)
 {
 	int off = audio_disabled();
 	int diag = (access(DIAG_FLAG, F_OK) == 0);
 	int noupmix = (access(NOUPMIX_FLAG, F_OK) == 0);
+#ifdef SIRI_TEL_FLAG
+	int siri_tel = (access(SIRI_TEL_FLAG, F_OK) == 0);
+#else
+	int siri_tel = 0;
+#endif
 	long fm = FRAMES_DEFAULT;
 	if (!conf_get(SMOOTH_CONF, "frames", &fm)) fm = FRAMES_DEFAULT;
 	long sm = 0;
@@ -341,6 +348,7 @@ static void hot_cfg_refresh(void)
 	g_cfg.off = off;
 	g_cfg.diag = diag;
 	g_cfg.noupmix = noupmix;
+	g_cfg.siri_tel = siri_tel;
 	g_cfg.frames = fm ? 1 : 0;
 	g_cfg.smooth_ms = sm;
 	g_cfg.delay_ema_ms = ema;
@@ -6694,13 +6702,96 @@ EXPORT int32_t AudioConverterFillComplexBuffer(void *conv, InProc proc, void *us
  * CAR_PLAY_AUDIO is the source: decoded, never heard (run 30). Elsewhere the framework already treats
  * 102 as 100 (both report platform stream type 0x8502), so the stream is told it is 100 when libAirPlay
  * sets its "streamType" property, and media plays through plug:main_mixer as wired. */
+/* Opt-in EV6 Meridian Siri motor-RPM crackle workaround (ioniqApp#215):
+ * Track real telephony AudioStream instances so siri_tel never collides with an active call. */
+static int siri_tel_enabled(void)
+{
+	double now = mono_ms();
+	pthread_mutex_lock(&g_cfg.mu);
+	if (!g_cfg.init || (now - g_cfg.last_ms) >= HOT_CFG_STALE_MS) {
+		g_cfg.last_ms = now;
+		pthread_mutex_unlock(&g_cfg.mu);
+		hot_cfg_refresh();
+		pthread_mutex_lock(&g_cfg.mu);
+	}
+	int on = g_cfg.siri_tel && !g_cfg.off;
+	pthread_mutex_unlock(&g_cfg.mu);
+	return on && !wired_passthrough_now();
+}
+
+#define MAX_TEL_STREAMS 8
+static pthread_mutex_t g_tel_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *g_tel_streams[MAX_TEL_STREAMS];
+
+static void tel_stream_add(void *stream)
+{
+	if (!stream) return;
+	pthread_mutex_lock(&g_tel_mu);
+	int free_i = -1;
+	for (int i = 0; i < MAX_TEL_STREAMS; i++) {
+		if (g_tel_streams[i] == stream) {
+			pthread_mutex_unlock(&g_tel_mu);
+			return;
+		}
+		if (!g_tel_streams[i] && free_i < 0) free_i = i;
+	}
+	g_tel_streams[free_i >= 0 ? free_i : 0] = stream;
+	pthread_mutex_unlock(&g_tel_mu);
+}
+
+static void tel_stream_remove(void *stream)
+{
+	if (!stream) return;
+	pthread_mutex_lock(&g_tel_mu);
+	for (int i = 0; i < MAX_TEL_STREAMS; i++) {
+		if (g_tel_streams[i] == stream) g_tel_streams[i] = NULL;
+	}
+	pthread_mutex_unlock(&g_tel_mu);
+}
+
+static int tel_stream_any(void)
+{
+	int any = 0;
+	pthread_mutex_lock(&g_tel_mu);
+	for (int i = 0; i < MAX_TEL_STREAMS; i++) {
+		if (g_tel_streams[i]) { any = 1; break; }
+	}
+	pthread_mutex_unlock(&g_tel_mu);
+	return any;
+}
+
 typedef int32_t (*StreamSetFn)(void *stream, const void *prop, const void *value);
 EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const void *value)
 {
 	static StreamSetFn real;
 	if (!real) real = (StreamSetFn)next("_AudioStreamSetProperty");
 	if (!real) return ERR_FORMAT;
-	if (audio_disabled() || wired_passthrough_now() || !value || !is_type(prop, "streamType")) return real(stream, prop, value);
+	if (audio_disabled() || wired_passthrough_now() || !value) return real(stream, prop, value);
+	if (is_type(prop, "audioType")) {
+		if (is_type(value, "telephony")) {
+			tel_stream_add(stream);
+		} else {
+			tel_stream_remove(stream);
+			if (is_type(value, "speechRecognition") && siri_tel_enabled()) {
+				if (tel_stream_any()) {
+					L("siri_tel: keeping speechRecognition on stream %p (real telephony call active)", stream);
+				} else {
+					void *(*cfstr_mk)(void *, const char *, uint32_t) =
+						(void *(*)(void *, const char *, uint32_t))dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
+					void (*rel)(const void *) = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
+					void *cf_tel = (cfstr_mk && rel) ? cfstr_mk(NULL, "telephony", 0x08000100 /* kCFStringEncodingUTF8 */) : NULL;
+					if (cf_tel) {
+						int32_t st = real(stream, prop, cf_tel);
+						rel(cf_tel);
+						L("siri_tel: audioType speechRecognition -> telephony (stream %p, setSiri=0, status %d)", stream, st);
+						return st;
+					}
+				}
+			}
+		}
+		return real(stream, prop, value);
+	}
+	if (!is_type(prop, "streamType")) return real(stream, prop, value);
 	int64_t (*get)(const void *, int32_t *) = (int64_t (*)(const void *, int32_t *))dlsym(RTLD_DEFAULT, "CFGetInt64");
 	void *(*mk)(int64_t) = (void *(*)(int64_t))dlsym(RTLD_DEFAULT, "CFNumberCreateInt64");
 	void (*rel)(const void *) = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
@@ -6712,6 +6803,15 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 	rel(main_audio);
 	L("audio stream %p: streamType 102 -> 100, so the main-audio device plays it (status %d)", stream, st);
 	return st;
+}
+
+typedef int32_t (*StreamStopFn)(void *stream, uint8_t drain);
+EXPORT int32_t AudioStreamStop(void *stream, uint8_t drain)
+{
+	static StreamStopFn real;
+	if (!real) real = (StreamStopFn)next("AudioStreamStop");
+	tel_stream_remove(stream);
+	return real ? real(stream, drain) : 0;
 }
 
 /* ---- ALSA delay smoothing & avail diagnostics ----
@@ -8408,6 +8508,7 @@ typedef struct {
 typedef struct {
 	union {
 		int32_t i;
+		uint16_t us;
 		uint8_t b;
 		uint64_t raw;
 	} u;
@@ -8501,6 +8602,77 @@ EXPORT void *_ZNK15QDBusConnection4callERK12QDBusMessageN5QDBus8CallModeEi(
 int cpaac_carplay_session_active(void)
 {
 	return __atomic_load_n(&g_session_wireless, __ATOMIC_ACQUIRE);
+}
+
+/* GENIVI AudioManager CommandInterface Siri source remap (opt-in siri_tel, ioniqApp#215):
+ * Verified directly in 260820 AppProjection (0x5a640, 0x5b630, 0x57ce0) & libQt5DBus.so.5.4.1
+ * (0x333c0..0x336e1) + /usr/share/audiomanager/CommandInterface.xml:
+ *   - QDBusAbstractInterface::d_ptr at +0x08; path QString* at d+0x88, interface QString* at d+0x90,
+ *     isValid byte at d+0xbc.
+ *   - Connect(ushort sourceID, ushort sinkID) and ManualConnect(ushort sourceID, ushort sinkID, short modeID)
+ *     pass QMetaType::UShort (0x24 = 36) values in QList<QVariant> to asyncCallWithArgumentList.
+ *   - AppProjection stores the returned mainConnectionID under its own sourceID map key (0x0134) and
+ *     later calls Disconnect(ushort mainConnectionID), so remapping Connect/ManualConnect 0x0134 -> 0x0132
+ *     (CarPlay Siri -> CarPlay Telephony) cleanly disconnects the remapped connection on teardown.
+ *   - Because asyncCallWithArgumentList copies args into QDBusMessage synchronously before returning,
+ *     restoring v0->u.us to 0x0134 right after calling real() leaves caller state untouched. */
+static int qt5_am_try_remap_siri_source(const void *iface, const void *method, const void *args,
+					Qt5Variant **v0_out, uint16_t *sink_out, int *is_manual_out)
+{
+	if (!iface || !method || !args) return 0;
+	const unsigned char *d = *(const unsigned char *const *)((const unsigned char *)iface + 0x08);
+	if (!d || *(const uint8_t *)(d + 0xbc) == 0) return 0;
+	const void *path_d  = *(const void *const *)(d + 0x88);
+	const void *iface_d = *(const void *const *)(d + 0x90);
+	if (!qt5_qstr_eq_ascii(path_d, "/org/genivi/audiomanager/commandinterface") &&
+	    !qt5_qstr_eq_ascii(iface_d, "org.genivi.audiomanager.commandinterface"))
+		return 0;
+	const void *meth_d = *(const void *const *)method;
+	int is_manual = 0;
+	if (qt5_qstr_eq_ascii(meth_d, "ManualConnect")) is_manual = 1;
+	else if (!qt5_qstr_eq_ascii(meth_d, "Connect")) return 0;
+	const Qt5ListData *list = *(const Qt5ListData *const *)args;
+	if (!list || list->begin < 0 || list->end < list->begin + 2) return 0;
+	Qt5Variant *v0 = (Qt5Variant *)list->array[list->begin + 0];
+	const Qt5Variant *v1 = (const Qt5Variant *)list->array[list->begin + 1];
+	if (!v0 || !v1) return 0;
+	if ((v0->type_flags & 0x3fffffffU) != 0x24U) return 0; /* QMetaType::UShort */
+	if ((v1->type_flags & 0x3fffffffU) != 0x24U) return 0; /* QMetaType::UShort */
+	if (v0->u.us != 0x0134U) return 0; /* 308 = CarPlay Siri / SpeechRecognition */
+	if (v0_out) *v0_out = v0;
+	if (sink_out) *sink_out = v1->u.us;
+	if (is_manual_out) *is_manual_out = is_manual;
+	return 1;
+}
+
+typedef void *(*QDBusAsyncCallListFn)(void *sret, void *iface, const void *method, const void *args);
+EXPORT void *_ZN22QDBusAbstractInterface25asyncCallWithArgumentListERK7QStringRK5QListI8QVariantE(
+	void *sret, void *iface, const void *method, const void *args)
+{
+	static QDBusAsyncCallListFn real;
+	QDBusAsyncCallListFn fn = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
+	if (!fn) {
+		fn = (QDBusAsyncCallListFn)next("_ZN22QDBusAbstractInterface25asyncCallWithArgumentListERK7QStringRK5QListI8QVariantE");
+		if (fn) __atomic_store_n(&real, fn, __ATOMIC_RELEASE);
+	}
+	if (!fn) return sret;
+	Qt5Variant *v0 = NULL;
+	uint16_t sink_id = 0;
+	int is_manual = 0;
+	if (siri_tel_enabled() && qt5_am_try_remap_siri_source(iface, method, args, &v0, &sink_id, &is_manual)) {
+		if (tel_stream_any()) {
+			L("siri_tel: keeping AudioManager %s sourceID 0x0134 (real telephony call active)",
+			  is_manual ? "ManualConnect" : "Connect");
+		} else {
+			v0->u.us = 0x0132U; /* 306 = CarPlay Telephony */
+			void *ret = fn(sret, iface, method, args);
+			v0->u.us = 0x0134U;
+			L("siri_tel: AudioManager %s sourceID 0x0134 -> 0x0132 (sink=%u)",
+			  is_manual ? "ManualConnect" : "Connect", (unsigned)sink_id);
+			return ret;
+		}
+	}
+	return fn(sret, iface, method, args);
 }
 
 static int is_wireless_rtsp_peer(const struct sockaddr_storage *local,

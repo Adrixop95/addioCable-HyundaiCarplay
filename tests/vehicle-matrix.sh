@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/vehicle-matrix.sh - 10-vehicle Gen5W_L regression matrix + 0x8006 PNG strip +
+# tests/vehicle-matrix.sh - 13-vehicle Gen5W_L regression matrix + 0x8006 PNG strip +
 # CAndroidAutoMain::deinit() profile-switch UAF/audio cleanup + wired ncm0 passthrough.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -8,7 +8,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# ---- Part A: 10-vehicle shell matrix (BusyBox 1.23.2 safe: zero awk -v) ----
+# ---- Part A: 13-vehicle shell matrix (BusyBox 1.23.2 safe: zero awk -v) ----
 OM=$TMP/om; R=$TMP/run; USB_WIFI=$TMP/none
 DEFAULT_SSID=Hyundai-CarPlay; SSID=Hyundai-CarPlay
 VBT_CONF=$TMP/VBTConfig.json; WLAN_ADDR_FILE=$TMP/wlan0_address
@@ -26,7 +26,7 @@ done > "$TMP/fns.sh"
 usb_mounts() { :; }
 . "$TMP/fns.sh"
 
-# Check all 10 canonical profiles from vehicles.md:
+# Check all 13 canonical profiles from vehicles.md:
 #   <id>|<vbt_default_name>|<eu:1|0>|<want_ssid>|<want_mfg>|<want_model>|<want_ht40>
 n_veh=0
 while IFS='|' read -r vid vname is_eu w_ssid w_mfg w_model w_ht40; do
@@ -65,8 +65,11 @@ done <<'EOF'
 8-Elantra-CN7|Elantra|0|Elantra-CarPlay|Hyundai|Elantra|0
 9-Sportage-NQ5|Sportage|1|Sportage-CarPlay|Kia|Sportage|1
 10-Genesis-GV60|Genesis GV60|1|Genesis-CarPlay|Genesis|Genesis GV60|1
+11-i30N-PDeN|i30 N|1|i30-CarPlay|Hyundai|i30 N|1
+12-i30-PDePE2|i30|1|i30-CarPlay|Hyundai|i30|1
+13-IONIQ-AE_PHEV|Ioniq|1|IONIQ-CarPlay|Hyundai|Ioniq|1
 EOF
-[ "$n_veh" = 10 ] || fail "expected 10 vehicles, ran $n_veh"
+[ "$n_veh" = 13 ] || fail "expected 13 vehicles, ran $n_veh"
 
 # Verify ampdu_lowlat opt-in works and ampdu_stock overrides it
 : > "$OM/iap2/ampdu_lowlat"

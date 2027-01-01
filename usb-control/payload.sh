@@ -34,6 +34,7 @@
 #   rhd-right/left/auto  force CarPlay right-hand drive (dock right), left-hand drive (dock left), or auto (default)
 #   frames-on/off  live exact-frame playout timeline toggle (default: on)
 #   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
+#   siri-tel-on/off  live: route CarPlay Siri through Telephony audio path (0x0132 + setSiri=0; default: off)
 #   aa-precond-on/off  live: battery preconditioning on the way to a fast charger in Google Maps / Apple Maps EV Routing (default: off)
 #   aa-precond-soc-<10..50>  live: minimum SoC % for auto battery preconditioning (default: 20; e.g. aa-precond-soc-17)
 #   set-display    install custom iap2_display.conf -> reboot
@@ -187,7 +188,7 @@ find_marker() {
 }
 has_marker() { find_marker "$1" > /dev/null; }
 # All markers, except those for the flight recorder itself.
-MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off tune-up-next tune-up-prev tune-off dual-nav-on dual-nav-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi aa-dhu-on aa-dhu-off disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-default ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off max20037-sdp-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
+MARKERS="deploy deploy-all mode-carplay mode-aa mode-both collect collect-keep reboot reboot-hu hudshim-off hudshim-on aa-precond-on aa-precond-off swrc-swap-on swrc-swap-off tune-up-next tune-up-prev tune-off dual-nav-on dual-nav-off siri-tel-on siri-tel-off tbt-onboard tbt-phone aa-dpi-stock aa-dpi-default aa-dpi-off aa-dpi aa-dhu-on aa-dhu-off disable-ap enable-ap wiredboot wireless diag-on diag-off alertpcm-on alertpcm-off altopus48-on altopus48-off ht40-on ht40-off vht80-on vht80-off no-vht vht-on band-24 band-5 apsd-on apsd-off ampdu-stock ampdu-lowlat ampdu-default ampdu-txaggr-on ampdu-txaggr-off p2p-on p2p-off max20037-sdp-off sniff-on sniff-off vs-on vs-off vs-classic vs-apps vs-ultra dock-bottom dock-default cmd-temp cmd-all cmd-off probe-wifi hud-demo capture-cluster vs-radio vs-radio-read vs-radio-off pull-libs set-display clear-display display-stock corners-on corners-viewarea corners-mask corners-off theme-vehicle theme-sensor theme-either theme-dark theme-light rhd-right rhd-left rhd-auto chanim-off chanim-on clear-smooth corners-maskonly delay-off delay-on finalize frames-off frames-on lang-de lang-en lang-es lang-fr lang-it lang-pl lang-sk lang-sv lang-tr logs margin-off margin-on rt-off rt-on smooth-max15 smooth-max3 smooth-max6 smooth-off lane-release lane-off lane-warn lane-assist lane-info"
 # Windows hides ".txt", so a file made as "diag-on" is often "diag-on.txt". Many markers are looked up by their exact
 # name; give them that one.
 plain_markers() {
@@ -323,21 +324,59 @@ fi
 # Accepts `uninstall-carplay`, `uninstall-all`, or `uninstall` (with optional .txt, any case).
 # Does NOT fire on `uninstall-ioniqapp`.
 if has_marker uninstall-carplay || has_marker uninstall-all || has_marker uninstall; then
-	mount -o remount,rw / 2>/dev/null || true
-	rm -f /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
-	rm -f /etc/systemd/system/om-iap2-boot.service
-	rm -f /etc/systemd/system/multi-user.target.wants/om-hudshim-early.service
-	rm -f /etc/systemd/system/om-hudshim-early.service
-	sync 2>/dev/null || true
-	mount -o remount,ro / 2>/dev/null || true
-	systemctl daemon-reload 2>/dev/null || true
-	umount -l /app/lib/libCarPlayAppFramework.so 2>/dev/null || true
-	umount -l /usr/lib/libdlt.so.2.17.0 2>/dev/null || true
-	rm -rf /rw_data/om/iap2 /rw_data/om/a /rw_data/om/b /rw_data/om/mm /rw_data/om/audio /rw_data/om/history /rw_data/om/flight-last-session
-	rm -f /rw_data/om/mode-changes.log /rw_data/om/deploy.running /rw_data/om/aa-precond /rw_data/om/aa-precond-min-soc /rw_data/om/iap2-udp.pcap
-	rm -f /rw_data/om/ev-soc /rw_data/om/ev-soh /rw_data/om/ev-capacity /rw_data/om/vbt-capture.log /rw_data/om/cpaac-live.log /rw_data/om/iap2bt.log /rw_data/om/flight-recorder.log /rw_data/om/iap2-*.log
-	rmdir /rw_data/om 2>/dev/null || true
-	rm -f "$usb_root/deploy" "$usb_root/deploy-all" "$usb_root/collect" "$usb_root/collect-keep" "$usb_root/flight-box" 2>/dev/null
+	_u_sys="${ADDIOCABLE_UNINSTALL_SYS_DIR:-/etc/systemd/system}"
+	_u_om="${ADDIOCABLE_UNINSTALL_OM_DIR:-/rw_data/om}"
+	_u_run="${ADDIOCABLE_UNINSTALL_RUN_DIR:-/run/iap2bt}"
+	# Stop running bridge services/daemons first so nothing repopulates $_u_om during removal (#248).
+	if [ -z "${ADDIOCABLE_UNINSTALL_SYS_DIR:-}" ]; then
+		systemctl stop om-iap2-boot.service om-hudshim-early.service 2>/dev/null || true
+		for _pf in "$_u_run/iap2bt.pid" "$_u_run/iap2vs.pid" "$_u_run/apkeeper.pid" "$_u_run/chanmon.pid" "$_u_run/flightwatch.pid" "$_u_run/flightwatch-dbus.pid"; do
+			if [ -f "$_pf" ]; then
+				_kp=$(tr -d '\r\n ' < "$_pf" 2>/dev/null || true)
+				case "$_kp" in ''|*[!0-9]*) ;; *) kill "$_kp" 2>/dev/null || true ;; esac
+			fi
+		done
+		killall iap2bt iap2vs 2>/dev/null || true
+		mount -o remount,rw / 2>/dev/null || true
+	fi
+	rm -f "$_u_sys/multi-user.target.wants/om-iap2-boot.service" 2>/dev/null || true
+	rm -f "$_u_sys/om-iap2-boot.service" 2>/dev/null || true
+	rm -f "$_u_sys/multi-user.target.wants/om-hudshim-early.service" 2>/dev/null || true
+	rm -f "$_u_sys/om-hudshim-early.service" 2>/dev/null || true
+	if [ -z "${ADDIOCABLE_UNINSTALL_SYS_DIR:-}" ]; then
+		sync 2>/dev/null || true
+		mount -o remount,ro / 2>/dev/null || true
+		systemctl daemon-reload 2>/dev/null || true
+		umount -l /app/lib/libCarPlayAppFramework.so 2>/dev/null || true
+		umount -l /usr/lib/libdlt.so.2.17.0 2>/dev/null || true
+	fi
+	rm -rf "$_u_om/iap2" "$_u_om/a" "$_u_om/b" "$_u_om/mm" "$_u_om/audio" "$_u_om/history" "$_u_om/flight-last-session" 2>/dev/null || true
+	rm -f "$_u_om/mode-changes.log" "$_u_om/deploy.running" "$_u_om/aa-precond" "$_u_om/aa-precond-min-soc" "$_u_om/iap2-udp.pcap" 2>/dev/null || true
+	rm -f "$_u_om/ev-soc" "$_u_om/ev-soh" "$_u_om/ev-capacity" "$_u_om/vbt-capture.log" "$_u_om/cpaac-live.log" "$_u_om/iap2bt.log" "$_u_om/flight-recorder.log" "$_u_om"/iap2-*.log 2>/dev/null || true
+	rmdir "$_u_om" 2>/dev/null || true
+
+	# Fail-closed post-uninstall verification (#248): never report clean removal if autostart
+	# hooks or the installed bundle survived (e.g. failed rootfs remount or busy directory).
+	_u_left=""
+	for _chk in \
+		"$_u_sys/multi-user.target.wants/om-iap2-boot.service" \
+		"$_u_sys/om-iap2-boot.service" \
+		"$_u_sys/multi-user.target.wants/om-hudshim-early.service" \
+		"$_u_sys/om-hudshim-early.service" \
+		"$_u_om/iap2"; do
+		if [ -e "$_chk" ] || [ -L "$_chk" ]; then
+			_u_left="${_u_left:+$_u_left }$_chk"
+		fi
+	done
+	if [ -n "$_u_left" ]; then
+		rm -f "$usb_root/UNINSTALLED.txt" 2>/dev/null || true
+		printf 'addioCable uninstall FAILED at %s - surviving artifacts: %s\n' "$(date 2>/dev/null)" "$_u_left" > "$usb_root/UNINSTALL-FAILED.txt" 2>/dev/null || true
+		log "uninstall: FAIL - surviving artifacts: $_u_left (UNINSTALL-FAILED.txt written; not reporting clean removal)"
+		usb_fsync "$usb_root/UNINSTALL-FAILED.txt" "$usb_root/CONTROL.log" "$usb_root"
+		exit 1
+	fi
+
+	rm -f "$usb_root/UNINSTALL-FAILED.txt" "$usb_root/deploy" "$usb_root/deploy-all" "$usb_root/collect" "$usb_root/collect-keep" "$usb_root/flight-box" 2>/dev/null
 	consume_marker uninstall-carplay
 	consume_marker uninstall-all
 	consume_marker uninstall
@@ -345,11 +384,13 @@ if has_marker uninstall-carplay || has_marker uninstall-all || has_marker uninst
 		[ -f "$_um" ] && mv -f "$_um" "$usb_root/uninstall.done" 2>/dev/null
 	done
 	echo "addioCable uninstalled cleanly at $(date 2>/dev/null) - rebooting to stock." > "$usb_root/UNINSTALLED.txt" 2>/dev/null
-	log "uninstall: boot unit + autostart + bundle + logs removed (UNINSTALLED.txt written) - rebooting to stock"
+	log "uninstall: OK - boot unit + autostart + bundle + logs removed and verified (UNINSTALLED.txt written) - rebooting to stock"
+	usb_fsync "$usb_root/UNINSTALLED.txt" "$usb_root/CONTROL.log" "$usb_root"
 	if [ ! -f "$usb_root/ioniqapp/payload.sh" ] && [ -f "$usb_root/payload.sh.before-carplay" ]; then
 		mv -f "$usb_root/payload.sh.before-carplay" "$usb_root/payload.sh" 2>/dev/null || true
 	fi
-	reboot_hu; exit 0
+	[ -z "${ADDIOCABLE_UNINSTALL_SYS_DIR:-}" ] && reboot_hu
+	exit 0
 fi
 
 # Optional read-only reverse-engineering probes (only if placed on the stick).
@@ -558,7 +599,6 @@ if ( has_marker collect || has_marker logs || has_marker collect-keep ) && ! has
 	fi
 fi
 if [ "$_want_collect" = 1 ]; then
-	usb_export_lock || true
 	_collector=""; _collect_bad=0; _collect_dedup=0
 	if [ -f "$usb_root/scripts/collect_logs.sh" ]; then
 		_collector="$usb_root/scripts/collect_logs.sh"
@@ -566,7 +606,8 @@ if [ "$_want_collect" = 1 ]; then
 		_collector="/rw_data/om/iap2/collect_logs.sh"
 	fi
 	# In AIO default log-collection mode (no standalone addioCable control or deploy markers),
-	# skip a second full collect_logs.sh pass when ioniqApp's combined=1 collector just ran (<300s).
+	# check IONIQAPP_COMBINED_STAMP BEFORE touching USB_EXPORT_LOCK so skipping a duplicate pass
+	# never resets IONIQ Tools' UI export timer back to 0 s (ioniqApp#201).
 	_comb_stamp=${IONIQAPP_COMBINED_STAMP:-/tmp/ioniqapp-combined-collect.ts}
 	if ! has_other_control_marker && [ -f "$_comb_stamp" ]; then
 		_comb_ts=$(tr -d '\r\n ' < "$_comb_stamp" 2>/dev/null || true)
@@ -583,6 +624,7 @@ if [ "$_want_collect" = 1 ]; then
 		esac
 	fi
 	if [ "$_collect_dedup" = 0 ]; then
+		usb_export_lock || true
 		if [ -n "$_collector" ] && [ "${IONIQAIO_FROM_IQ:-0}" != "1" ] && [ "${IONIQAIO_COLLECT_POPUP_SHOWN:-0}" != "1" ]; then
 			# Run start popup synchronously so NotificationManager shows it in <1s before heavy I/O (ioniqApp#201).
 			sh "$_collector" --collect-start-popup "$usb_root" >/dev/null 2>&1 || true
@@ -677,7 +719,7 @@ if [ "$_want_collect" = 1 ]; then
 	if [ -n "$_collector" ] && [ "$_collect_bad" = 0 ]; then
 		sh "$_collector" --popup-only "$usb_root" >/dev/null 2>&1 || true
 	fi
-	usb_export_unlock
+	[ "$_collect_dedup" = 0 ] && usb_export_unlock
 	if has_marker deploy || has_marker deploy-all; then
 		log "collect done - deploy follows in this insert"
 	fi
@@ -817,6 +859,22 @@ if has_marker dual-nav-on || has_marker dual-nav-off; then
 		log "dual-nav: off (live in <=1 s, no reboot)"
 	fi
 	consume_marker dual-nav-on; consume_marker dual-nav-off
+	end_unless_deploy
+fi
+
+if has_marker siri-tel-on || has_marker siri-tel-off; then
+	_st_om="${ADDIOCABLE_SIRI_OM_DIR:-/rw_data/om/iap2}"
+	_st_run="${ADDIOCABLE_SIRI_RUN_DIR:-/run/iap2bt}"
+	if has_marker siri-tel-on; then
+		mkdir -p "$_st_om" "$_st_run"
+		: > "$_st_om/siri_tel"; open_smack "$_st_om/siri_tel"
+		: > "$_st_run/cpaac.siri_tel"; open_smack "$_st_run/cpaac.siri_tel"
+		log "siri-tel: on (CarPlay Siri routed via Telephony 0x0132 + setSiri=0; live, no reboot)"
+	else
+		rm -f "$_st_om/siri_tel" /rw_data/ioniqapp/siri_tel "$_st_run/cpaac.siri_tel"
+		log "siri-tel: off (stock CarPlay Siri audio routing restored; live, no reboot)"
+	fi
+	consume_marker siri-tel-on; consume_marker siri-tel-off
 	end_unless_deploy
 fi
 

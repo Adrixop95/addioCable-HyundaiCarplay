@@ -1096,8 +1096,8 @@ if [ "${1:-}" = "--overview" ]; then
 	start_times
 	exit 0
 fi
-# Collecting keeps both cores busy for minutes, often while CarPlay is running: let audio and video go first.
-renice -n 15 -p $$ > /dev/null 2>&1 || true
+# Collecting keeps both cores busy: renice -n 5 keeps audio/video smooth while finishing quickly (#201).
+renice -n 5 -p $$ > /dev/null 2>&1 || true
 
 USB=${1:-}
 if [ -z "$USB" ] || [ ! -d "$USB" ]; then
@@ -1223,9 +1223,7 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	echo "== Jailbreak & Smack State =="
 	echo "-- Disk usage (/rw_data) --"
 	df -h /rw_data /run /tmp 2>&1 || true
-	if [ -d /rw_data ]; then
-		du -xh -d 2 /rw_data 2>/dev/null || du -x /rw_data 2>/dev/null | head -n 40 || true
-	fi
+	du -sk /rw_data/ioniqapp /rw_data/om /rw_data/var/core /rw_data/var/lib/log 2>/dev/null || true
 	ls -ld "$RW_OM"/../sinon* "$RW_OM"/../eris* /rw_data/sinon* /rw_data/eris* 2>/dev/null | head -n 20 || true
 	[ -f "$ETC_DIR/smack_setup.sh" ] && { echo "-- smack_setup.sh bringup-switch --"; grep -n 'bringup-switch' "$ETC_DIR/smack_setup.sh" 2>/dev/null || true; }
 	[ -f /sys/fs/smackfs/enforce ] && echo "smackfs/enforce: $(cat /sys/fs/smackfs/enforce 2>/dev/null)"
@@ -1253,30 +1251,52 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	       "$RUN_DIR/cpaac.ultra" "$RUN_DIR/cpaac.apps" "$RUN_DIR/cpaac.vspi" /tmp/CANService 2>&1 || true
 	echo ""
 
-	echo "== Key Processes =="
-	for pdir in /proc/[0-9]*; do
-		[ -r "$pdir/comm" ] || continue
-		_comm=$(cat "$pdir/comm" 2>/dev/null)
-		_cmd=$(tr '\0' ' ' < "$pdir/cmdline" 2>/dev/null)
-		case "$_comm $_cmd" in
-			*AppProjection*|*iap2bt*|*iap2vs*|*vbtd*|*micommanager_userspace*|*CANService*|*AppNavi*|*AppHomeScreen*|*BluetoothHMI*|*ApplicationManager*|*wpa_supplicant*|*dhcpd*)
-				_pid=${pdir#/proc/}
-				_rss=$(awk '/^VmRSS:/{print $2 " " $3}' "$pdir/status" 2>/dev/null)
-				_smk=$(tr -d '\0\n' < "$pdir/attr/current" 2>/dev/null)
-				echo "PID=$_pid COMM=$_comm RSS=[${_rss:-?}] SMACK=[${_smk:-?}] CMD=$_cmd"
-				case "$_comm" in
-					AppProjection)
-						echo "  -- AppProjection maps --"
-						grep -E 'cpaac|CarPlay|AirPlay|AAP|linux-head-unit' "$pdir/maps" 2>/dev/null | head -n 30 || true
-						;;
-					micommanager_us*)
-						echo "  -- micommanager_userspace maps --"
-						grep -E 'libdlt|hudshim' "$pdir/maps" 2>/dev/null | head -n 20 || true
-						;;
-				esac
-				;;
-		esac
-	done
+	echo "== Key Processes & Top CPU =="
+	# Single-pass awk over /proc/[0-9]*/stat (zero awk -v for BusyBox 1.23.2; #201).
+	awk '
+		{
+			p = FILENAME
+			sub(/^\/proc\//, "", p)
+			sub(/\/stat$/, "", p)
+			l = index($0, "(")
+			r = 0
+			for (i = length($0); i >= 1; i--) {
+				if (substr($0, i, 1) == ")") { r = i; break }
+			}
+			if (l < 1 || r <= l) next
+			comm = substr($0, l + 1, r - l - 1)
+			rest = substr($0, r + 2)
+			n = split(rest, a, " ")
+			if (n < 22) next
+			cpu = a[12] + a[13]
+			rss_p = a[22] + 0
+			st = a[1]
+			printf "%012d\t%s\t%s\t%s\t%d\n", cpu, p, comm, st, rss_p * 4
+		}
+	' /proc/[0-9]*/stat 2>/dev/null > "$STAGE/proc_stat.tsv" || true
+	if [ -s "$STAGE/proc_stat.tsv" ]; then
+		echo "-- Key processes --"
+		awk -F '\t' '
+			$3 ~ /^(AppProjection|iap2bt|iap2vs|vbtd|micommanager_us|CANService|AppNavi|AppHomeScreen|BluetoothHMI|ApplicationMana|wpa_supplicant|dhcpd|ioniqappd)$/ {
+				printf "PID=%s COMM=%s STATE=%s CPU_TICKS=%d RSS=%dKB\n", $2, $3, $4, $1 + 0, $5 + 0
+			}
+		' "$STAGE/proc_stat.tsv" 2>/dev/null || true
+		echo "-- Top 15 CPU consumers (cumulative ticks) --"
+		sort -r "$STAGE/proc_stat.tsv" 2>/dev/null | head -n 15 | awk -F '\t' '
+			{ printf "CPU_TICKS=%d PID=%s COMM=%s STATE=%s RSS=%dKB\n", $1 + 0, $2, $3, $4, $5 + 0 }
+		' 2>/dev/null || true
+		_ap_pid=$(awk -F '\t' '$3 == "AppProjection" { print $2; exit }' "$STAGE/proc_stat.tsv" 2>/dev/null || true)
+		if [ -n "$_ap_pid" ] && [ -r "/proc/$_ap_pid/maps" ]; then
+			echo "  -- AppProjection maps (PID=$_ap_pid) --"
+			grep -E 'cpaac|CarPlay|AirPlay|AAP|linux-head-unit' "/proc/$_ap_pid/maps" 2>/dev/null | head -n 30 || true
+		fi
+		_mm_pid=$(awk -F '\t' '$3 ~ /^micommanager_us/ { print $2; exit }' "$STAGE/proc_stat.tsv" 2>/dev/null || true)
+		if [ -n "$_mm_pid" ] && [ -r "/proc/$_mm_pid/maps" ]; then
+			echo "  -- micommanager_userspace maps (PID=$_mm_pid) --"
+			grep -E 'libdlt|hudshim' "/proc/$_mm_pid/maps" 2>/dev/null | head -n 20 || true
+		fi
+		rm -f "$STAGE/proc_stat.tsv" 2>/dev/null || true
+	fi
 	echo ""
 
 	echo "== Android Auto & CarPlay Runtime =="
@@ -1289,9 +1309,10 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 		echo "-- $RUN_DIR/state (last 40 non-tap_event lines) --"
 		grep -v 'tap_event' "$RUN_DIR/state" 2>/dev/null | tail -n 40
 	fi
-	echo "-- active TCP/UDP sockets (:5288=14A8, :7000=1B58, :7099=1BBB) --"
+	echo "-- active/listening TCP & UDP sockets (LISTEN 0A + :5288=14A8, :7000=1B58, :7099=1BBB) --"
 	if [ -r /proc/net/tcp ]; then
-		grep -iE ':14A8|:1B58|:1BBB' /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null | head -n 30 || true
+		awk '$4 == "0A" || $0 ~ /:14A8|:1B58|:1BBB/' /proc/net/tcp /proc/net/tcp6 2>/dev/null | head -n 40 || true
+		grep -iE ':14A8|:1B58|:1BBB' /proc/net/udp /proc/net/udp6 2>/dev/null | head -n 20 || true
 	fi
 	echo "-- active UNIX sockets (iAp2, aa_, cp_) --"
 	if [ -r /proc/net/unix ]; then

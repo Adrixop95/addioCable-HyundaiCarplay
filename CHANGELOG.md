@@ -4,6 +4,15 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta21 (2027-01-01)
+
+- Opt-in EV6 Meridian Siri audio routing workaround (`ioniqApp#215`, reported by `@Jargendas`): adds an opt-in `siri-tel-on` / `siri-tel-off` toggle (off by default, persisted via `/rw_data/om/iap2/siri_tel` -> `/run/iap2bt/cpaac.siri_tel`) in `vendor/cpaac.c`, `templates/iap2_bridge.sh.in`, and `usb-control/payload.sh` that routes CarPlay Siri through the Telephony audio path (GENIVI AudioManager `Connect`/`ManualConnect` `sourceID` `0x0134 -> 0x0132` with clean `Disconnect(mainConnectionID)` teardown, plus `_AudioStreamSetProperty` `audioType` `speechRecognition -> telephony` so `TseECNR::setSiri(0)` is selected), guarded against collisions whenever a real CarPlay telephony stream is active.
+- Left-hand traffic (`LHT` / `RHD`) `3Gen` Right-U-turn lane-guidance glyphs (`#50`, verified by `@GooseyTheLucy`): wires standalone Right U-turn (`0x22`) and combined Straight + Right U-turn (`0x10`/`0x23`) in `third_party/ioniq5-mods/iap2-bridge/src/hud.rs` across both CarPlay `lanes_msg_for_side()` and Android Auto GAL `U_TURN_RIGHT` (`shape 9`).
+- Fast `<15 s` USB log collection and UI export-timer fix (`ioniqApp#201`): lowers `scripts/collect_logs.sh` `renice` to `-n 5`, replaces full `/rw_data` recursive `du` with targeted `du -sk`, scans `/proc/[0-9]*/stat` in a single BusyBox-safe `awk` pass (key processes + top-15 CPU consumers), filters `/proc/net/tcp*` for `0A` (`LISTEN`) + projection ports, and checks `IONIQAPP_COMBINED_STAMP` before creating `/tmp/ioniq-usb-export.lock` in `usb-control/payload.sh`.
+- Fail-closed post-uninstall verification (`#248`): stops running bridge daemons first and explicitly verifies all systemd autostart hooks and `/rw_data/om/iap2` are gone before writing `UNINSTALLED.txt` (writing `UNINSTALL-FAILED.txt` and exiting non-zero if anything survives).
+- Vehicle matrix expansion (`#47`, `#250`, `#254`): adds Hyundai i30 (`PDe_PE2`, `-vv:79` / `-pvv:0x0F`), i30 N Hatchback (`PDeN_PE`), and IONIQ PHEV (`AE_P_PE`, `-vv:9` / `-pvv:0x09`) to `Classic2D` detection, narrows `VBTConfig.json` `ioniq` matching so bare `Ioniq` is never misclassified as `Gen3`, maps bare `Ioniq` to `IONIQ-CarPlay` AP SSID, updates `docs/SUPPORTED.md`, and expands `tests/vehicle-matrix.sh` to 13 vehicles.
+- Bundles `IONIQ Tools v2.9.0-beta19` in the All-in-One USB packages.
+
 ## v1.2.105-beta20 (2026-12-31)
 
 - Console `TUNE` switch physical direction fix (`ioniqApp#128`, verified by `@blfarkas`): swaps `0x13A` Up/Down status polarity (`-1`/`0xFF` = Up, `+1` = Down) in `vendor/cpaac.c` and `tests/tune-keys.sh` so `Up = Next` and `Up = Previous` match the physical console rocker.
