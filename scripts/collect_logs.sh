@@ -1367,6 +1367,13 @@ redact_file() {	# <source> <result> [max bytes] [name of the source for the inde
 	[ -f "$RW_OM/ev-soc" ] && { echo "-- ev-soc --"; cat "$RW_OM/ev-soc" 2>/dev/null; }
 	[ -f "$RW_OM/ev-soh" ] && { echo "-- ev-soh --"; cat "$RW_OM/ev-soh" 2>/dev/null; }
 	[ -f "$RW_OM/ev-capacity" ] && { echo "-- ev-capacity --"; cat "$RW_OM/ev-capacity" 2>/dev/null; }
+	for _evl in /tmp/ioniq_evstats/line /tmp/ioniq_panel/line; do
+		if [ -s "$_evl" ]; then
+			echo "-- $_evl --"
+			head -c 2048 "$_evl" 2>/dev/null
+			echo ""
+		fi
+	done
 	for _vsb in "$USB/iap2/iap2vs" "$RW_OM/b/iap2vs" "$RW_OM/iap2/iap2vs"; do
 		[ -f "$_vsb" ] || continue
 		_vs_run="$_vsb"

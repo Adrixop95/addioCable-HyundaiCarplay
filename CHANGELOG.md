@@ -4,6 +4,11 @@ Notable changes to `addioCable` (wireless CarPlay and Android Auto for Linux Gen
 
 ## Unreleased
 
+## v1.2.105-beta22 (2027-01-01)
+
+- 2D EV C-CAN BMS telemetry bridge for Hyundai Inster and Kona EV (`ioniqApp#222`, with `0x595`/`0x5D6` signal documentation credited to `@cohaolain/ndg` in `NOTICE.md`): decodes `0x5D6` battery module min/max temperature (with `d[0]` cell-voltage guard, `-40..=80` C bounds, writing `/run/iap2bt/ev-temp-min` and `/run/iap2bt/ev-temp-max`) and `0x57E` / `0x598` battery heater power (`/run/iap2bt/ev-heater`) in `third_party/ioniq5-mods/iap2-bridge/src/ev.rs` when `is_2d` is active, and captures `/tmp/ioniq_evstats/line` and `/tmp/ioniq_panel/line` in `scripts/collect_logs.sh`.
+- Bundles `IONIQ Tools v2.9.0-beta20` (`ioniqApp#182` IONIQ 5 11-bit DC charging monitor fix and cluster economy unit conversion, `ioniqApp#222` IONIQ 6 29-bit `0x08822501`/`0x0BC2FF01` economy, mid-drive `dk`/`dw` wrap and anchor fix, and full 2D Inster EV Card support, `ioniqApp#223` stationary charger `kw` jitter guard) in the All-in-One USB packages.
+
 ## v1.2.105-beta21 (2027-01-01)
 
 - Opt-in EV6 Meridian Siri audio routing workaround (`ioniqApp#215`, reported by `@Jargendas`): adds an opt-in `siri-tel-on` / `siri-tel-off` toggle (off by default, persisted via `/rw_data/om/iap2/siri_tel` -> `/run/iap2bt/cpaac.siri_tel`) in `vendor/cpaac.c`, `templates/iap2_bridge.sh.in`, and `usb-control/payload.sh` that routes CarPlay Siri through the Telephony audio path (GENIVI AudioManager `Connect`/`ManualConnect` `sourceID` `0x0134 -> 0x0132` with clean `Disconnect(mainConnectionID)` teardown, plus `_AudioStreamSetProperty` `audioType` `speechRecognition -> telephony` so `TseECNR::setSiri(0)` is selected), guarded against collisions whenever a real CarPlay telephony stream is active.

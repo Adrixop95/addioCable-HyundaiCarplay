@@ -67,6 +67,9 @@ const TMP_12V_FILE: &str = "/run/iap2bt/ev-12v";
 /// and `0x0942_5502` byte 1 is zeroed on `can0`.
 #[cfg(target_os = "linux")]
 const TMP_12V_SOC_FILE: &str = "/run/iap2bt/ev-12v-soc";
+/// Coldest part of the battery for the same panel (used on 2D models whose DLT lacks 0x2FC).
+#[cfg(target_os = "linux")]
+const TMP_TEMP_MIN_FILE: &str = "/run/iap2bt/ev-temp-min";
 /// Warmest part of the battery for the same panel.
 #[cfg(target_os = "linux")]
 const TMP_TEMP_MAX_FILE: &str = "/run/iap2bt/ev-temp-max";
@@ -1482,6 +1485,34 @@ impl EvTelemetry {
                 0x5AE if data.len() >= 2 => {
                     self.charging = Some(((data[1] >> 5) & 1) == 1);
                 }
+                0x5D6 if data.len() >= 6 => {
+                    // 2D BMS cell voltage + module min/max temperature (Hyundai Inster / Kona C-CAN):
+                    // data[0] = cell voltage guard (non-zero, not 0xFF), data[4] = min C (i8), data[5] = max C (i8).
+                    if data[0] != 0 && data[0] != 0xFF {
+                        let tmin = data[4] as i8;
+                        let tmax = data[5] as i8;
+                        if (-40..=80).contains(&tmin)
+                            && (-40..=80).contains(&tmax)
+                            && i16::from(tmin) <= i16::from(tmax) + 2
+                        {
+                            self.battery_temp_c = Some(f32::from(tmin));
+                            self.battery_temp_max_c = Some(f32::from(tmax));
+                        }
+                    }
+                }
+                0x57E if data.len() >= 7 => {
+                    // 2D BMS heater instantaneous power (CR_BMS_HeatPwrMonCon_W: data[6] * 10 W)
+                    let w = u32::from(data[6]) * 10;
+                    if w <= 15_000 {
+                        self.battery_heater_w = w;
+                    }
+                }
+                0x598 if data.len() >= 4 => {
+                    // 2D C-CAN BMS heater instantaneous power (data[3] * 100 W, <= 10 kW)
+                    if data[3] <= 100 {
+                        self.battery_heater_w = u32::from(data[3]) * 100;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1733,7 +1764,7 @@ fn can_filter_ids(is_2d: bool, hud_prof: crate::hud::Profile) -> Vec<u32> {
         0x384,
     ];
     if is_2d || matches!(hud_prof, crate::hud::Profile::Unknown) {
-        ids.extend_from_slice(&[0x55D, 0x56A, 0x5AE]);
+        ids.extend_from_slice(&[0x55D, 0x56A, 0x57E, 0x598, 0x5AE, 0x5D6]);
     }
     if !is_2d {
         ids.extend_from_slice(&[0x2FC, 0x2B7, 0x226, 0x2B6, 0x326, 0x25C, 0x31C, 0x092, 0x257, 0x25D, 0x057, 0x410, 0x0140_5502]);
@@ -2103,6 +2134,7 @@ pub async fn follow_live(
                                         for (file, value) in [
                                             (TMP_12V_FILE, tel.aux_battery_v),
                                             (TMP_12V_SOC_FILE, tel.aux_battery_soc_pct.map(f64::from)),
+                                            (TMP_TEMP_MIN_FILE, tel.battery_temp_c.map(f64::from)),
                                             (TMP_TEMP_MAX_FILE, tel.battery_temp_max_c.map(f64::from)),
                                             (TMP_HEATER_FILE, heater_seen.then(|| f64::from(tel.battery_heater_w))),
                                         ] {
@@ -2177,6 +2209,7 @@ pub async fn follow_live(
             if tel.forget_live_climate() {
                 models.set_aux_power_w(carplay_aux_power_w(&tel));
                 let _ = std::fs::remove_file(TMP_12V_FILE);
+                let _ = std::fs::remove_file(TMP_TEMP_MIN_FILE);
                 let _ = std::fs::remove_file(TMP_TEMP_MAX_FILE);
                 let _ = std::fs::remove_file(TMP_HEATER_FILE);
                 heater_seen = false;
@@ -4264,6 +4297,48 @@ mod tests {
         assert!(params.iter().all(|(_, v)| v.is_empty()), "params 1..=5 must be void flags");
         // Idempotent when called again
         assert_eq!(enable_route_guidance_precond(sent.clone()), sent);
+    }
+
+    #[test]
+    fn can_2d_inster_bms_temp_and_heater() {
+        let ids_2d = can_filter_ids(true, crate::hud::Profile::Classic2D);
+        assert!(ids_2d.contains(&0x5D6) && ids_2d.contains(&0x57E) && ids_2d.contains(&0x598));
+        let ids_3d = can_filter_ids(false, crate::hud::Profile::Gen3);
+        assert!(!ids_3d.contains(&0x5D6) && !ids_3d.contains(&0x57E) && !ids_3d.contains(&0x598));
+
+        let mut tel = EvTelemetry::default();
+        // Live Hyundai Inster frame (5D6#C4C4070008090060): min = 8 C, max = 9 C
+        assert!(tel.apply_can_frame(true, false, 0x5D6, &[0xC4, 0xC4, 0x07, 0x00, 0x08, 0x09, 0x00, 0x60]));
+        assert_eq!(tel.battery_temp_c, Some(8.0));
+        assert_eq!(tel.battery_temp_max_c, Some(9.0));
+
+        // Signed negative winter temperatures (-5 C / -3 C)
+        assert!(tel.apply_can_frame(true, false, 0x5D6, &[0xC4, 0xC4, 0x07, 0x00, 0xFB, 0xFD, 0x00, 0x60]));
+        assert_eq!(tel.battery_temp_c, Some(-5.0));
+        assert_eq!(tel.battery_temp_max_c, Some(-3.0));
+
+        // Uninitialized (d[0]=0x00 / 0xFF) and inverted/out-of-range frames are ignored
+        assert!(!tel.apply_can_frame(true, false, 0x5D6, &[0x00, 0x00, 0x00, 0x00, 0x10, 0x12, 0x00, 0x00]));
+        assert!(!tel.apply_can_frame(true, false, 0x5D6, &[0xFF, 0xFF, 0xFF, 0xFF, 0x10, 0x12, 0x00, 0x00]));
+        assert!(!tel.apply_can_frame(true, false, 0x5D6, &[0xC4, 0xC4, 0x07, 0x00, 0x30, 0x10, 0x00, 0x60]));
+        assert_eq!(tel.battery_temp_c, Some(-5.0));
+        assert_eq!(tel.battery_temp_max_c, Some(-3.0));
+
+        // 2D BMS heater via 0x57E (d[6] * 10 W) and 0x598 (d[3] * 100 W)
+        assert!(tel.apply_can_frame(true, false, 0x57E, &[0, 0, 0, 0, 0, 0, 0x96, 0x00]));
+        assert_eq!(tel.battery_heater_w, 1_500);
+        assert!(tel.apply_can_frame(true, false, 0x598, &[0, 0, 0, 0x2D, 0, 0, 0, 0]));
+        assert_eq!(tel.battery_heater_w, 4_500);
+        assert!(tel.apply_can_frame(true, false, 0x598, &[0, 0, 0, 0x00, 0, 0, 0, 0]));
+        assert_eq!(tel.battery_heater_w, 0);
+
+        // 3D cars ignore 2D 0x5D6 / 0x57E / 0x598
+        let mut tel3d = EvTelemetry::default();
+        assert!(!tel3d.apply_can_frame(false, false, 0x5D6, &[0xC4, 0xC4, 0x07, 0x00, 0x08, 0x09, 0x00, 0x60]));
+        assert!(!tel3d.apply_can_frame(false, false, 0x57E, &[0, 0, 0, 0, 0, 0, 0x96, 0x00]));
+        assert!(!tel3d.apply_can_frame(false, false, 0x598, &[0, 0, 0, 0x2D, 0, 0, 0, 0]));
+        assert_eq!(tel3d.battery_temp_c, None);
+        assert_eq!(tel3d.battery_heater_w, 0);
     }
 
     fn serde_json_value(s: &str) -> serde_json::Value {
