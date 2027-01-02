@@ -118,6 +118,10 @@ int main(void)
 }
 C
 # shellcheck disable=SC2086
-${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror ${SAN--fsanitize=address,undefined} -I"$ROOT" \
+${CC:-cc} -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror ${SAN--fsanitize=address,undefined} -I"$ROOT" \
 	-o "$TMP/test" "$TMP/test.c" -ldl
 "$TMP/test"
+# shellcheck disable=SC2086
+${CC:-cc} -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror ${SAN--fsanitize=address,undefined} \
+	-o "$TMP/session" "$ROOT/tests/voice-session.c"
+"$TMP/session"
