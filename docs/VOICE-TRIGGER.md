@@ -43,6 +43,23 @@ grep 'mic-trace:' /run/iap2bt/cpaac.log
 * Share only the offer count, rates, channel counts, close results and test sequence.
   Other log entries may contain device identifiers or pairing information.
 
+## Capture ownership
+
+[The maintainer’s 260820 notes](https://github.com/LocalPaperAI/addioCable-HyundaiCarplay/pull/262#issuecomment-8305891428)
+identify `plughw:0,3` as raw mic plus echo reference for both speech recognition
+(source 0x134) and calls (0x132). TseECNR processes this in user space.
+An extra open can block PTT, calls, native voice control or Bluetooth HFP.
+An idle device is not permission to use it.
+
+An in-process listener would have to yield **before** forwarding an audio
+type change, Prepare, Start or AudioManager Connect. Waiting for the first
+rate setting is too late. Stop or Disconnect alone cannot rearm it.
+AudioManager's NewMainConnection, MainConnectionStateChanged and
+RemovedMainConnection are useful for tracking other clients, but we have
+no guarantee that these notifications precede an open in another process.
+We still need an exclusive grant with a synchronous preemption path, or a
+supported shared tap, plus channel order and confirmation on 260128.
+
 ## Isolated bench only
 
 Run `sh tests/voice-probe.sh` on a host to test with synthetic audio and a
@@ -57,7 +74,8 @@ from everyone present, and no active projection, calls or OEM voice assistant.
 **Do not run the probe in a live car.** It has no AudioManager ownership
 integration. On the bench run `/tmp/voice-probe --bench-capture 16000` and
 then repeat with `24000`. It opens only `plug:vr_in` in nonblocking mode.
-A missing or busy device is a test result. There is no hardware fallback.
+This tests the proposed alias only. It cannot verify the raw mic/reference
+route or the OEM echo canceller. A missing or busy device is a test result. There is no hardware fallback.
 
 The target is three seconds of mono S16_LE in blocks up to 10 ms. The
 read loop has a four-second deadline. It stops on an overrun, error or

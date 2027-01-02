@@ -7792,6 +7792,7 @@ static const char *mic_trace_device(snd_pcm_t *pcm)
 	const char *(*name)(snd_pcm_t *) = (const char *(*)(snd_pcm_t *))next("snd_pcm_name");
 	const char *s = name ? name(pcm) : NULL;
 	if (s && !strcmp(s, "plug:vr_in")) return "plug:vr_in";
+	if (s && !strcmp(s, "plughw:0,3")) return "plughw:0,3";
 	if (s && !strcmp(s, "hw:0,3")) return "hw:0,3";
 	if (s && !strcmp(s, "telephony")) return "telephony";
 	return "other";

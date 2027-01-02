@@ -79,8 +79,8 @@ static void fake_format(void *s, const ASBD *f) { (void)s; (void)f; }
 static int fake_channels(snd_pcm_t *p, void *h, unsigned int v) { (void)p; (void)h; (void)v; return 0; }
 static int fake_rate(snd_pcm_t *p, void *h, unsigned int v, int d) { (void)p; (void)h; (void)v; (void)d; return 0; }
 static int fake_close(snd_pcm_t *p) { (void)p; now += 3; return close_status; }
-static int fake_stream(snd_pcm_t *p) { (void)p; return capture; }
-static const char *fake_name(snd_pcm_t *p) { (void)p; return capture == 1 ? "private-path" : NULL; }
+static int fake_stream(snd_pcm_t *p) { (void)p; return capture != 0; }
+static const char *fake_name(snd_pcm_t *p) { (void)p; return capture == 1 ? "private-path" : "plughw:0,3"; }
 static alsa_sframes_t fake_writei(snd_pcm_t *p, const void *b, alsa_uframes_t n)
 {
 	(void)p;
@@ -195,10 +195,10 @@ int main(int argc, char **argv)
 	check(strstr(logbuf, "capture #1 device=other first_rate=16000") && !strstr(logbuf, "private-path") &&
 	      strstr(logbuf, "close #1 rate=24000 channels=1 configured_ms=150.0 close_ms=3.0 status=-5") &&
 	      !strstr(logbuf, "capture #2"), "one redacted trace per capture handle with last parameters and close time");
-	pcm_rate_record(pcm, 16000);
+	capture = 2; pcm_rate_record(pcm, 16000);
 	unlink(MIC_TRACE_FLAG);
 	snd_pcm_close(pcm);
-	check(strstr(logbuf, "capture #2") && !strstr(logbuf, "close #2"), "reuse gets a new ID and removing the flag stops tracing");
+	check(strstr(logbuf, "capture #2 device=plughw:0,3 first_rate=16000") && !strstr(logbuf, "close #2"), "reuse gets a new ID and removing the flag stops tracing");
 	if (failed) printf("--- log\n%s", logbuf);
 	return failed;
 }
