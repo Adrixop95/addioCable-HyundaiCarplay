@@ -2773,8 +2773,9 @@ static int session_command(void *session, const void *cmd, const void *params, c
 	if (log_cmd) L("session command \"%s\" (via %s)", name, via);
 	if (disabled()) return 0;
 	/* #256: observe repeated requests even after the command-name log fills up.
-	 * Leave the reply to the SDK. Neither name is confirmed on these receivers. */
-	if (!strcmp(name, "startVoiceTrigger") || !strcmp(name, "stopVoiceTrigger")) {
+	 * Leave the reply to the SDK. None of these names are confirmed on these receivers. */
+	if (!strcmp(name, "startVoiceTrigger") || !strcmp(name, "stopVoiceTrigger") ||
+	    !strcmp(name, "enhancedSiriParameters")) {
 		if (access(MIC_TRACE_FLAG, F_OK) == 0 && session_is_wireless(session))
 			L("mic-trace: %s via %s (passed through)", name, via);
 		return 0;
@@ -4772,6 +4773,13 @@ static void enable_features(void *session, const void *request, void **response)
 	char said[192] = "";
 	if (!offered || tid(offered) != atid() || !ke || get(*response, ke)) goto out;
 	long off_n = count(offered);
+	/* #256: distinguish what the phone offers from what we can serve. */
+	if (access(MIC_TRACE_FLAG, F_OK) == 0) {
+		long enhanced = 0;
+		for (long j = 0; j < off_n; j++)
+			if (is_type(at(offered, j), "enhancedSiri")) enhanced++;
+		L("mic-trace: SETUP enhancedSiri offers=%ld", enhanced);
+	}
 	int phone_has_uisync = 0;
 	for (long j = 0; j < off_n; j++) {
 		if (is_type(at(offered, j), "uiSync")) { phone_has_uisync = 1; break; }

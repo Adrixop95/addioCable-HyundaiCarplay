@@ -30,11 +30,17 @@ grep 'mic-trace:' /run/iap2bt/cpaac.log
   A device outside the allowlist appears as `other`.
 * The trace sees handles in this process only. Neither a missing line nor
   a successful close proves that AudioManager has granted us the input.
-* Each observed `startVoiceTrigger` or `stopVoiceTrigger` at a session control
-  hook is logged and passed to the SDK. One request may cross both hooks.
-  These names come from #256 and still need confirmation. Silence here does
-  not rule out other commands or an earlier RTSP dispatch path.
-* Share only the filtered lines and a description of the test sequence.
+* On reconnect, look for `SETUP enhancedSiri offers=1`. This counts matches
+  in the phone's feature array when the shim builds the wireless reply.
+  A missing line is inconclusive (for example if feature handling is off).
+  An offer [has been seen](VEHICLE-STATE.md#why) and does not mean acceptance.
+* The control hooks pass `startVoiceTrigger`, `stopVoiceTrigger` and
+  `enhancedSiriParameters` through and trace only the name and hook.
+  One request may cross both hooks, or neither. The first two names come
+  from #256. A [separate analysis of iOS 26.6](https://github.com/luka-dev/mib2q-carplay-rgi/blob/a4df69644d4c6c09e048d3bafabd84a848cba1fa/docs/altscreen-and-video/ENHANCED_SIRI_CONTRACT.md)
+  suggests the last may instead be a dictionary key on another control
+  path. None is confirmed as a command on this receiver.
+* Share only the offer count, rates, channel counts, close results and test sequence.
   Other log entries may contain device identifiers or pairing information.
 
 ## Isolated bench only
