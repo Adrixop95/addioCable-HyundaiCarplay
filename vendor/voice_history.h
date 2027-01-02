@@ -1,4 +1,4 @@
-/* Two seconds of mono S16 microphone history, owned by one capture thread.
+/* Bounded mono S16 microphone history, owned by one capture thread.
  * Frame numbers start at zero on each arm. Discard history on discontinuity,
  * loss of microphone ownership, session change or disarm. */
 #ifndef CPAAC_VOICE_HISTORY_H
@@ -7,10 +7,15 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Only the synthetic detector bench needs a larger allocation. */
+#ifndef VOICE_HISTORY_FRAMES
+#define VOICE_HISTORY_FRAMES (2 * 24000)
+#endif
+
 struct voice_history {
 	uint64_t end;
 	size_t capacity;
-	int16_t pcm[2 * 24000];
+	int16_t pcm[VOICE_HISTORY_FRAMES];
 };
 
 static void voice_clear(void *p, size_t bytes)
@@ -20,12 +25,18 @@ static void voice_clear(void *p, size_t bytes)
 }
 
 /* A rate of zero disarms. An unsupported rate must also discard old audio. */
-static int voice_arm(struct voice_history *h, unsigned rate)
+static int voice_arm_ms(struct voice_history *h, unsigned rate, unsigned ms)
 {
 	voice_clear(h, sizeof *h);
 	if (rate != 16000 && rate != 24000) return 0;
-	h->capacity = 2 * rate;
+	if (!ms || ms > VOICE_HISTORY_FRAMES / (rate / 1000)) return 0;
+	h->capacity = ms * (rate / 1000);
 	return 1;
+}
+
+static int voice_arm(struct voice_history *h, unsigned rate)
+{
+	return voice_arm_ms(h, rate, 2000);
 }
 
 static int voice_push(struct voice_history *h, const int16_t *src, size_t n)
