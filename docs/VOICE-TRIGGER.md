@@ -99,3 +99,77 @@ open succeeds. These timings exclude the cost of ECNR and detectors.
 4. Repeat the parked call and PTT checks, including unplug, abrupt link loss,
    reconnect, wired overlap and another app acquiring the mic. Keep /info
    unchanged until all required pieces are available.
+
+## Offline detector and history replay
+
+This experiment has no ALSA or phone connection. It is separate from the
+capture probe and the shim. No USB bundle includes the model, detector or
+test. Do not feed real microphone data to it. The bench clears its own ring
+and scratch buffers but cannot guarantee erasure inside third-party DSP,
+inference and codec libraries.
+
+### State and continuity
+
+Run `sh tests/voice-probe.sh` (also in CI). The second test exercises
+`diagnostics/voice-session.h` with numbered samples. A single owner must
+serialize all events, stop immediately on interruption and supply a new
+increasing grant for each arm. The grant is simulated. A trigger records
+the end of the detection block on a local sample timeline. Reads require
+a separate request from the same grant for a retained pre-trigger frame.
+The cursor advances from history into live audio in 20 ms blocks. Gaps,
+overruns, replayed requests and lost grants disarm and clear history.
+
+The tests cover two and five seconds at 16 kHz. Five seconds (160,000
+sample bytes) is a bench limit based on the iOS analysis linked above.
+The standalone capture probe still uses two seconds at 16 or 24 kHz.
+
+### Synthetic speech
+
+The optional host test needs a C compiler and these local dependencies.
+Versions below describe the test setup. No dependencies are fetched by
+the test.
+
+* SpeexDSP 1.2.1, PocketSphinx 5.1.1 and Opus 1.6.1 visible to
+  `pkg-config`. Only the WebRTC VAD in PocketSphinx is used.
+* eSpeak NG 1.52.0 with development headers, English data and voice
+  variants. Set `ESPEAK_DATA` to the parent of `espeak-ng-data` for a
+  nonstandard install.
+* [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8)
+  shared C API for the host, with `include/` and `lib/` under `SHERPA`.
+* The [GigaSpeech 3.3M keyword model](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models),
+  archive `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2`
+  (SHA-256 `f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a`).
+  Only the three int8 ONNX files and `tokens.txt` are needed.
+
+With these installed outside the repository, run from the repository root:
+
+```sh
+export SHERPA=/path/to/sherpa-onnx
+export MODEL=/path/to/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+SAN=-fsanitize=address,undefined sh tests/voice-detector.sh
+```
+
+eSpeak NG synthesizes the fixtures in memory. SpeexDSP processes 10 ms
+of synthetic mic and synchronous reference at a time. Both detectors see
+the cleaned signal. Only the selected detector can trigger. The test
+simulates a delayed request, encodes locally to mono Opus and decodes
+the packets back in memory. It checks the packet count, audible output,
+rejection of stale grants and attenuation of a delayed half-volume echo.
+
+A passing test checks the pipeline. Recognition quality is still poor.
+In one arm64 macOS run, the default US voice triggered 6 times at 13
+speaking rates. On two more voice variants the counts were 4/7 and 0/7.
+The first also triggered on 4 of 14 similar phrases. These small synthetic
+sets do not measure false triggers per hour, real speakers or cabin noise.
+The model is unsuitable for enabling a microphone on this evidence.
+
+### What the simulation leaves open
+
+The local detector choices are not wire mode values. The reported
+`enhancedSiriInfo`, `enhancedSiriParameters`, language selection and
+timestamped `requestSiri` need independent confirmation. The decision
+frame is not a synchronized trigger timestamp. Do not infer the Aux In
+stream number, requested start, burst timing or RTP alignment from the
+loopback. There is no system-wide mic grant, second pass on iPhone,
+wall-clock watchdog for stalled input, or concurrent mixer here. All are
+integration questions before any on-device listener can be considered.
